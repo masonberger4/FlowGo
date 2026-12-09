@@ -36,6 +36,9 @@ pub enum GateError {
     StaleEvaluation,
     /// The sample has more events than this machine can address.
     TooManyEvents(u64),
+    /// Bytes that should hold a gate, a rule, a population or a scale do
+    /// not, with the reason.
+    InvalidEncoding(String),
     /// The event source failed.
     Source(SourceError),
 }
@@ -58,6 +61,7 @@ impl fmt::Display for GateError {
             }
             GateError::StaleEvaluation => write!(f, "the evaluation does not belong to this tree and sample"),
             GateError::TooManyEvents(n) => write!(f, "{n} events are more than this machine can address"),
+            GateError::InvalidEncoding(why) => write!(f, "stored definition cannot be read: {why}"),
             GateError::Source(e) => write!(f, "reading events failed: {e}"),
         }
     }

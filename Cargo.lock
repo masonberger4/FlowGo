@@ -223,6 +223,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowgo-analysis"
+version = "0.1.0"
+dependencies = [
+ "flowgo-cache",
+ "flowgo-comp",
+ "flowgo-fcs",
+ "flowgo-gate",
+ "serde_json",
+]
+
+[[package]]
 name = "flowgo-bench"
 version = "0.1.0"
 dependencies = [
