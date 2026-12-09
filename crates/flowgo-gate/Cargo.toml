@@ -1,0 +1,18 @@
+[package]
+name = "flowgo-gate"
+description = "FlowJo-compatible gating engine and population statistics for FlowGo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+flowgo-fcs = { path = "../flowgo-fcs" }
+# float_roundtrip: without it serde_json may parse a number one unit in the last place off.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[lints]
+workspace = true

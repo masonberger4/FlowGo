@@ -59,3 +59,27 @@ the reference readers. FlowGo's own defaults differ, on purpose:
 * **`$PnDATATYPE` (FCS 3.2).** FlowIO does not know it and reads every value
   with the file-wide type. `fcs_digest.py` reinterprets those columns so the
   comparison is still exact.
+
+## Gating reference
+
+`gating/` holds the reference for FlowJo's gating rule, which the engine in
+`crates/flowgo-gate` is a port of.
+
+| File | What it is |
+|---|---|
+| `gating/flowjo_gate.py` | The rule in plain Python, standard library only: FlowJo's biexponential table, the two bin functions, the polygon test with FlowJo's on-edge rule, the single-precision rescale and the geometric mean. |
+| `gating/make_test_vectors.py` | Writes `crates/flowgo-gate/tests/data/test_vectors.json` from the reference. The vectors are synthetic, so they are committed. Run it again after any change to the rule. |
+| `gating/wsp_cases.py` | Copies the gates, axis scales and stored results out of a FlowJo workspace into a case file for the private check `crates/flowgo-gate/tests/private_workspaces.rs`. Needs `lxml`. |
+
+```sh
+python3 -I tools/reference/gating/make_test_vectors.py
+python3 -I tools/reference/gating/wsp_cases.py /tmp/cases.json \
+  --wsp "/path/to/Plate 1.wsp" --manifest /path/to/manifest.csv \
+  --wsp /path/to/other.wsp --fcs-dir /path/to/its/fcs/files
+FLOWGO_GATE_CASES=/tmp/cases.json \
+  cargo test --release -p flowgo-gate --test private_workspaces -- --nocapture
+```
+
+A case file holds gate coordinates, counts and sample names from private
+data. `wsp_cases.py` refuses to write it inside the repository. The test
+prints totals, and a line for each number that differs from FlowJo's.
