@@ -106,3 +106,29 @@ FLOWGO_GATE_CASES=/tmp/cases.json \
 A case file holds gate coordinates, counts and sample names from private
 data. `wsp_cases.py` refuses to write it inside the repository. The test
 prints totals, and a line for each number that differs from FlowJo's.
+
+## Axis transform reference
+
+`transforms/make_transform_vectors.py` writes
+`crates/flowgo-gate/tests/data/transform_vectors.json`, the reference values
+for the logarithmic, arcsinh, Logicle and Hyperlog scales. It uses two
+references that share no code with FlowGo or with each other:
+
+| Reference | Role |
+|---|---|
+| [mpmath](https://mpmath.org) | Evaluates the Gating-ML 2.0 definitions with 40 digits and finds each position by bisection. The Rust tests compare to these values. |
+| [FlowUtils](https://github.com/whitews/FlowUtils) 1.2.2 | The C code inside FlowKit, taken from Moore and Parks' published Logicle and Hyperlog code. The script stops if it and mpmath differ by more than 1e-10. |
+
+```sh
+.venv/bin/python tools/reference/transforms/make_transform_vectors.py \
+  crates/flowgo-gate/tests/data/transform_vectors.json
+```
+
+`transforms/wsp_transforms.py` copies every transform element of FlowJo
+workspaces into a private case file for `tests/private_transforms.rs`, which
+checks that each is read, written back as the same text, and usable as a gate
+axis. It needs only the standard library.
+
+These check FlowGo's arithmetic and its reading of FlowJo's elements. They do
+not check what FlowJo computes on a log, arcsinh, Logicle or Hyperlog axis.
+That needs a workspace FlowJo itself wrote with gates on such axes.

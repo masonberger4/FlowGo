@@ -16,6 +16,9 @@ pub type SourceError = Box<dyn std::error::Error + Send + Sync + 'static>;
 pub enum GateError {
     /// The settings of an axis scale cannot be used, with the reason.
     InvalidScale(String),
+    /// A workspace names a scale this engine does not have, such as FlowJo's
+    /// `miltenyi`. The name is the one in the workspace.
+    UnsupportedScale(String),
     /// A gate definition cannot be used, with the reason.
     InvalidGate(String),
     /// A gate or statistic needs the axis scale of this parameter, and the
@@ -41,6 +44,7 @@ impl fmt::Display for GateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GateError::InvalidScale(why) => write!(f, "invalid axis scale: {why}"),
+            GateError::UnsupportedScale(name) => write!(f, "the axis scale \"{name}\" is not supported"),
             GateError::InvalidGate(why) => write!(f, "invalid gate: {why}"),
             GateError::MissingScale(parameter) => write!(f, "parameter {parameter} has no axis scale"),
             GateError::UnsupportedResolution(n) => write!(f, "gate resolution {n} is not supported"),
