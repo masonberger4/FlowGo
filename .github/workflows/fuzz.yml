@@ -1,0 +1,56 @@
+name: Fuzz
+
+# Coverage-guided fuzzing of the FCS reader. Runs when the reader changes,
+# once a week, and on demand. The quick mutation test in the normal test
+# suite covers every other change.
+on:
+  pull_request:
+    paths:
+      - "crates/flowgo-fcs/**"
+      - ".github/workflows/fuzz.yml"
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long to fuzz, in seconds
+        default: "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  read_fcs:
+    name: Fuzz the FCS reader
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install || rustup show
+      - run: rustup toolchain install nightly --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            crates/flowgo-fcs/fuzz
+          cache-bin: "true"
+      - run: cargo install cargo-fuzz --locked
+      - name: Write the seed corpus
+        run: cargo run --example fuzz_seeds -- crates/flowgo-fcs/fuzz/corpus/read_fcs
+      - name: Fuzz
+        working-directory: crates/flowgo-fcs
+        run: >
+          cargo +nightly fuzz run read_fcs --
+          -max_total_time=${{ inputs.seconds || '90' }}
+          -max_len=16384 -timeout=10 -rss_limit_mb=2048
+      - name: Keep the crashing input
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: crates/flowgo-fcs/fuzz/artifacts
+          if-no-files-found: ignore
