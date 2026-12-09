@@ -183,6 +183,19 @@ impl DataLayout {
         self.columns.len()
     }
 
+    /// The largest value an integer parameter can decode to, which is its
+    /// storage width after masking.
+    ///
+    /// `None` for floating point and ASCII parameters and for an index out of
+    /// range. A caller can use it to pick a type that holds every value
+    /// exactly: `f32` is exact up to 2^24, `f64` up to 2^53.
+    pub fn integer_max(&self, param: usize) -> Option<u64> {
+        match self.columns.get(param)?.codec {
+            Codec::UInt { mask, .. } | Codec::UIntMixed { mask, .. } => Some(mask),
+            Codec::F32 { .. } | Codec::F64 { .. } | Codec::Ascii => None,
+        }
+    }
+
     fn column(&self, param: usize) -> Result<&Column, FcsError> {
         self.columns
             .get(param)
@@ -384,6 +397,45 @@ mod tests {
         assert_eq!(integer_mask(Standard, 8, 0.0), 0xFF);
         assert_eq!(integer_mask(Standard, 8, 1.0), 0xFF);
         assert_eq!(integer_mask(Standard, 8, f64::NAN), 0xFF);
+    }
+
+    #[test]
+    fn integer_max_is_the_mask_and_only_integers_have_one() {
+        let mut layout = DataLayout::new();
+        let uint = |bytes, mask| Codec::UInt {
+            bytes,
+            big: false,
+            mask,
+        };
+        layout.push(2, uint(2, 0x3FF)).unwrap();
+        layout.push(4, uint(4, 0xFFFF_FFFF)).unwrap();
+        layout.push(4, Codec::F32 { big: false }).unwrap();
+        layout.push(8, Codec::F64 { big: true }).unwrap();
+        layout.push(8, Codec::Ascii).unwrap();
+        let order = [2, 1, 0, 3, 0, 0, 0, 0];
+        layout
+            .push(
+                4,
+                Codec::UIntMixed {
+                    bytes: 4,
+                    order,
+                    mask: 0xFFFF,
+                },
+            )
+            .unwrap();
+        let found: Vec<Option<u64>> = (0..7).map(|p| layout.integer_max(p)).collect();
+        assert_eq!(
+            found,
+            [
+                Some(0x3FF),
+                Some(0xFFFF_FFFF),
+                None,
+                None,
+                None,
+                Some(0xFFFF),
+                None
+            ]
+        );
     }
 
     #[test]
