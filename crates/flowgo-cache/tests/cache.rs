@@ -428,6 +428,41 @@ fn derived(cache: &EventCache, source: u8, id: u128, events: usize) -> Column {
 }
 
 #[test]
+fn scratch_memory_is_charged_while_a_pack_is_built() {
+    let dir = TempDir::new("scratch");
+    let budget = MemoryBudget::new(64 << 20);
+    let cache = open(&dir, config(1000), &budget);
+    let source = SourceId::from_bytes([7; 16]);
+    let columns = [(ColumnKey::Derived(1), ValueType::F32)];
+    let scratch = 3 << 20;
+
+    let plain = cache.builder(source, 1000, &columns).unwrap();
+    let without = budget.used();
+    drop(plain);
+    assert_eq!(budget.used(), 0);
+
+    let mut builder = cache
+        .builder_with_scratch(source, 1000, &columns, scratch)
+        .unwrap();
+    assert_eq!(budget.used(), without + scratch);
+    builder.push_f32(0, &vec![1.5; 1000]).unwrap();
+    let column = builder.finish().unwrap().pop().unwrap();
+    // The scratch memory and the build buffers went back.
+    assert!(budget.used() < 1 << 20);
+    assert_eq!(bits(&column)[999], 1.5f64.to_bits());
+
+    // Scratch memory that does not fit the budget is refused, and nothing
+    // is left behind.
+    drop(column);
+    let before = packs(dir.path()).len();
+    match cache.builder_with_scratch(source, 1000, &[(ColumnKey::Derived(2), ValueType::F32)], 1 << 30) {
+        Err(CacheError::Budget(_)) => {}
+        other => panic!("expected the budget to refuse, got {:?}", other.map(|_| ())),
+    }
+    assert_eq!(packs(dir.path()).len(), before);
+}
+
+#[test]
 fn the_size_cap_deletes_the_packs_used_longest_ago() {
     let dir = TempDir::new("cap");
     let pack_bytes = 64 + 40 + 4000;

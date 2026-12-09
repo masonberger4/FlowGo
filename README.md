@@ -8,12 +8,14 @@ The engine is written in Rust. The desktop shell (Tauri) and the interface
 
 ## Status
 
-Phase 1: the engine foundation.
+Phase 1, the engine foundation, is done. Phase 2, the analysis engine, is
+under way.
 
 | Crate | What it does |
 |---|---|
 | [`crates/flowgo-fcs`](crates/flowgo-fcs) | Reads FCS 2.0, 3.0, 3.1 and 3.2 list-mode files. Never panics on bad input, keeps long keyword values on disk until asked for, and reads events in bounded blocks. |
 | [`crates/flowgo-cache`](crates/flowgo-cache) | The event cache and the memory budget. Copies the parameters that are used into column files on a drive the user chooses, and reads them a window at a time under a fixed budget (2 GiB by default) that drops the least recently used windows when it is full. The cache has a size cap and can be deleted at any time, because it rebuilds from the FCS files. |
+| [`crates/flowgo-comp`](crates/flowgo-comp) | Compensation and spectral unmixing. Reads the matrix an instrument stored in an FCS file and the matrices FlowJo writes in workspaces and matrix files, builds a matrix from single-stain controls (cells or beads, with autofluorescence as a signal of its own), and applies it. The results are stored in the event cache as derived columns and are computed again when the matrix changes. |
 | [`crates/flowgo-bench`](crates/flowgo-bench) | The benchmark harness. Scans a set of FCS files directly and through the cache, checks that both give the same values, and reports the time and the peak memory of each pass. Also writes synthetic FCS files of any size. |
 | [`crates/flowgo-journal`](crates/flowgo-journal) | The workspace file. Every edit is a command written to disk as it is made, in one SQLite transaction with its changes, so there is no save step and a crash, a kill or a power cut loses nothing. Undo and redo write back the values the journal recorded, and the undo history is still there after the app is reopened. It knows nothing about gates or matrices: any feature stores its objects in it and gets undo for free. |
 
@@ -24,6 +26,12 @@ FlowIO on BD FACSDiscover A8 (FCS 3.2, mixed data types), Bio-Rad ZE5
 The cache holds exactly what the reader decodes, bit for bit: as 32-bit
 floats where that is exact (A8 data), and as 64-bit floats otherwise (ZE5
 32-bit integers). The benchmark checks this on every run.
+
+Unmixing has been checked against an independent least-squares solver
+(numpy) on a ten-plate FACSDiscover A8 experiment: 739 samples, each fitted
+with seven spectra over 44 detectors by its own matrix from a workspace in
+FlowJo's format. All 5,173 unmixed parameters agree to better than one part
+in a billion. FlowJo's own unmixed values have not been compared yet.
 
 ## Build and test
 
@@ -49,6 +57,13 @@ Compare with the reference reader, value for value (see
 
 ```sh
 python tools/reference/compare.py --manifest /path/to/manifest.csv
+```
+
+Compare unmixing with the reference solver, for every sample of a workspace
+that holds a matrix:
+
+```sh
+python tools/reference/unmix_reference.py --wsp /path/to/workspace.wsp --fcs-dir /path/to/fcs
 ```
 
 Benchmark the cache and the memory budget on real files, or on synthetic

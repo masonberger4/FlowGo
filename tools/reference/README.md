@@ -1,7 +1,8 @@
 # Reference comparison tools
 
-These scripts check the FlowGo FCS reader against open-source readers. They
-are test tools only and nothing here ships with FlowGo.
+These scripts check the FlowGo FCS reader against open-source readers, and
+FlowGo's compensation and unmixing against an independent solver. They are
+test tools only and nothing here ships with FlowGo.
 
 | Reader | Role |
 |---|---|
@@ -29,6 +30,28 @@ only if every keyword and every value of every event is the same.
 
 The output lists file and parameter names and never keyword values, so it can
 be run on private lab data. Do not commit digests of private files.
+
+## Compare compensation and unmixing
+
+```sh
+.venv/bin/python tools/reference/unmix_reference.py --wsp /path/to/workspace.wsp --fcs-dir /path/to/fcs
+```
+
+For every sample of a FlowJo workspace that holds a matrix, the FCS file its
+`DataSet` names is looked up in the folder by file name. FlowGo unmixes it
+through the event cache (the `unmix_digest` example of `crates/flowgo-comp`).
+The script reads the same matrix with regular expressions and the same events
+with FlowIO, and solves the fit with `numpy.linalg.lstsq`, so the two sides
+share no code. Each unmixed parameter is reduced to its event count, sum, sum
+of absolute values, smallest and largest value and three single events, and
+all of those must agree within one part in a billion. `--narrow` compares
+results stored as 32-bit floats, FlowGo's default, within one part in a
+million.
+
+This checks FlowGo's arithmetic and its path from file to cache. It does not
+check that FlowJo computes the same thing from the same matrix. That needs a
+workspace FlowJo itself wrote, with a matrix and statistics on unmixed
+parameters.
 
 ## Regenerate the golden digests
 

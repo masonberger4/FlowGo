@@ -757,6 +757,24 @@ impl EventCache {
         self.start_pack(source, events, columns, 0)
     }
 
+    /// Starts a pack like [`EventCache::builder`], and takes `scratch` more
+    /// bytes from the memory budget for the buffers the caller computes the
+    /// values in.
+    ///
+    /// The bytes are asked for together with the builder's own, in a single
+    /// request, because a thread that held part of its memory while waiting
+    /// for the rest could block other builds. They go back to the budget
+    /// when the builder is finished or dropped.
+    pub fn builder_with_scratch(
+        &self,
+        source: SourceId,
+        events: u64,
+        columns: &[(ColumnKey, ValueType)],
+        scratch: u64,
+    ) -> Result<PackBuilder, CacheError> {
+        self.start_pack(source, events, columns, scratch)
+    }
+
     /// Starts a pack, reserving `extra` bytes of memory for the caller along
     /// with the builder's own.
     fn start_pack(
