@@ -1,0 +1,28 @@
+[package]
+name = "flowgo-bench"
+description = "Benchmark harness for FlowGo's FCS reader, event cache and memory budget"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+flowgo-cache = { path = "../flowgo-cache" }
+flowgo-fcs = { path = "../flowgo-fcs" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+# The workspace forbids `unsafe`. Asking Windows for the process's peak memory
+# is a system call, so this crate repeats the workspace lints with
+# `unsafe_code` lowered to `deny` and allows it in `src/memory.rs` alone.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "allow"

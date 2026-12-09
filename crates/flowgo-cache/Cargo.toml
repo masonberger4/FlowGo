@@ -1,0 +1,27 @@
+[package]
+name = "flowgo-cache"
+description = "Columnar on-disk event cache and memory budget for FlowGo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+flowgo-fcs = { path = "../flowgo-fcs" }
+bytemuck = "1"
+memmap2 = "0.9"
+sha2 = "0.10"
+
+# The workspace forbids `unsafe`. This crate maps files into memory, which
+# Rust can only express as `unsafe`, so it repeats the workspace lints with
+# `unsafe_code` lowered to `deny` and allows it in `src/map.rs` alone.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "allow"

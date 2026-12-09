@@ -8,15 +8,21 @@ The engine is written in Rust. The desktop shell (Tauri) and the interface
 
 ## Status
 
-Phase 1, part A: the FCS reader.
+Phase 1: the engine foundation.
 
 | Crate | What it does |
 |---|---|
 | [`crates/flowgo-fcs`](crates/flowgo-fcs) | Reads FCS 2.0, 3.0, 3.1 and 3.2 list-mode files. Never panics on bad input, keeps long keyword values on disk until asked for, and reads events in bounded blocks. |
+| [`crates/flowgo-cache`](crates/flowgo-cache) | The event cache and the memory budget. Copies the parameters that are used into column files on a drive the user chooses, and reads them a window at a time under a fixed budget (2 GiB by default) that drops the least recently used windows when it is full. The cache has a size cap and can be deleted at any time, because it rebuilds from the FCS files. |
+| [`crates/flowgo-bench`](crates/flowgo-bench) | The benchmark harness. Scans a set of FCS files directly and through the cache, checks that both give the same values, and reports the time and the peak memory of each pass. Also writes synthetic FCS files of any size. |
 
 The reader has been checked value for value against the open-source reader
 FlowIO on BD FACSDiscover A8 (FCS 3.2, mixed data types), Bio-Rad ZE5
 (FCS 3.1, 32-bit integers) and BD LSRFortessa (FCS 3.0, big-endian) files.
+
+The cache holds exactly what the reader decodes, bit for bit: as 32-bit
+floats where that is exact (A8 data), and as 64-bit floats otherwise (ZE5
+32-bit integers). The benchmark checks this on every run.
 
 ## Build and test
 
@@ -43,6 +49,18 @@ Compare with the reference reader, value for value (see
 ```sh
 python tools/reference/compare.py --manifest /path/to/manifest.csv
 ```
+
+Benchmark the cache and the memory budget on real files, or on synthetic
+ones (`--help` lists the options):
+
+```sh
+cargo run --release -p flowgo-bench -- scan --dir /path/to/fcs --cache /path/to/cache --budget 2G
+cargo run --release -p flowgo-bench -- synth --out /path/to/fcs --files 100 --events 1000000 --params 30
+```
+
+The scan passes when every pass reads the same values. Its last line says
+whether the whole process stayed inside the budget, as the operating system
+measured it.
 
 Fuzz the reader (needs the nightly toolchain and `cargo install cargo-fuzz`):
 
