@@ -10,9 +10,10 @@
 //! as a biexponential one) draws correctly without a change to the plot
 //! surface.
 //!
-//! What is here is a first, linear density plot over the full range of the
-//! data, enough to show a sample as soon as it is added. Transforms, the
-//! other plot types and gates build on the same frame.
+//! What is here is a first, linear density plot, enough to show a sample as
+//! soon as it is added. Its axes cover all but the most extreme events, and
+//! those are drawn on the edges. Transforms, the other plot types and gates
+//! build on the same frame.
 
 use flowgo_cache::{Column, Values};
 use serde::Serialize;
@@ -84,10 +85,9 @@ pub struct Axis {
 }
 
 impl Axis {
-    /// A linear axis that covers `low` to `high` and starts and ends on a
-    /// labelled tick.
+    /// A linear axis from `low` to `high`, with ticks at round values.
     pub fn linear(name: &str, label: Option<&str>, low: f64, high: f64) -> Axis {
-        let (low, high) = if low.is_finite() && high.is_finite() && low < high {
+        let (min, max) = if low.is_finite() && high.is_finite() && low < high {
             (low, high)
         } else if low.is_finite() && high.is_finite() {
             // No spread: one value, or no events at all.
@@ -95,23 +95,25 @@ impl Axis {
         } else {
             (0.0, 1.0)
         };
-        let step = nice_step((high - low) / 5.0);
-        let min = (low / step).floor() * step;
-        let max = (high / step).ceil() * step;
         let span = max - min;
-
-        let mut ticks = Vec::new();
+        let step = nice_step(span / 5.0);
         let minor = step / 5.0;
         let top = min.abs().max(max.abs());
-        // Rounded, so that a sum of steps cannot stop one short of the end.
-        let count = (span / minor).round() as u64;
-        for i in 0..=count {
-            let value = min + i as f64 * minor;
-            ticks.push(Tick {
-                at: (i as f64 * minor / span).clamp(0.0, 1.0),
-                label: (i % 5 == 0).then(|| tick_label(value, step, top)),
-            });
-        }
+
+        // Ticks sit at whole multiples of the minor step, and every fifth is
+        // labelled. The small allowance keeps a tick that is at an end of
+        // the axis but for rounding.
+        let first = (min / minor - 1e-9).ceil() as i64;
+        let last = (max / minor + 1e-9).floor() as i64;
+        let ticks = (first..=last)
+            .map(|k| {
+                let value = k as f64 * minor;
+                Tick {
+                    at: ((value - min) / span).clamp(0.0, 1.0),
+                    label: (k % 5 == 0).then(|| tick_label(value, step, top)),
+                }
+            })
+            .collect();
         Axis {
             name: name.to_owned(),
             label: label.map(str::to_owned),
@@ -180,7 +182,12 @@ pub struct AxisSource<'a> {
 }
 
 /// Counts the events of two columns into a `bins` by `bins` grid on linear
-/// axes that cover every finite value.
+/// axes.
+///
+/// Each axis starts at zero, or lower when the data goes below it, and ends
+/// just past the 99.9th percentile, so that a few extreme events do not
+/// squeeze the rest into a corner. Events beyond an axis are counted in the
+/// bins along that edge, and the header says how many there are.
 ///
 /// The data of the frame is `bins * bins` unsigned 32-bit counts, row by
 /// row, the row of the lowest y first. Memory use is the grid plus one
@@ -198,28 +205,33 @@ pub fn density(x: &AxisSource<'_>, y: &AxisSource<'_>, bins: u32) -> Result<Fram
     }
     let events = x.column.len();
 
-    // First pass: the range of each column.
-    let (x_low, x_high) = extent(x.column)?;
-    let (y_low, y_high) = extent(y.column)?;
-    let x_axis = Axis::linear(x.name, x.label, x_low.min(0.0), x_high);
-    let y_axis = Axis::linear(y.name, y.label, y_low.min(0.0), y_high);
+    // First two passes, per column: its extent, then the part of it to show.
+    let (x_low, x_high) = shown_range(x.column)?;
+    let (y_low, y_high) = shown_range(y.column)?;
+    let x_axis = Axis::linear(x.name, x.label, x_low, x_high);
+    let y_axis = Axis::linear(y.name, y.label, y_low, y_high);
 
-    // Second pass: the counts. One window of each column is held at a time.
+    // Last pass: the counts. One window of each column is held at a time.
     let side = bins as usize;
     let mut counts = vec![0u32; side * side];
     let x_scale = f64::from(bins) / (x_axis.max - x_axis.min);
     let y_scale = f64::from(bins) / (y_axis.max - y_axis.min);
     let last = side - 1;
     let mut shown = 0u64;
+    let mut clipped = 0u64;
     for index in 0..x.column.window_count() {
         let x_window = x.column.window(index)?;
         let y_window = y.column.window(index)?;
         let mut add = |xv: f64, yv: f64| {
             if xv.is_finite() && yv.is_finite() {
-                // The axes cover every finite value, so only the value at the
-                // very end of an axis needs the clamp.
+                // A value beyond an axis lands in the bin at that edge: the
+                // cast turns a negative position into 0, and `min` holds
+                // the top.
                 let col = (((xv - x_axis.min) * x_scale) as usize).min(last);
                 let row = (((yv - y_axis.min) * y_scale) as usize).min(last);
+                let inside =
+                    (x_axis.min..=x_axis.max).contains(&xv) && (y_axis.min..=y_axis.max).contains(&yv);
+                clipped += u64::from(!inside);
                 let cell = &mut counts[row * side + col];
                 *cell = cell.saturating_add(1);
                 shown += 1;
@@ -247,12 +259,66 @@ pub fn density(x: &AxisSource<'_>, y: &AxisSource<'_>, bins: u32) -> Result<Fram
             "bins": [bins, bins],
             "events": events,
             "shown": shown,
+            "clipped": clipped,
             "peak": peak,
             "x": x_axis,
             "y": y_axis,
         }),
         data,
     })
+}
+
+/// The share of a column's events that may lie beyond each end of its axis.
+const TAIL: f64 = 0.001;
+
+/// The number of steps the extent is cut into to find the percentiles.
+const RANGE_STEPS: usize = 4096;
+
+/// The range a linear axis shows for a column: from zero, or from the lowest
+/// 0.1% of values when they are negative, to the highest 0.1%, with a little
+/// room beyond, and never past the column's own extent.
+fn shown_range(column: &Column) -> Result<(f64, f64), AppError> {
+    let (low, high) = extent(column)?;
+    if low >= high {
+        return Ok((low.min(0.0), high));
+    }
+    let scale = RANGE_STEPS as f64 / (high - low);
+    let mut steps = vec![0u64; RANGE_STEPS];
+    let mut total = 0u64;
+    let mut add = |value: f64| {
+        if value.is_finite() {
+            steps[(((value - low) * scale) as usize).min(RANGE_STEPS - 1)] += 1;
+            total += 1;
+        }
+    };
+    for window in column.windows() {
+        match window?.values() {
+            Values::F32(values) => values.iter().for_each(|v| add(f64::from(*v))),
+            Values::F64(values) => values.iter().for_each(|v| add(*v)),
+        }
+    }
+
+    // The step each tail ends in, counted from its own end.
+    let allowed = (total as f64 * TAIL) as u64;
+    let tail_end = |order: &mut dyn Iterator<Item = usize>| {
+        let mut seen = 0u64;
+        for step in order {
+            seen += steps[step];
+            if seen > allowed {
+                return step;
+            }
+        }
+        0
+    };
+    let low_step = tail_end(&mut (0..RANGE_STEPS));
+    let high_step = tail_end(&mut (0..RANGE_STEPS).rev());
+    let width = (high - low) / RANGE_STEPS as f64;
+    let from = low + low_step as f64 * width;
+    let to = low + (high_step + 1) as f64 * width;
+
+    let room = (to - from.min(0.0)) * 0.02;
+    let start = if from >= 0.0 { 0.0 } else { (from - room).max(low) };
+    Ok((start, (to + room).min(high)))
 }
 
 /// The smallest and largest finite value of a column, or `(0, 0)` when it
@@ -310,17 +376,24 @@ mod tests {
     }
 
     #[test]
-    fn a_linear_axis_ends_on_labelled_ticks() {
+    fn a_linear_axis_has_ticks_at_round_values() {
         let axis = Axis::linear("FSC-A", None, 0.0, 262_143.0);
-        assert_eq!(axis.min, 0.0);
-        assert_eq!(axis.max, 300_000.0);
+        assert_eq!((axis.min, axis.max), (0.0, 262_143.0));
         let first = axis.ticks.first().unwrap();
-        let last = axis.ticks.last().unwrap();
         assert_eq!((first.at, first.label.as_deref()), (0.0, Some("0")));
-        assert_eq!((last.at, last.label.as_deref()), (1.0, Some("300K")));
-        let labelled = axis.ticks.iter().filter(|t| t.label.is_some()).count();
-        assert_eq!(labelled, 4);
+        let labels: Vec<&str> = axis.ticks.iter().filter_map(|t| t.label.as_deref()).collect();
+        assert_eq!(labels, ["0", "100K", "200K"]);
+        // Minor ticks every 20K, the last at 260K.
+        assert_eq!(axis.ticks.len(), 14);
+        let last = axis.ticks.last().unwrap();
+        assert!((last.at - 260_000.0 / 262_143.0).abs() < 1e-12);
         assert!(axis.ticks.windows(2).all(|w| w[0].at < w[1].at));
+
+        // An axis that starts below zero keeps its ticks on round values.
+        let axis = Axis::linear("B5-A", None, -3_500.0, 96_000.0);
+        let labels: Vec<&str> = axis.ticks.iter().filter_map(|t| t.label.as_deref()).collect();
+        assert_eq!(labels, ["0", "20K", "40K", "60K", "80K"]);
+        assert!(axis.ticks.iter().all(|t| (0.0..=1.0).contains(&t.at)));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { decodeDensity, type DensityFrame } from "../engine/frame";
 import { errorMessage, type Panel, type PanelParameter, type SampleRow } from "../engine/types";
+import { defaultAxes } from "../plot/axes";
 import type { Probe } from "../plot/paint";
 import { PlotSurface } from "../plot/PlotSurface";
 import { useAppState, useStore } from "../state/store";
@@ -9,16 +10,6 @@ function parameterTitle(parameter: PanelParameter): string {
   return parameter.label && parameter.label !== parameter.name
     ? `${parameter.name} · ${parameter.label}`
     : parameter.name;
-}
-
-/** The parameters a first look at a sample starts with: scatter, area. */
-export function defaultAxes(parameters: readonly PanelParameter[]): [number, number] {
-  const find = (pattern: RegExp) => parameters.findIndex((parameter) => pattern.test(parameter.name));
-  const x = find(/^FSC.*-A$/i) >= 0 ? find(/^FSC.*-A$/i) : find(/^FSC/i);
-  const y = find(/^SSC.*-A$/i) >= 0 ? find(/^SSC.*-A$/i) : find(/^SSC/i);
-  const first = x >= 0 ? x : 0;
-  const second = y >= 0 && y !== first ? y : first === 0 ? Math.min(1, parameters.length - 1) : 0;
-  return [first, second];
 }
 
 function readable(value: number | null): string {
@@ -142,7 +133,10 @@ function Plot({ sample }: { sample: SampleRow }) {
           </span>
         ) : frame !== null ? (
           <span>
-            Density, linear axes over the full range. {frame.header.shown.toLocaleString("en-US")} events drawn.
+            Density on linear axes.{" "}
+            {frame.header.clipped === 0
+              ? `All ${frame.header.shown.toLocaleString("en-US")} events are inside the axes.`
+              : `${frame.header.clipped.toLocaleString("en-US")} of ${frame.header.shown.toLocaleString("en-US")} events lie beyond the axes and are drawn on the edges.`}
           </span>
         ) : (
           <span />

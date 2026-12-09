@@ -126,6 +126,8 @@ export interface DensityHeader {
   events: number;
   /** Events counted into the grid. */
   shown: number;
+  /** Of those, the events beyond an axis, which are counted on its edge. */
+  clipped: number;
   /** The largest count of any bin. */
   peak: number;
   x: Axis;

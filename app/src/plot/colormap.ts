@@ -79,6 +79,9 @@ export function buildRamp(stops: readonly string[]): Uint8ClampedArray {
   return ramp;
 }
 
+/** How far along the ramp a bin with one event starts, so it stays visible. */
+const FLOOR = 0.12;
+
 /**
  * Where a bin's count falls on the ramp, from 0 to 255. Counts are
  * compressed by a logarithm, because a few bins hold most of the events,
@@ -86,6 +89,6 @@ export function buildRamp(stops: readonly string[]): Uint8ClampedArray {
  */
 export function rampIndex(count: number, peak: number): number {
   if (count <= 0) return 0;
-  const t = peak <= 1 ? 1 : Math.log1p(count) / Math.log1p(peak);
-  return Math.round(255 * Math.min(1, t));
+  const t = peak <= 1 ? 1 : Math.min(1, Math.log1p(count) / Math.log1p(peak));
+  return Math.round(255 * (FLOOR + (1 - FLOOR) * t));
 }

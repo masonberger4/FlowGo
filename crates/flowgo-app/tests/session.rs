@@ -306,8 +306,10 @@ fn a_density_frame_counts_every_event_once() {
     let (x_min, x_max) = axis(&header["x"]);
     let (y_min, y_max) = axis(&header["y"]);
     let mut expected = vec![0u32; bins * bins];
+    let mut outside = 0u64;
     for (x, y) in xs.iter().zip(&ys) {
-        assert!((x_min..=x_max).contains(x) && (y_min..=y_max).contains(y));
+        // An event beyond an axis is counted in the bin at that edge.
+        outside += u64::from(!((x_min..=x_max).contains(x) && (y_min..=y_max).contains(y)));
         let col = (((x - x_min) / (x_max - x_min) * bins as f64) as usize).min(bins - 1);
         let row = (((y - y_min) / (y_max - y_min) * bins as f64) as usize).min(bins - 1);
         expected[row * bins + col] += 1;
@@ -319,6 +321,13 @@ fn a_density_frame_counts_every_event_once() {
         .collect();
     assert_eq!(counts, expected);
     assert_eq!(header["shown"], xs.len());
+    assert_eq!(header["clipped"], outside);
+    // The axes leave out at most the extreme 0.1% at each end of each one.
+    assert!(
+        outside as f64 <= xs.len() as f64 * 0.004,
+        "{outside} of {}",
+        xs.len()
+    );
     assert_eq!(header["peak"], *expected.iter().max().unwrap());
 
     // The plot went through the cache, inside the budget.
