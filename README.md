@@ -43,6 +43,17 @@ the statistics other than counts, frequencies and the biexponential geometric
 mean, are implemented but not yet checked against FlowJo, because none of
 those workspaces contains them. The crate documentation lists each one.
 
+An axis can be linear, logarithmic, FlowJo's biexponential, arcsinh, Logicle
+or Hyperlog (the default display of the ZE5's Everest software). The last
+four follow their published definitions (Gating-ML 2.0, and Moore and Parks'
+Logicle code) and agree with two independent references, the FlowUtils C code
+and a 40-digit evaluation, to better than one part in a million million.
+Every axis element in those FlowJo workspaces, 26,118 of them (linear,
+biexponential and log), is read and written back unchanged. None of the
+workspaces gates on a log, arcsinh, Logicle or Hyperlog axis or holds an
+arcsinh, Logicle or Hyperlog element, so how FlowJo places gates on those
+four scales is not yet checked. The crate documentation says what is assumed.
+
 ## Build and test
 
 Rust is pinned in `rust-toolchain.toml`.
@@ -74,6 +85,15 @@ FLOWGO_GATE_CASES=/tmp/cases.json \
 # The same check with every event read from the event cache:
 FLOWGO_GATE_CASES=/tmp/cases.json \
   cargo test --release -p flowgo-analysis --test private_workspaces -- --nocapture
+```
+
+Check that every axis transform of a FlowJo workspace is read and written
+back unchanged:
+
+```sh
+python3 -I tools/reference/transforms/wsp_transforms.py /tmp/transforms.json /path/to/workspace.wsp
+FLOWGO_TRANSFORM_CASES=/tmp/transforms.json \
+  cargo test --release -p flowgo-gate --test private_transforms -- --nocapture
 ```
 
 Compare with the reference reader, value for value (see

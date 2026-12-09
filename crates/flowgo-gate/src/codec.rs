@@ -18,9 +18,11 @@
 //! A layer that stores gates for samples with different parameter orders
 //! keeps parameter names next to these bytes; see `flowgo-analysis`.
 
+use crate::axis::{AxisSettings, LinearSettings};
 use crate::error::GateError;
 use crate::gate::{Gate, Interval, Shape};
 use crate::scale::{BiexSettings, Scale};
+use crate::transform::{ArcsinhSettings, HyperlogSettings, LogSettings, LogicleSettings};
 use crate::tree::{Population, PopulationId, Rule};
 
 /// The version every encoding in this module starts with.
@@ -40,6 +42,10 @@ const RULE_OR: u8 = 4;
 // The settings must be enough to build the scale again.
 const SCALE_LINEAR: u8 = 1;
 const SCALE_BIEX: u8 = 2;
+const SCALE_LOG: u8 = 3;
+const SCALE_ARCSINH: u8 = 4;
+const SCALE_LOGICLE: u8 = 5;
+const SCALE_HYPERLOG: u8 = 6;
 
 fn bad(why: impl Into<String>) -> GateError {
     GateError::InvalidEncoding(why.into())
@@ -391,26 +397,24 @@ impl Population {
 }
 
 impl Scale {
-    /// The scale as bytes: its kind and its settings. A biexponential
-    /// scale's table is not stored. It is built again from the settings.
+    /// The scale as bytes: its kind and its settings. The tables a scale
+    /// computes are not stored. They are built again from the settings.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut writer = Writer::versioned();
         // No catch-all arm on purpose: a new scale does not compile until
         // it has an encoding here and in `from_bytes`.
-        match self {
-            Scale::Linear { min, max } => {
-                writer.u8(SCALE_LINEAR);
-                writer.f64(*min);
-                writer.f64(*max);
-            }
-            Scale::Biex(table) => {
-                let settings = table.settings();
-                writer.u8(SCALE_BIEX);
-                writer.f64(settings.pos);
-                writer.f64(settings.neg);
-                writer.f64(settings.width_basis);
-                writer.f64(settings.max_range);
-            }
+        let (tag, settings): (u8, &[f64]) = match self.settings() {
+            // The gain of a linear axis is not part of the scale.
+            AxisSettings::Linear(LinearSettings { min, max, gain: _ }) => (SCALE_LINEAR, &[min, max]),
+            AxisSettings::Biex(s) => (SCALE_BIEX, &[s.pos, s.neg, s.width_basis, s.max_range]),
+            AxisSettings::Log(s) => (SCALE_LOG, &[s.offset, s.decades]),
+            AxisSettings::Arcsinh(s) => (SCALE_ARCSINH, &[s.t, s.m, s.a]),
+            AxisSettings::Logicle(s) => (SCALE_LOGICLE, &[s.t, s.w, s.m, s.a]),
+            AxisSettings::Hyperlog(s) => (SCALE_HYPERLOG, &[s.t, s.w, s.m, s.a]),
+        };
+        writer.u8(tag);
+        for value in settings {
+            writer.f64(*value);
         }
         writer.0
     }
@@ -424,17 +428,43 @@ impl Scale {
     /// scale.
     pub fn from_bytes(bytes: &[u8]) -> Result<Scale, GateError> {
         let mut reader = Reader::versioned(bytes)?;
-        let scale = match reader.u8()? {
-            SCALE_LINEAR => Scale::linear(reader.f64()?, reader.f64()?),
-            SCALE_BIEX => Scale::biex(BiexSettings {
+        let settings = match reader.u8()? {
+            SCALE_LINEAR => AxisSettings::Linear(LinearSettings {
+                min: reader.f64()?,
+                max: reader.f64()?,
+                gain: 1.0,
+            }),
+            SCALE_BIEX => AxisSettings::Biex(BiexSettings {
                 pos: reader.f64()?,
                 neg: reader.f64()?,
                 width_basis: reader.f64()?,
                 max_range: reader.f64()?,
             }),
+            SCALE_LOG => AxisSettings::Log(LogSettings {
+                offset: reader.f64()?,
+                decades: reader.f64()?,
+            }),
+            SCALE_ARCSINH => AxisSettings::Arcsinh(ArcsinhSettings {
+                t: reader.f64()?,
+                m: reader.f64()?,
+                a: reader.f64()?,
+            }),
+            SCALE_LOGICLE => AxisSettings::Logicle(LogicleSettings {
+                t: reader.f64()?,
+                w: reader.f64()?,
+                m: reader.f64()?,
+                a: reader.f64()?,
+            }),
+            SCALE_HYPERLOG => AxisSettings::Hyperlog(HyperlogSettings {
+                t: reader.f64()?,
+                w: reader.f64()?,
+                m: reader.f64()?,
+                a: reader.f64()?,
+            }),
             other => return Err(bad(format!("unknown scale {other}"))),
         };
-        reader.finish(scale.map_err(|e| bad(e.to_string()))?)
+        let settings = reader.finish(settings)?;
+        settings.scale().map_err(|e| bad(e.to_string()))
     }
 }
 
@@ -481,6 +511,31 @@ mod tests {
                 neg: 0.0,
                 width_basis: -100.0,
                 max_range: 262_144.0,
+            })
+            .unwrap(),
+            Scale::log(LogSettings {
+                offset: 1.0,
+                decades: 4.0,
+            })
+            .unwrap(),
+            Scale::arcsinh(ArcsinhSettings {
+                t: 262_144.0,
+                m: 4.5,
+                a: 0.0,
+            })
+            .unwrap(),
+            Scale::logicle(LogicleSettings {
+                t: 262_144.0,
+                w: 0.5,
+                m: 4.5,
+                a: 0.0,
+            })
+            .unwrap(),
+            Scale::hyperlog(HyperlogSettings {
+                t: 262_144.0,
+                w: 0.5,
+                m: 4.5,
+                a: 0.0,
             })
             .unwrap(),
         ]
