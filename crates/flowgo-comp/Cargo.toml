@@ -1,0 +1,16 @@
+[package]
+name = "flowgo-comp"
+description = "Compensation and spectral unmixing for FlowGo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+flowgo-fcs = { path = "../flowgo-fcs" }
+flowgo-cache = { path = "../flowgo-cache" }
+sha2 = "0.10"
+
+[lints]
+workspace = true
