@@ -1,0 +1,16 @@
+[package]
+name = "flowgo-wsp"
+description = "Reads FlowJo workspaces (.wsp) into FlowGo's engine types"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+flowgo-comp = { path = "../flowgo-comp" }
+flowgo-fcs = { path = "../flowgo-fcs" }
+flowgo-gate = { path = "../flowgo-gate" }
+
+[lints]
+workspace = true
