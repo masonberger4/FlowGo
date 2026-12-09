@@ -912,6 +912,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowgo-wsp"
+version = "0.1.0"
+dependencies = [
+ "flowgo-comp",
+ "flowgo-fcs",
+ "flowgo-gate",
+]
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

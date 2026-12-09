@@ -21,6 +21,7 @@ under way.
 | [`crates/flowgo-journal`](crates/flowgo-journal) | The workspace file. Every edit is a command written to disk as it is made, in one SQLite transaction with its changes, so there is no save step and a crash, a kill or a power cut loses nothing. Undo and redo write back the values the journal recorded, and the undo history is still there after the app is reopened. It knows nothing about gates or matrices: any feature stores its objects in it and gets undo for free. |
 | [`crates/flowgo-gate`](crates/flowgo-gate) | The gating engine and the statistics. Gates are evaluated the way FlowJo evaluates them, on a 256-step grid per axis, so a gate has the same count as in FlowJo. Polygon, rectangle, range, quadrant and ellipse gates, inverted gates and boolean gates, in a tree, with counts, frequencies, means, medians and FlowJo's other statistics. A sample is read once in bounded blocks, and a population costs one bit per event. After an edit only the populations it can have changed are computed again. Gates, populations and axis scales have an exact byte encoding for the workspace file. |
 | [`crates/flowgo-analysis`](crates/flowgo-analysis) | Where the gating engine meets the event cache. A sample's events, including its compensated and unmixed parameters, are read for the engine from the cache one block at a time, and the evaluations of the open samples are kept inside the same memory budget. After a gate or a matrix is edited, only the gates the edit reaches are computed again. |
+| [`crates/flowgo-wsp`](crates/flowgo-wsp) | Opens the workspaces FlowJo 10 writes (`.wsp`). Reads samples, groups, gating trees, axis scales, the cytometer rescale, compensation and spectral matrices and statistics in one streaming pass, and hands the gates to the gating engine. Tables, layouts and every other section are kept whole. The copied FCS keywords, most of a FlowJo workspace, are passed over and stay in the file, so a 137 MB workspace opens in under a second in about 20 MB. FCS files are found again by what is in them, not by path or name, and every part remembers where it came from so the file can be written back with only the edited parts replaced. |
 | [`crates/flowgo-app`](crates/flowgo-app) | The engine behind the window, with no window in it: one open workspace, its samples, undo and redo, the event cache and the memory budget, behind one command interface (`dispatch`). A sample is stored as its path, its content identity and a few keywords, not as a copy of the file's keywords, and the samples of a plate share one stored parameter list. Also plot frames: the engine counts events into a grid and sends the grid, so a plot costs the interface 256 KiB whatever the size of the file. |
 | [`app`](app) | The interface (TypeScript, React) and, in [`app/src-tauri`](app/src-tauri), the desktop shell. Open or create a workspace, add FCS files or folders (also by dropping them on the window), a sample list that only draws the rows on screen, undo and redo from the journal, and a plot surface that paints on a 2D canvas and so needs no graphics card. The shell is thin: one window, one command that passes everything to `flowgo-app`. |
 
@@ -105,6 +106,17 @@ FLOWGO_GATE_CASES=/tmp/cases.json \
 # The same check with every event read from the event cache:
 FLOWGO_GATE_CASES=/tmp/cases.json \
   cargo test --release -p flowgo-analysis --test private_workspaces -- --nocapture
+```
+
+Open a real FlowJo workspace, find its FCS files in the folders given and
+compare every count and statistic with the ones FlowJo stored (only counts
+are printed):
+
+```sh
+FLOWGO_WSP=/path/to/workspace.wsp FLOWGO_WSP_FCS="/path/to/fcs;/path/to/more" \
+  cargo test --release -p flowgo-wsp --test private_workspaces -- --nocapture
+# What a workspace holds, in counts, with its read time:
+cargo run --release -p flowgo-wsp --example summary -- /path/to/workspace.wsp
 ```
 
 Check that every axis transform of a FlowJo workspace is read and written
