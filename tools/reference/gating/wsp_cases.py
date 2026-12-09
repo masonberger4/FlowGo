@@ -72,8 +72,9 @@ def gate(node):
 
 
 def statistics(node):
+    # 'text' is the value exactly as FlowJo wrote it, for a digit-for-digit comparison.
     return [{'name': s.get('name'), 'parameter': s.get('id') or None, 'value': num(s.get('value')),
-             'percent': num(s.get('percent'))} for s in node.findall('Subpopulations/Statistic')]
+             'text': s.get('value'), 'percent': num(s.get('percent'))} for s in node.findall('Subpopulations/Statistic')]
 
 
 def populations(node, parent, out):

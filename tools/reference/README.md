@@ -90,7 +90,7 @@ the reference readers. FlowGo's own defaults differ, on purpose:
 
 | File | What it is |
 |---|---|
-| `gating/flowjo_gate.py` | The rule in plain Python, standard library only: FlowJo's biexponential table, the two bin functions, the polygon test with FlowJo's on-edge rule, the single-precision rescale and the geometric mean. |
+| `gating/flowjo_gate.py` | The rule in plain Python, standard library only: FlowJo's biexponential table, the two bin functions, the polygon test with FlowJo's on-edge rule, the single-precision rescale, the single-precision geometric mean, and the digits FlowJo stores for a statistic (`flowjo_stored`, `flowjo_stored_text`). |
 | `gating/make_test_vectors.py` | Writes `crates/flowgo-gate/tests/data/test_vectors.json` from the reference. The vectors are synthetic, so they are committed. Run it again after any change to the rule. |
 | `gating/wsp_cases.py` | Copies the gates, axis scales and stored results out of a FlowJo workspace into a case file for the private check `crates/flowgo-gate/tests/private_workspaces.rs`. Needs `lxml`. |
 
