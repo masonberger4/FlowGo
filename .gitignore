@@ -1,0 +1,21 @@
+/target
+**/fuzz/target
+**/fuzz/corpus
+**/fuzz/artifacts
+**/fuzz/coverage
+
+# Lab data is private and never belongs in this repository.
+# The only FCS files allowed are the public fixtures listed below.
+*.fcs
+*.wsp
+*.xls
+*.xlsx
+*.cef
+*.cvw
+/local/
+!/crates/flowgo-fcs/tests/data/public/*.fcs
+
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
