@@ -72,6 +72,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowgo-comp"
+version = "0.1.0"
+dependencies = [
+ "flowgo-cache",
+ "flowgo-fcs",
+ "sha2",
+]
+
+[[package]]
 name = "flowgo-fcs"
 version = "0.1.0"
 dependencies = [
