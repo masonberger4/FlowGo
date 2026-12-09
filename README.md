@@ -3,8 +3,9 @@
 A flow cytometry analysis app for Windows 11, built so that it does not crash
 and does not run out of memory on large, multi-plate experiments.
 
-The engine is written in Rust. The desktop shell (Tauri) and the interface
-(TypeScript) come in later phases.
+The engine is written in Rust. The desktop shell is Tauri, and the interface
+is TypeScript and holds no event data: it asks the engine for small results
+and paints them.
 
 ## Status
 
@@ -19,6 +20,8 @@ under way.
 | [`crates/flowgo-bench`](crates/flowgo-bench) | The benchmark harness. Scans a set of FCS files directly and through the cache, checks that both give the same values, and reports the time and the peak memory of each pass. Also writes synthetic FCS files of any size. |
 | [`crates/flowgo-journal`](crates/flowgo-journal) | The workspace file. Every edit is a command written to disk as it is made, in one SQLite transaction with its changes, so there is no save step and a crash, a kill or a power cut loses nothing. Undo and redo write back the values the journal recorded, and the undo history is still there after the app is reopened. It knows nothing about gates or matrices: any feature stores its objects in it and gets undo for free. |
 | [`crates/flowgo-gate`](crates/flowgo-gate) | The gating engine and the statistics. Gates are evaluated the way FlowJo evaluates them, on a 256-step grid per axis, so a gate has the same count as in FlowJo. Polygon, rectangle, range, quadrant and ellipse gates, inverted gates and boolean gates, in a tree, with counts, frequencies, means, medians and FlowJo's other statistics. A sample is read once in bounded blocks, and a population costs one bit per event. |
+| [`crates/flowgo-app`](crates/flowgo-app) | The engine behind the window, with no window in it: one open workspace, its samples, undo and redo, the event cache and the memory budget, behind one command interface (`dispatch`). A sample is stored as its path, its content identity and a few keywords, not as a copy of the file's keywords, and the samples of a plate share one stored parameter list. Also plot frames: the engine counts events into a grid and sends the grid, so a plot costs the interface 256 KiB whatever the size of the file. |
+| [`app`](app) | The interface (TypeScript, React) and, in [`app/src-tauri`](app/src-tauri), the desktop shell. Open or create a workspace, add FCS files or folders (also by dropping them on the window), a sample list that only draws the rows on screen, undo and redo from the journal, and a plot surface that paints on a 2D canvas and so needs no graphics card. The shell is thin: one window, one command that passes everything to `flowgo-app`. |
 
 The reader has been checked value for value against the open-source reader
 FlowIO on BD FACSDiscover A8 (FCS 3.2, mixed data types), Bio-Rad ZE5
@@ -41,6 +44,23 @@ plates). Rectangle, range, quadrant, ellipse, inverted and boolean gates, and
 the statistics other than counts, frequencies and the biexponential geometric
 mean, are implemented but not yet checked against FlowJo, because none of
 those workspaces contains them. The crate documentation lists each one.
+
+## The app
+
+CI builds the Windows installer on every push: open the latest run of the
+`CI` workflow on GitHub and download the `FlowGo-windows-installer` artifact.
+It installs for the current user, without administrator rights. The build is
+not code-signed yet, so Windows SmartScreen asks before the first run.
+
+To work on the app, see [`app/README.md`](app/README.md). In short, with
+Node 22:
+
+```sh
+cd app
+npm ci
+npm run tauri dev      # on Windows: the app, reloading as the interface changes
+npm run build && npm test && npm run e2e   # anywhere: unit tests, and browser tests against the real engine
+```
 
 ## Build and test
 
