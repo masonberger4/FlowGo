@@ -52,6 +52,12 @@
 //! * [`GatingTree::evaluate`] reads the sample once from an [`EventSource`]
 //!   and returns an [`Evaluation`]: one bit per event per population, and
 //!   the counts. [`Evaluation::statistics`] computes [`Statistic`]s from it.
+//! * [`GatingTree::update`] brings an evaluation up to date after an edit.
+//!   It computes again only the populations the edit can have changed, and
+//!   reads only the parameters their gates are on.
+//! * [`Gate::to_bytes`], [`Rule::to_bytes`], [`Population::to_bytes`] and
+//!   [`Scale::to_bytes`] are the exact, versioned encoding the workspace
+//!   file stores, and the matching `from_bytes` reads it back.
 //!
 //! # Memory
 //!
@@ -82,6 +88,7 @@
 //!
 //! Log and other scales are not implemented yet.
 
+mod codec;
 mod error;
 mod gate;
 mod grid;
@@ -98,4 +105,4 @@ pub use mask::EventMask;
 pub use scale::{BIEX_CHANNELS, BiexSettings, BiexTable, FLOWJO_RESOLUTION, MAX_RESOLUTION, Scale};
 pub use source::{Columns, EventSource};
 pub use stats::{StatOptions, StatRequest, Statistic};
-pub use tree::{CHUNK_EVENTS, Evaluation, GatingTree, Population, PopulationId, Rule};
+pub use tree::{CHUNK_EVENTS, Evaluation, GatingTree, Population, PopulationId, Rule, Update};
