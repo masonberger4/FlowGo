@@ -859,6 +859,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowgo-comp"
+version = "0.1.0"
+dependencies = [
+ "flowgo-cache",
+ "flowgo-fcs",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "flowgo-desktop"
 version = "0.1.0"
 dependencies = [
@@ -874,6 +883,14 @@ name = "flowgo-fcs"
 version = "0.1.0"
 dependencies = [
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "flowgo-gate"
+version = "0.1.0"
+dependencies = [
+ "flowgo-fcs",
+ "serde_json",
 ]
 
 [[package]]

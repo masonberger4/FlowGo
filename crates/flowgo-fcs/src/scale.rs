@@ -111,6 +111,30 @@ pub fn flowjo_rescale(cytometer: &str) -> f64 {
     }
 }
 
+/// A stored value in FlowJo's rescaled units, computed the way FlowJo
+/// computes it.
+///
+/// FlowJo applies a cytometer's rescale in single precision: it rounds the
+/// stored value to `f32` and multiplies by the `f32` nearest to
+/// `1 / rescale`. The result differs from an exact division in the eighth
+/// significant digit. That is enough to move an event sitting on a channel
+/// boundary into the next channel, so anything that must match FlowJo's
+/// counts and statistics should take its values from this function, not
+/// from [`ChannelScale::rescaled`].
+///
+/// Recovered from the geometric means FlowJo 10.10.1 stored for two Bio-Rad
+/// ZE5 plates (rescale 10000): with this rule all 192 agree, with an exact
+/// division 11 are off in the seventh digit. Not checked for any other
+/// rescale. A rescale of 1, or one that is not a positive number, returns
+/// the value unchanged.
+pub fn flowjo_value(stored: f64, rescale: f64) -> f64 {
+    if rescale == 1.0 || !rescale.is_finite() || rescale <= 0.0 {
+        stored
+    } else {
+        f64::from(stored as f32 * (1.0 / rescale) as f32)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +182,18 @@ mod tests {
         let s = ChannelScale::standard(&p).rescaled(flowjo_rescale("YETI"));
         assert_eq!(s.apply(2_147_480_000.0), 214_748.0);
         assert_eq!(ChannelScale::standard(&p).rescaled(f64::NAN).apply(5.0), 5.0);
+    }
+
+    #[test]
+    fn flowjo_rescales_in_single_precision() {
+        // Reference values: numpy's float32(raw) * float32(0.0001).
+        assert_eq!(flowjo_value(123_456_789.0, 10_000.0), 12_345.678_710_937_5);
+        assert_eq!(flowjo_value(2_147_483_647.0, 10_000.0), 214_748.359_375);
+        assert_eq!(flowjo_value(5.0, 10_000.0), 0.000_499_999_965_541_064_7);
+        assert_ne!(flowjo_value(123_456_789.0, 10_000.0), 123_456_789.0 / 10_000.0);
+        // No rescale leaves the value alone, digit for digit.
+        assert_eq!(flowjo_value(123_456_789.0, 1.0), 123_456_789.0);
+        assert_eq!(flowjo_value(7.0, f64::NAN), 7.0);
+        assert_eq!(flowjo_value(7.0, 0.0), 7.0);
     }
 }

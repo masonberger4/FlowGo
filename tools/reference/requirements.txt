@@ -3,3 +3,4 @@ FlowIO==1.4.0
 fcsparser==0.2.8
 numpy
 six
+lxml
