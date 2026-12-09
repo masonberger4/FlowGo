@@ -1,0 +1,5 @@
+# Open reference readers used only for testing. Nothing here ships with FlowGo.
+FlowIO==1.4.0
+fcsparser==0.2.8
+numpy
+six

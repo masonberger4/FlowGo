@@ -1,0 +1,16 @@
+[package]
+name = "flowgo-fcs"
+description = "Defensive, low-memory reader for FCS 2.0 to 3.2 list-mode files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+sha2 = "0.10"
+
+[lints]
+workspace = true
