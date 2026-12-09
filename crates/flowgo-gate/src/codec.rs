@@ -112,12 +112,7 @@ impl Writer {
                 self.u64(*parameter as u64);
                 self.interval(range);
             }
-            Shape::Ellipse {
-                x,
-                y,
-                foci,
-                distance,
-            } => {
+            Shape::Ellipse { x, y, foci, distance } => {
                 self.u8(SHAPE_ELLIPSE);
                 self.u64(*x as u64);
                 self.u64(*y as u64);
@@ -167,9 +162,7 @@ impl<'a> Reader<'a> {
         let mut reader = Reader { bytes };
         match reader.u8()? {
             VERSION => Ok(reader),
-            other => Err(bad(format!(
-                "version {other} is not one this FlowGo reads"
-            ))),
+            other => Err(bad(format!("version {other} is not one this FlowGo reads"))),
         }
     }
 
@@ -221,7 +214,11 @@ impl<'a> Reader<'a> {
     fn count(&mut self, item_bytes: usize) -> Result<usize, GateError> {
         usize::try_from(self.u64()?)
             .ok()
-            .filter(|count| count.checked_mul(item_bytes).is_some_and(|b| b <= self.bytes.len()))
+            .filter(|count| {
+                count
+                    .checked_mul(item_bytes)
+                    .is_some_and(|b| b <= self.bytes.len())
+            })
             .ok_or_else(|| bad("a count is larger than the bytes that follow"))
     }
 
@@ -310,10 +307,7 @@ impl<'a> Reader<'a> {
         if self.bytes.is_empty() {
             Ok(value)
         } else {
-            Err(bad(format!(
-                "{} bytes follow the definition",
-                self.bytes.len()
-            )))
+            Err(bad(format!("{} bytes follow the definition", self.bytes.len())))
         }
     }
 }
@@ -451,7 +445,11 @@ mod tests {
     fn gates() -> Vec<Gate> {
         let [q1, q2, q3, q4] = Gate::quadrants(2, 9, 1234.5, -6.75);
         vec![
-            Gate::polygon(0, 1, vec![[1.5, -2.0], [1.0e5, 0.1], [-0.0, 262_143.9], [7.0, 7.0]]),
+            Gate::polygon(
+                0,
+                1,
+                vec![[1.5, -2.0], [1.0e5, 0.1], [-0.0, 262_143.9], [7.0, 7.0]],
+            ),
             Gate::polygon(3, 300, vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]])
                 .with_resolution(512)
                 .invert(),

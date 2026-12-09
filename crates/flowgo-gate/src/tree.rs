@@ -359,7 +359,14 @@ impl GatingTree {
             .map(|kept| kept.is_none().then(|| EventMask::new(events)))
             .collect();
         let mut counts = vec![0_u64; self.populations.len()];
-        let mut values = vec![0.0_f64; if axes.is_empty() { 0 } else { events.min(CHUNK_EVENTS) }];
+        let mut values = vec![
+            0.0_f64;
+            if axes.is_empty() {
+                0
+            } else {
+                events.min(CHUNK_EVENTS)
+            }
+        ];
         let mut blocks_read = 0;
 
         let mut start = 0;
@@ -388,7 +395,8 @@ impl GatingTree {
                         continue;
                     }
                     for axis in [Some(*x_axis), *y_axis].into_iter().flatten() {
-                        blocks_read += u64::from(load(&mut axes, axis, source, &mut values[..len], start, block)?);
+                        blocks_read +=
+                            u64::from(load(&mut axes, axis, source, &mut values[..len], start, block)?);
                     }
                 }
                 let Some(out) = rest.first_mut().and_then(Option::as_mut) else {
@@ -458,7 +466,8 @@ impl GatingTree {
             .collect();
         let mut kept: Vec<Option<usize>> = Vec::with_capacity(self.populations.len());
         for (at, population) in self.populations.iter().enumerate() {
-            let unchanged = |id: &PopulationId| self.position(*id).is_some_and(|p| p < at && kept[p].is_some());
+            let unchanged =
+                |id: &PopulationId| self.position(*id).is_some_and(|p| p < at && kept[p].is_some());
             let before = evaluation
                 .position(population.id)
                 .filter(|_| evaluation.events == events)
@@ -649,11 +658,20 @@ impl Evaluation {
     /// return for `tree`, `scales` and `source`, given that it was made
     /// from the same sample, so that an update would compute nothing and
     /// change nothing.
-    pub fn is_current<S: EventSource + ?Sized>(&self, tree: &GatingTree, scales: &Scales, source: &S) -> bool {
+    pub fn is_current<S: EventSource + ?Sized>(
+        &self,
+        tree: &GatingTree,
+        scales: &Scales,
+        source: &S,
+    ) -> bool {
         let events = usize::try_from(source.event_count()).ok();
         events == Some(self.events)
             && self.ids.len() == tree.len()
-            && tree.populations().iter().zip(&self.ids).all(|(p, id)| p.id == *id)
+            && tree
+                .populations()
+                .iter()
+                .zip(&self.ids)
+                .all(|(p, id)| p.id == *id)
             && tree
                 .reusable(scales, source, self, self.events)
                 .1
@@ -936,7 +954,10 @@ mod tests {
 
         // Nothing changed: nothing is computed and nothing is read.
         let update = updated(&tree, &scales, &mut source, &mut evaluation);
-        assert_eq!((update.recomputed.len(), update.kept, update.blocks_read), (0, 6, 0));
+        assert_eq!(
+            (update.recomputed.len(), update.kept, update.blocks_read),
+            (0, 6, 0)
+        );
 
         // A gate on x only. Its population and the three boolean ones that
         // depend on it are computed again, from x alone.
@@ -960,8 +981,13 @@ mod tests {
         assert_eq!((update.recomputed.len(), update.blocks_read), (0, 0));
 
         // A new population is the only one computed.
-        tree.add_gate(ID(7), "deep", Some(ID(2)), Gate::range(1, Interval::at_least(120.0)))
-            .unwrap();
+        tree.add_gate(
+            ID(7),
+            "deep",
+            Some(ID(2)),
+            Gate::range(1, Interval::at_least(120.0)),
+        )
+        .unwrap();
         let update = updated(&tree, &scales, &mut source, &mut evaluation);
         assert_eq!(update.recomputed, [ID(7)]);
         assert_eq!(source.read, [1]);
@@ -970,7 +996,10 @@ mod tests {
         let removed = tree.remove(ID(3));
         assert_eq!(removed.len(), 3);
         let update = updated(&tree, &scales, &mut source, &mut evaluation);
-        assert_eq!((update.recomputed.len(), update.kept, update.blocks_read), (0, 4, 0));
+        assert_eq!(
+            (update.recomputed.len(), update.kept, update.blocks_read),
+            (0, 4, 0)
+        );
         assert_eq!(evaluation.count(ID(3)), None);
 
         // The scale of an axis is part of every gate on it.
