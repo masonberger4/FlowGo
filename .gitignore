@@ -12,6 +12,9 @@
 *.xlsx
 *.cef
 *.cvw
+*.flowgo
+*.flowgo-wal
+*.flowgo-shm
 /local/
 !/crates/flowgo-fcs/tests/data/public/*.fcs
 

@@ -15,6 +15,7 @@ Phase 1: the engine foundation.
 | [`crates/flowgo-fcs`](crates/flowgo-fcs) | Reads FCS 2.0, 3.0, 3.1 and 3.2 list-mode files. Never panics on bad input, keeps long keyword values on disk until asked for, and reads events in bounded blocks. |
 | [`crates/flowgo-cache`](crates/flowgo-cache) | The event cache and the memory budget. Copies the parameters that are used into column files on a drive the user chooses, and reads them a window at a time under a fixed budget (2 GiB by default) that drops the least recently used windows when it is full. The cache has a size cap and can be deleted at any time, because it rebuilds from the FCS files. |
 | [`crates/flowgo-bench`](crates/flowgo-bench) | The benchmark harness. Scans a set of FCS files directly and through the cache, checks that both give the same values, and reports the time and the peak memory of each pass. Also writes synthetic FCS files of any size. |
+| [`crates/flowgo-journal`](crates/flowgo-journal) | The workspace file. Every edit is a command written to disk as it is made, in one SQLite transaction with its changes, so there is no save step and a crash, a kill or a power cut loses nothing. Undo and redo write back the values the journal recorded, and the undo history is still there after the app is reopened. It knows nothing about gates or matrices: any feature stores its objects in it and gets undo for free. |
 
 The reader has been checked value for value against the open-source reader
 FlowIO on BD FACSDiscover A8 (FCS 3.2, mixed data types), Bio-Rad ZE5
@@ -62,6 +63,13 @@ The scan passes when every pass reads the same values. Its last line says
 whether the whole process stayed inside the budget, as the operating system
 measured it.
 
+Time the workspace file on a drive (one edit, a 10,000-object command, undo,
+reopen):
+
+```sh
+cargo run --release -p flowgo-journal --example timing -- /path/to/an/empty/folder
+```
+
 Fuzz the reader (needs the nightly toolchain and `cargo install cargo-fuzz`):
 
 ```sh
@@ -72,7 +80,7 @@ cd crates/flowgo-fcs && cargo +nightly fuzz run read_fcs -- -max_total_time=300 
 ## Lab data stays out of this repository
 
 FCS files, FlowJo workspaces and table exports from the lab are private.
-`.gitignore` blocks `.fcs`, `.wsp` and `.xls` files everywhere except the
+`.gitignore` blocks `.fcs`, `.wsp`, `.xls` and `.flowgo` files everywhere except the
 public fixtures in `crates/flowgo-fcs/tests/data/public/`. Do not commit
 digests, logs or screenshots made from private files either: keywords can
 carry operator names, project names and instrument serial numbers.
