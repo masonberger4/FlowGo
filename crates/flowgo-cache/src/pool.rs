@@ -134,16 +134,32 @@ where
     where
         E: From<BudgetError>,
     {
+        self.get_or_load_sized(key, bytes, || load().map(|value| (value, bytes)))
+    }
+
+    /// Like [`Pool::get_or_load`], for a value that takes more memory to
+    /// make than to keep. `bytes` is what `load` needs while it runs, asked
+    /// of the budget in one request. `load` returns the value together with
+    /// the bytes it occupies from then on, and the rest goes back to the
+    /// budget.
+    pub fn get_or_load_sized<E>(
+        &self,
+        key: &K,
+        bytes: u64,
+        load: impl FnOnce() -> Result<(V, u64), E>,
+    ) -> Result<Arc<Charged<V>>, E>
+    where
+        E: From<BudgetError>,
+    {
         if let Some(found) = self.get(key) {
             return Ok(found);
         }
         // No lock is held here: the budget may call back into this pool to
         // drop older values.
-        let reservation = self.budget.reserve_within(bytes, self.wait)?;
-        let loaded = Arc::new(Charged {
-            value: load()?,
-            reservation,
-        });
+        let mut reservation = self.budget.reserve_within(bytes, self.wait)?;
+        let (value, kept) = load()?;
+        reservation.shrink_to(kept.min(bytes));
+        let loaded = Arc::new(Charged { value, reservation });
         let mut s = self.lock();
         s.misses += 1;
         if let Some(winner) = Self::touch(&mut s, &self.budget, key) {

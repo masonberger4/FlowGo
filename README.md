@@ -19,7 +19,8 @@ under way.
 | [`crates/flowgo-comp`](crates/flowgo-comp) | Compensation and spectral unmixing. Reads the matrix an instrument stored in an FCS file and the matrices FlowJo writes in workspaces and matrix files, builds a matrix from single-stain controls (cells or beads, with autofluorescence as a signal of its own), and applies it. The results are stored in the event cache as derived columns and are computed again when the matrix changes. |
 | [`crates/flowgo-bench`](crates/flowgo-bench) | The benchmark harness. Scans a set of FCS files directly and through the cache, checks that both give the same values, and reports the time and the peak memory of each pass. Also writes synthetic FCS files of any size. |
 | [`crates/flowgo-journal`](crates/flowgo-journal) | The workspace file. Every edit is a command written to disk as it is made, in one SQLite transaction with its changes, so there is no save step and a crash, a kill or a power cut loses nothing. Undo and redo write back the values the journal recorded, and the undo history is still there after the app is reopened. It knows nothing about gates or matrices: any feature stores its objects in it and gets undo for free. |
-| [`crates/flowgo-gate`](crates/flowgo-gate) | The gating engine and the statistics. Gates are evaluated the way FlowJo evaluates them, on a 256-step grid per axis, so a gate has the same count as in FlowJo. Polygon, rectangle, range, quadrant and ellipse gates, inverted gates and boolean gates, in a tree, with counts, frequencies, means, medians and FlowJo's other statistics. A sample is read once in bounded blocks, and a population costs one bit per event. |
+| [`crates/flowgo-gate`](crates/flowgo-gate) | The gating engine and the statistics. Gates are evaluated the way FlowJo evaluates them, on a 256-step grid per axis, so a gate has the same count as in FlowJo. Polygon, rectangle, range, quadrant and ellipse gates, inverted gates and boolean gates, in a tree, with counts, frequencies, means, medians and FlowJo's other statistics. A sample is read once in bounded blocks, and a population costs one bit per event. After an edit only the populations it can have changed are computed again. Gates, populations and axis scales have an exact byte encoding for the workspace file. |
+| [`crates/flowgo-analysis`](crates/flowgo-analysis) | Where the gating engine meets the event cache. A sample's events, including its compensated and unmixed parameters, are read for the engine from the cache one block at a time, and the evaluations of the open samples are kept inside the same memory budget. After a gate or a matrix is edited, only the gates the edit reaches are computed again. |
 | [`crates/flowgo-app`](crates/flowgo-app) | The engine behind the window, with no window in it: one open workspace, its samples, undo and redo, the event cache and the memory budget, behind one command interface (`dispatch`). A sample is stored as its path, its content identity and a few keywords, not as a copy of the file's keywords, and the samples of a plate share one stored parameter list. Also plot frames: the engine counts events into a grid and sends the grid, so a plot costs the interface 256 KiB whatever the size of the file. |
 | [`app`](app) | The interface (TypeScript, React) and, in [`app/src-tauri`](app/src-tauri), the desktop shell. Open or create a workspace, add FCS files or folders (also by dropping them on the window), a sample list that only draws the rows on screen, undo and redo from the journal, and a plot surface that paints on a 2D canvas and so needs no graphics card. The shell is thin: one window, one command that passes everything to `flowgo-app`. |
 
@@ -44,6 +45,17 @@ plates). Rectangle, range, quadrant, ellipse, inverted and boolean gates, and
 the statistics other than counts, frequencies and the biexponential geometric
 mean, are implemented but not yet checked against FlowJo, because none of
 those workspaces contains them. The crate documentation lists each one.
+
+An axis can be linear, logarithmic, FlowJo's biexponential, arcsinh, Logicle
+or Hyperlog (the default display of the ZE5's Everest software). The last
+four follow their published definitions (Gating-ML 2.0, and Moore and Parks'
+Logicle code) and agree with two independent references, the FlowUtils C code
+and a 40-digit evaluation, to better than one part in a million million.
+Every axis element in those FlowJo workspaces, 26,118 of them (linear,
+biexponential and log), is read and written back unchanged. None of the
+workspaces gates on a log, arcsinh, Logicle or Hyperlog axis or holds an
+arcsinh, Logicle or Hyperlog element, so how FlowJo places gates on those
+four scales is not yet checked. The crate documentation says what is assumed.
 
 ## The app
 
@@ -90,6 +102,18 @@ python3 -I tools/reference/gating/wsp_cases.py /tmp/cases.json \
   --wsp /path/to/workspace.wsp --manifest /path/to/manifest.csv
 FLOWGO_GATE_CASES=/tmp/cases.json \
   cargo test --release -p flowgo-gate --test private_workspaces -- --nocapture
+# The same check with every event read from the event cache:
+FLOWGO_GATE_CASES=/tmp/cases.json \
+  cargo test --release -p flowgo-analysis --test private_workspaces -- --nocapture
+```
+
+Check that every axis transform of a FlowJo workspace is read and written
+back unchanged:
+
+```sh
+python3 -I tools/reference/transforms/wsp_transforms.py /tmp/transforms.json /path/to/workspace.wsp
+FLOWGO_TRANSFORM_CASES=/tmp/transforms.json \
+  cargo test --release -p flowgo-gate --test private_transforms -- --nocapture
 ```
 
 Compare with the reference reader, value for value (see
