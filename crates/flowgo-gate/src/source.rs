@@ -21,6 +21,18 @@ pub trait EventSource {
     /// Fills `out` with the values of `parameter` for the events from
     /// `first_event` on. The engine only asks for events that exist.
     fn read(&mut self, parameter: ParameterId, first_event: u64, out: &mut [f64]) -> Result<(), SourceError>;
+
+    /// A number that stands for the values of `parameter`: whenever two
+    /// calls return the same number, the values are the same.
+    ///
+    /// [`GatingTree::update`](crate::GatingTree::update) uses it to tell
+    /// that a parameter's values changed under an evaluation, as the values
+    /// of a compensated parameter do when its matrix is edited. A source
+    /// whose values never change keeps this default.
+    fn fingerprint(&self, parameter: ParameterId) -> u128 {
+        let _ = parameter;
+        0
+    }
 }
 
 /// A sample held in memory, one vector per parameter. For small samples and

@@ -56,6 +56,12 @@
 //! * [`GatingTree::evaluate`] reads the sample once from an [`EventSource`]
 //!   and returns an [`Evaluation`]: one bit per event per population, and
 //!   the counts. [`Evaluation::statistics`] computes [`Statistic`]s from it.
+//! * [`GatingTree::update`] brings an evaluation up to date after an edit.
+//!   It computes again only the populations the edit can have changed, and
+//!   reads only the parameters their gates are on.
+//! * [`Gate::to_bytes`], [`Rule::to_bytes`], [`Population::to_bytes`] and
+//!   [`Scale::to_bytes`] are the exact, versioned encoding the workspace
+//!   file stores, and the matching `from_bytes` reads it back.
 //!
 //! # Memory
 //!
@@ -115,6 +121,7 @@
 //! [`GateError::UnsupportedScale`].
 
 mod axis;
+mod codec;
 mod error;
 mod gate;
 mod grid;
@@ -137,4 +144,4 @@ pub use transform::{
     ArcsinhScale, ArcsinhSettings, Hyperlog, HyperlogSettings, LogScale, LogSettings, Logicle,
     LogicleSettings,
 };
-pub use tree::{CHUNK_EVENTS, Evaluation, GatingTree, Population, PopulationId, Rule};
+pub use tree::{CHUNK_EVENTS, Evaluation, GatingTree, Population, PopulationId, Rule, Update};
