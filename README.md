@@ -19,6 +19,7 @@ under way.
 | [`crates/flowgo-bench`](crates/flowgo-bench) | The benchmark harness. Scans a set of FCS files directly and through the cache, checks that both give the same values, and reports the time and the peak memory of each pass. Also writes synthetic FCS files of any size. |
 | [`crates/flowgo-journal`](crates/flowgo-journal) | The workspace file. Every edit is a command written to disk as it is made, in one SQLite transaction with its changes, so there is no save step and a crash, a kill or a power cut loses nothing. Undo and redo write back the values the journal recorded, and the undo history is still there after the app is reopened. It knows nothing about gates or matrices: any feature stores its objects in it and gets undo for free. |
 | [`crates/flowgo-gate`](crates/flowgo-gate) | The gating engine and the statistics. Gates are evaluated the way FlowJo evaluates them, on a 256-step grid per axis, so a gate has the same count as in FlowJo. Polygon, rectangle, range, quadrant and ellipse gates, inverted gates and boolean gates, in a tree, with counts, frequencies, means, medians and FlowJo's other statistics. A sample is read once in bounded blocks, and a population costs one bit per event. |
+| [`crates/flowgo-table`](crates/flowgo-table) | Statistics tables and their export to Excel (`.xlsx`) and CSV. A table has one row per sample and one column per statistic of a population, with FlowJo's column names, number format and Mean and SD rows, so an export equals FlowJo's cell for cell. Rows are computed and written one sample at a time, so a table of a thousand samples takes the memory of a table of one, and an export file appears complete or not at all. |
 
 The reader has been checked value for value against the open-source reader
 FlowIO on BD FACSDiscover A8 (FCS 3.2, mixed data types), Bio-Rad ZE5
@@ -70,6 +71,16 @@ python3 -I tools/reference/gating/wsp_cases.py /tmp/cases.json \
   --wsp /path/to/workspace.wsp --manifest /path/to/manifest.csv
 FLOWGO_GATE_CASES=/tmp/cases.json \
   cargo test --release -p flowgo-gate --test private_workspaces -- --nocapture
+```
+
+Check the table export against tables FlowJo exported to Excel, cell by
+cell (again with a private case file outside the repository):
+
+```sh
+python3 -I tools/reference/tables/table_cases.py /tmp/tables.json \
+  --table /path/to/workspace.wsp "Table name" /path/to/export.xls --manifest /path/to/manifest.csv
+FLOWGO_TABLE_CASES=/tmp/tables.json \
+  cargo test --release -p flowgo-table --test private_exports -- --nocapture
 ```
 
 Compare with the reference reader, value for value (see

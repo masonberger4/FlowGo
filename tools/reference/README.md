@@ -106,3 +106,21 @@ FLOWGO_GATE_CASES=/tmp/cases.json \
 A case file holds gate coordinates, counts and sample names from private
 data. `wsp_cases.py` refuses to write it inside the repository. The test
 prints totals, and a line for each number that differs from FlowJo's.
+
+## Table exports
+
+`tables/table_cases.py` pairs a table FlowJo exported to Excel with the
+table's definition in its workspace, and with the gates, stored statistics
+and FCS file of every sample of the table's group, in the group's order. The
+private check `crates/flowgo-table/tests/private_exports.rs` builds the same
+table and compares it with FlowJo's file cell by cell. Needs `lxml`, and
+`xlrd` for `.xls` exports or `openpyxl` for `.xlsx`.
+
+```sh
+python3 -I tools/reference/tables/table_cases.py /tmp/tables.json \
+  --table /path/to/workspace.wsp "Table name" /path/to/export.xls --manifest /path/to/manifest.csv
+FLOWGO_TABLE_CASES=/tmp/tables.json \
+  cargo test --release -p flowgo-table --test private_exports -- --nocapture
+```
+
+The case file holds private lab data and is refused inside the repository.
