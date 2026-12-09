@@ -1,11 +1,9 @@
 //! The gating tree of one sample, and its evaluation.
 
-use std::collections::BTreeMap;
-
 use crate::error::GateError;
 use crate::gate::{Gate, ParameterId, PreparedGate, Scales};
 use crate::mask::{EventMask, full_word};
-use crate::scale::Binner;
+use crate::scale::{Binner, Scale};
 use crate::source::EventSource;
 
 /// Events the engine reads and gates at a time. A multiple of 64, so every
@@ -201,14 +199,116 @@ impl GatingTree {
     /// block per axis plus one bit per event per population.
     ///
     /// Counts depend on `scales`: evaluate again when a parameter's scale
-    /// changes, as well as when a gate does.
+    /// changes, as well as when a gate does, or call
+    /// [`update`](Self::update), which works out what changed by itself.
     pub fn evaluate<S: EventSource + ?Sized>(
         &self,
         scales: &Scales,
         source: &mut S,
     ) -> Result<Evaluation, GateError> {
+        let mut evaluation = Evaluation::empty();
+        self.update(scales, source, &mut evaluation)?;
+        Ok(evaluation)
+    }
+
+    /// Brings an evaluation of the same sample up to date after an edit,
+    /// computing again only what the edit can have changed.
+    ///
+    /// A population keeps its members when nothing they were computed from
+    /// is different: its rule, its parent, the scales of its gate's axes,
+    /// and the members of its parent and of the populations a boolean rule
+    /// names. So moving one gate computes that population and everything
+    /// below it again and leaves the rest of the tree alone, and renaming a
+    /// population computes nothing. Only the parameters of the gates that
+    /// are computed again are read, and a block of events in which a gate's
+    /// parent has no member is not read at all.
+    ///
+    /// The result is the same, bit for bit, as [`evaluate`](Self::evaluate)
+    /// gives for the tree as it is now: both run the same code.
+    ///
+    /// `evaluation` must come from this sample. An [`EventSource`] that
+    /// gives its parameters a [`fingerprint`](EventSource::fingerprint) is
+    /// checked: a parameter whose values are no longer the same, such as a
+    /// compensated parameter after its matrix was edited, counts as a
+    /// change to every gate on it. When the call fails the evaluation is
+    /// left as it was.
+    pub fn update<S: EventSource + ?Sized>(
+        &self,
+        scales: &Scales,
+        source: &mut S,
+        evaluation: &mut Evaluation,
+    ) -> Result<Update, GateError> {
+        let mut computed = self.compute(scales, source, evaluation)?;
+        // Nothing can fail from here on, so the evaluation changes as a
+        // whole or not at all.
+        let mut before = std::mem::take(&mut evaluation.masks);
+        let masks = computed.masks(|at| std::mem::replace(&mut before[at], EventMask::new(0)));
+        Ok(self.finish(computed, masks, evaluation))
+    }
+
+    /// The same as [`update`](Self::update), but `previous` is left as it
+    /// is and the up-to-date evaluation is returned. The members that are
+    /// still right are copied, not computed.
+    pub fn updated<S: EventSource + ?Sized>(
+        &self,
+        scales: &Scales,
+        source: &mut S,
+        previous: &Evaluation,
+    ) -> Result<(Evaluation, Update), GateError> {
+        let mut computed = self.compute(scales, source, previous)?;
+        let masks = computed.masks(|at| previous.masks[at].clone());
+        let mut evaluation = Evaluation {
+            counts: previous.counts.clone(),
+            ..Evaluation::empty()
+        };
+        let update = self.finish(computed, masks, &mut evaluation);
+        Ok((evaluation, update))
+    }
+
+    /// Puts the masks of an update in place.
+    fn finish(&self, computed: Computed, masks: Vec<EventMask>, evaluation: &mut Evaluation) -> Update {
+        let Computed {
+            events,
+            inputs,
+            kept,
+            mut counts,
+            blocks_read,
+            ..
+        } = computed;
+        let mut update = Update {
+            blocks_read,
+            ..Update::default()
+        };
+        for (at, population) in self.populations.iter().enumerate() {
+            match kept[at] {
+                Some(before) => {
+                    counts[at] = evaluation.counts[before];
+                    update.kept += 1;
+                }
+                None => update.recomputed.push(population.id),
+            }
+        }
+        *evaluation = Evaluation {
+            events,
+            ids: self.populations.iter().map(|p| p.id).collect(),
+            masks,
+            counts,
+            inputs,
+        };
+        update
+    }
+
+    /// Computes the members of every population that `old` does not already
+    /// hold as they should be.
+    fn compute<S: EventSource + ?Sized>(
+        &self,
+        scales: &Scales,
+        source: &mut S,
+        old: &Evaluation,
+    ) -> Result<Computed, GateError> {
         let total = source.event_count();
         let events = usize::try_from(total).map_err(|_| GateError::TooManyEvents(total))?;
+        let (inputs, kept) = self.reusable(scales, source, old, events);
 
         // Every gate axis is a parameter at a resolution. Gates that share
         // one share its bins.
@@ -225,16 +325,22 @@ impl GatingTree {
                 resolution,
                 binner: scales.binner(parameter, resolution)?,
                 bins: Vec::new(),
+                loaded: None,
             });
             Ok(axes.len() - 1)
         };
 
-        let mut steps = Vec::with_capacity(self.populations.len());
+        // A step for every population that is computed again.
+        let mut steps: Vec<Option<Step>> = Vec::with_capacity(self.populations.len());
         let mut parents = Vec::with_capacity(self.populations.len());
-        for population in &self.populations {
+        for (population, kept) in self.populations.iter().zip(&kept) {
             let at = |id: &PopulationId| self.position(*id).ok_or(GateError::UnknownPopulation(*id));
             parents.push(population.parent.as_ref().map(at).transpose()?);
-            steps.push(match &population.rule {
+            if kept.is_some() {
+                steps.push(None);
+                continue;
+            }
+            steps.push(Some(match &population.rule {
                 Rule::Gate(gate) => {
                     let gate = gate.prepare(scales)?;
                     let (x, y) = gate.axes();
@@ -245,46 +351,61 @@ impl GatingTree {
                 Rule::Not(other) => Step::Not(at(other)?),
                 Rule::And(others) => Step::And(others.iter().map(at).collect::<Result<_, _>>()?),
                 Rule::Or(others) => Step::Or(others.iter().map(at).collect::<Result<_, _>>()?),
-            });
+            }));
         }
 
-        // Read each parameter once per block, however many axes use it.
-        let mut by_parameter: BTreeMap<ParameterId, Vec<usize>> = BTreeMap::new();
-        for (at, axis) in axes.iter().enumerate() {
-            by_parameter.entry(axis.parameter).or_default().push(at);
-        }
-
-        let mut masks: Vec<EventMask> = self.populations.iter().map(|_| EventMask::new(events)).collect();
+        let mut fresh: Vec<Option<EventMask>> = kept
+            .iter()
+            .map(|kept| kept.is_none().then(|| EventMask::new(events)))
+            .collect();
         let mut counts = vec![0_u64; self.populations.len()];
-        let mut values = vec![0.0_f64; events.min(CHUNK_EVENTS)];
+        let mut values = vec![
+            0.0_f64;
+            if axes.is_empty() {
+                0
+            } else {
+                events.min(CHUNK_EVENTS)
+            }
+        ];
+        let mut blocks_read = 0;
 
         let mut start = 0;
-        while start < events {
+        let mut block = 0;
+        while start < events && steps.iter().any(Option::is_some) {
             let len = (events - start).min(CHUNK_EVENTS);
-            let values = &mut values[..len];
-            for (parameter, users) in &by_parameter {
-                source
-                    .read(*parameter, start as u64, values)
-                    .map_err(GateError::Source)?;
-                for at in users {
-                    let axis = &mut axes[*at];
-                    axis.bins.clear();
-                    axis.bins.extend(values.iter().map(|v| axis.binner.event_bin(*v)));
-                }
-            }
-
             let first_word = start / 64;
             let words = len.div_ceil(64);
             for (at, step) in steps.iter().enumerate() {
-                let (done, rest) = masks.split_at_mut(at);
-                let out = &mut rest[0].words_mut()[first_word..first_word + words];
-                let word_of = |population: usize, w: usize| done[population].words()[first_word + w];
+                let Some(step) = step else { continue };
+                let (done, rest) = fresh.split_at_mut(at);
+                let word_of = |population: usize, w: usize| match kept[population] {
+                    Some(before) => old.masks[before].words()[first_word + w],
+                    None => done[population]
+                        .as_ref()
+                        .map_or(0, |mask| mask.words()[first_word + w]),
+                };
+                let parent_word = |w: usize| match parents[at] {
+                    Some(parent) => word_of(parent, w),
+                    None => full_word(first_word + w, events),
+                };
+                if let Step::Gate { x_axis, y_axis, .. } = step {
+                    // No member of the parent in this block: nothing to
+                    // test, so nothing to read.
+                    if (0..words).all(|w| parent_word(w) == 0) {
+                        continue;
+                    }
+                    for axis in [Some(*x_axis), *y_axis].into_iter().flatten() {
+                        blocks_read +=
+                            u64::from(load(&mut axes, axis, source, &mut values[..len], start, block)?);
+                    }
+                }
+                let Some(out) = rest.first_mut().and_then(Option::as_mut) else {
+                    continue;
+                };
+                let out = &mut out.words_mut()[first_word..first_word + words];
                 let mut members = 0;
                 for (w, out) in out.iter_mut().enumerate() {
-                    let parent = match parents[at] {
-                        Some(parent) => word_of(parent, w),
-                        None => full_word(first_word + w, events),
-                    };
+                    let parent = parent_word(w);
                     let word = if parent == 0 {
                         0
                     } else {
@@ -316,14 +437,107 @@ impl GatingTree {
                 counts[at] += members;
             }
             start += len;
+            block += 1;
         }
 
-        Ok(Evaluation {
+        Ok(Computed {
             events,
-            ids: self.populations.iter().map(|p| p.id).collect(),
-            masks,
+            inputs,
+            kept,
+            fresh,
             counts,
+            blocks_read,
         })
+    }
+
+    /// What every population is computed from, and for each one where its
+    /// members are in `evaluation` when they are still right.
+    fn reusable<S: EventSource + ?Sized>(
+        &self,
+        scales: &Scales,
+        source: &S,
+        evaluation: &Evaluation,
+        events: usize,
+    ) -> (Vec<Inputs>, Vec<Option<usize>>) {
+        let inputs: Vec<Inputs> = self
+            .populations
+            .iter()
+            .map(|p| Inputs::of(p, scales, source))
+            .collect();
+        let mut kept: Vec<Option<usize>> = Vec::with_capacity(self.populations.len());
+        for (at, population) in self.populations.iter().enumerate() {
+            let unchanged =
+                |id: &PopulationId| self.position(*id).is_some_and(|p| p < at && kept[p].is_some());
+            let before = evaluation
+                .position(population.id)
+                .filter(|_| evaluation.events == events)
+                .filter(|before| evaluation.inputs[*before] == inputs[at])
+                .filter(|_| population.parent.as_ref().is_none_or(unchanged))
+                .filter(|_| match &population.rule {
+                    Rule::Gate(_) => true,
+                    Rule::Not(other) => unchanged(other),
+                    Rule::And(others) | Rule::Or(others) => others.iter().all(unchanged),
+                });
+            kept.push(before);
+        }
+        (inputs, kept)
+    }
+}
+
+/// Reads the block's values of an axis's parameter, unless this block
+/// already has them, and bins them for every axis on that parameter. Returns
+/// whether it read.
+fn load<S: EventSource + ?Sized>(
+    axes: &mut [Axis],
+    at: usize,
+    source: &mut S,
+    values: &mut [f64],
+    start: usize,
+    block: usize,
+) -> Result<bool, GateError> {
+    if axes[at].loaded == Some(block) {
+        return Ok(false);
+    }
+    let parameter = axes[at].parameter;
+    source
+        .read(parameter, start as u64, values)
+        .map_err(GateError::Source)?;
+    for axis in axes.iter_mut().filter(|a| a.parameter == parameter) {
+        axis.bins.clear();
+        axis.bins.extend(values.iter().map(|v| axis.binner.event_bin(*v)));
+        axis.loaded = Some(block);
+    }
+    Ok(true)
+}
+
+/// The outcome of [`GatingTree::compute`], before it is put in an
+/// evaluation.
+struct Computed {
+    events: usize,
+    inputs: Vec<Inputs>,
+    /// Per population, where its members are in the old evaluation when
+    /// they were kept.
+    kept: Vec<Option<usize>>,
+    /// Per population, its members when they were computed.
+    fresh: Vec<Option<EventMask>>,
+    /// The counts of the computed populations.
+    counts: Vec<u64>,
+    blocks_read: u64,
+}
+
+impl Computed {
+    /// The mask of every population, in tree order. `old` gives the mask at
+    /// a position of the old evaluation.
+    fn masks(&mut self, mut old: impl FnMut(usize) -> EventMask) -> Vec<EventMask> {
+        let events = self.events;
+        self.kept
+            .iter()
+            .zip(&mut self.fresh)
+            .map(|(kept, fresh)| match kept {
+                Some(before) => old(*before),
+                None => fresh.take().unwrap_or_else(|| EventMask::new(events)),
+            })
+            .collect()
     }
 }
 
@@ -331,8 +545,10 @@ struct Axis {
     parameter: ParameterId,
     resolution: u32,
     binner: Binner,
-    /// The bin of every event of the current block.
+    /// The bin of every event of the block `loaded`.
     bins: Vec<u16>,
+    /// The block the bins are of.
+    loaded: Option<usize>,
 }
 
 enum Step {
@@ -346,6 +562,51 @@ enum Step {
     Or(Vec<usize>),
 }
 
+/// Everything the members of one population are computed from, apart from
+/// the members of other populations. Two populations with equal inputs,
+/// gated from the same members, have the same members.
+#[derive(Debug, Clone, PartialEq)]
+struct Inputs {
+    parent: Option<PopulationId>,
+    rule: Rule,
+    /// The scales of a gate's x and y axes.
+    scales: [Option<Scale>; 2],
+    /// What the event source says identifies the values on those axes.
+    values: [u128; 2],
+}
+
+impl Inputs {
+    fn of<S: EventSource + ?Sized>(population: &Population, scales: &Scales, source: &S) -> Inputs {
+        let (axes, values) = match &population.rule {
+            Rule::Gate(gate) => {
+                let (x, y) = gate.parameters();
+                (
+                    [scales.get(x).cloned(), y.and_then(|y| scales.get(y).cloned())],
+                    [source.fingerprint(x), y.map_or(0, |y| source.fingerprint(y))],
+                )
+            }
+            Rule::Not(_) | Rule::And(_) | Rule::Or(_) => ([None, None], [0, 0]),
+        };
+        Inputs {
+            parent: population.parent,
+            rule: population.rule.clone(),
+            scales: axes,
+            values,
+        }
+    }
+}
+
+/// What [`GatingTree::update`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Update {
+    /// The populations whose members were computed again, in tree order.
+    pub recomputed: Vec<PopulationId>,
+    /// How many populations kept the members they had.
+    pub kept: usize,
+    /// How many blocks of one parameter were read from the event source.
+    pub blocks_read: u64,
+}
+
 /// The members of every population of a tree, for one sample.
 ///
 /// This is computed state. It is never stored in a workspace and can be
@@ -356,9 +617,23 @@ pub struct Evaluation {
     pub(crate) ids: Vec<PopulationId>,
     pub(crate) masks: Vec<EventMask>,
     pub(crate) counts: Vec<u64>,
+    /// What each population's members were computed from.
+    inputs: Vec<Inputs>,
 }
 
 impl Evaluation {
+    /// An evaluation that holds nothing yet. [`GatingTree::update`] fills
+    /// it.
+    pub fn empty() -> Evaluation {
+        Evaluation {
+            events: 0,
+            ids: Vec::new(),
+            masks: Vec::new(),
+            counts: Vec::new(),
+            inputs: Vec::new(),
+        }
+    }
+
     /// Events in the sample.
     pub fn event_count(&self) -> u64 {
         self.events as u64
@@ -377,6 +652,47 @@ impl Evaluation {
     /// Every population with its count, in tree order.
     pub fn counts(&self) -> impl Iterator<Item = (PopulationId, u64)> + '_ {
         self.ids.iter().copied().zip(self.counts.iter().copied())
+    }
+
+    /// True when this evaluation is what [`GatingTree::evaluate`] would
+    /// return for `tree`, `scales` and `source`, given that it was made
+    /// from the same sample, so that an update would compute nothing and
+    /// change nothing.
+    pub fn is_current<S: EventSource + ?Sized>(
+        &self,
+        tree: &GatingTree,
+        scales: &Scales,
+        source: &S,
+    ) -> bool {
+        let events = usize::try_from(source.event_count()).ok();
+        events == Some(self.events)
+            && self.ids.len() == tree.len()
+            && tree
+                .populations()
+                .iter()
+                .zip(&self.ids)
+                .all(|(p, id)| p.id == *id)
+            && tree
+                .reusable(scales, source, self, self.events)
+                .1
+                .iter()
+                .all(Option::is_some)
+    }
+
+    /// Populations in the evaluation.
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    /// True when the evaluation holds no population.
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    /// Bytes of memory the membership masks take: one bit per event per
+    /// population.
+    pub fn mask_bytes(&self) -> u64 {
+        self.masks.iter().map(|mask| mask.words().len() as u64 * 8).sum()
     }
 
     fn position(&self, id: PopulationId) -> Option<usize> {
@@ -565,5 +881,203 @@ mod tests {
             tree().evaluate(&Scales::new(), &mut source),
             Err(GateError::MissingScale(0))
         ));
+    }
+
+    /// A source that notes which parameters are read, and can be made to
+    /// fail or to say that the values of parameter 1 are new.
+    struct Spy {
+        inner: Columns,
+        read: Vec<ParameterId>,
+        fail: bool,
+        y_version: u128,
+    }
+
+    impl Spy {
+        fn of(inner: Columns) -> Spy {
+            Spy {
+                inner,
+                read: Vec::new(),
+                fail: false,
+                y_version: 0,
+            }
+        }
+    }
+
+    impl EventSource for Spy {
+        fn event_count(&self) -> u64 {
+            self.inner.event_count()
+        }
+
+        fn fingerprint(&self, parameter: ParameterId) -> u128 {
+            if parameter == 1 { self.y_version } else { 0 }
+        }
+
+        fn read(
+            &mut self,
+            parameter: ParameterId,
+            first: u64,
+            out: &mut [f64],
+        ) -> Result<(), crate::SourceError> {
+            if self.fail {
+                return Err("the drive is gone".into());
+            }
+            if !self.read.contains(&parameter) {
+                self.read.push(parameter);
+            }
+            self.inner.read(parameter, first, out)
+        }
+    }
+
+    const EVENTS: usize = 2 * CHUNK_EVENTS + 4321;
+
+    /// Updates `evaluation` and checks that it then equals a fresh
+    /// evaluation of the tree.
+    fn updated(tree: &GatingTree, scales: &Scales, source: &mut Spy, evaluation: &mut Evaluation) -> Update {
+        let (copy, copied) = tree.updated(scales, source, evaluation).unwrap();
+        source.read.clear();
+        let update = tree.update(scales, source, evaluation).unwrap();
+        assert_eq!((&copy, &copied), (&*evaluation, &update));
+        let read = std::mem::take(&mut source.read);
+        assert_eq!(*evaluation, tree.evaluate(scales, source).unwrap());
+        source.read = read;
+        assert!(evaluation.is_current(tree, scales, source));
+        assert_eq!(update.kept + update.recomputed.len(), tree.len());
+        update
+    }
+
+    #[test]
+    fn an_update_computes_only_what_an_edit_can_change() {
+        let (mut scales, columns) = sample(EVENTS);
+        let mut source = Spy::of(columns);
+        let mut tree = tree();
+        let mut evaluation = tree.evaluate(&scales, &mut source).unwrap();
+
+        // Nothing changed: nothing is computed and nothing is read.
+        let update = updated(&tree, &scales, &mut source, &mut evaluation);
+        assert_eq!(
+            (update.recomputed.len(), update.kept, update.blocks_read),
+            (0, 6, 0)
+        );
+
+        // A gate on x only. Its population and the three boolean ones that
+        // depend on it are computed again, from x alone.
+        tree.set_rule(ID(3), Rule::Gate(Gate::range(0, Interval::below(80.0))))
+            .unwrap();
+        assert!(!evaluation.is_current(&tree, &scales, &source));
+        let update = updated(&tree, &scales, &mut source, &mut evaluation);
+        assert_eq!(update.recomputed, [ID(3), ID(5), ID(6)]);
+        assert_eq!(source.read, [0]);
+        assert_eq!(update.blocks_read, 3);
+
+        // A change that reaches further through the boolean rules.
+        let square = Gate::rectangle(0, 1, Interval::closed(90.0, 199.0), Interval::closed(90.0, 199.0));
+        tree.set_rule(ID(2), Rule::Gate(square)).unwrap();
+        let update = updated(&tree, &scales, &mut source, &mut evaluation);
+        assert_eq!(update.recomputed, [ID(2), ID(4), ID(5), ID(6)]);
+
+        // A new name is not a new population.
+        tree.set_name(ID(2), "renamed").unwrap();
+        let update = updated(&tree, &scales, &mut source, &mut evaluation);
+        assert_eq!((update.recomputed.len(), update.blocks_read), (0, 0));
+
+        // A new population is the only one computed.
+        tree.add_gate(
+            ID(7),
+            "deep",
+            Some(ID(2)),
+            Gate::range(1, Interval::at_least(120.0)),
+        )
+        .unwrap();
+        let update = updated(&tree, &scales, &mut source, &mut evaluation);
+        assert_eq!(update.recomputed, [ID(7)]);
+        assert_eq!(source.read, [1]);
+
+        // Removing populations computes nothing.
+        let removed = tree.remove(ID(3));
+        assert_eq!(removed.len(), 3);
+        let update = updated(&tree, &scales, &mut source, &mut evaluation);
+        assert_eq!(
+            (update.recomputed.len(), update.kept, update.blocks_read),
+            (0, 4, 0)
+        );
+        assert_eq!(evaluation.count(ID(3)), None);
+
+        // The scale of an axis is part of every gate on it.
+        scales.set(1, Scale::linear(0.0, 300.0).unwrap());
+        let update = updated(&tree, &scales, &mut source, &mut evaluation);
+        assert_eq!(update.recomputed, [ID(1), ID(2), ID(4), ID(7)]);
+        // The scale of a parameter no gate is on changes nothing.
+        scales.set(5, Scale::linear(0.0, 300.0).unwrap());
+        let update = updated(&tree, &scales, &mut source, &mut evaluation);
+        assert_eq!(update.recomputed.len(), 0);
+
+        // New values of a parameter are a change to every gate on it, and
+        // to no other: "left" is on x alone.
+        tree.add_gate(ID(8), "left", None, Gate::range(0, Interval::below(100.0)))
+            .unwrap();
+        updated(&tree, &scales, &mut source, &mut evaluation);
+        source.y_version = 1;
+        assert!(!evaluation.is_current(&tree, &scales, &source));
+        let update = updated(&tree, &scales, &mut source, &mut evaluation);
+        assert_eq!(update.recomputed, [ID(1), ID(2), ID(4), ID(7)]);
+        assert_eq!(update.kept, 1);
+    }
+
+    #[test]
+    fn a_gate_under_an_empty_parent_reads_nothing() {
+        let (scales, columns) = sample(EVENTS);
+        let mut source = Spy::of(columns);
+        let mut tree = GatingTree::new();
+        // y is 0 for 200 events out of every 40,000, which leaves the third
+        // and last block of the sample without a member.
+        tree.add_gate(ID(1), "first rows", None, Gate::range(1, Interval::below(1.0)))
+            .unwrap();
+        let mut evaluation = tree.evaluate(&scales, &mut source).unwrap();
+        assert_eq!(evaluation.count(ID(1)), Some(800));
+        tree.add_gate(ID(2), "child", Some(ID(1)), Gate::range(0, Interval::below(50.0)))
+            .unwrap();
+        let update = updated(&tree, &scales, &mut source, &mut evaluation);
+        assert_eq!(update.blocks_read, 2);
+        assert_eq!(evaluation.count(ID(2)), Some(200));
+    }
+
+    #[test]
+    fn a_failed_update_leaves_the_evaluation_as_it_was() {
+        let (scales, columns) = sample(EVENTS);
+        let mut source = Spy::of(columns);
+        let mut tree = tree();
+        let mut evaluation = tree.evaluate(&scales, &mut source).unwrap();
+        let before = evaluation.clone();
+        tree.set_rule(ID(3), Rule::Gate(Gate::range(0, Interval::below(80.0))))
+            .unwrap();
+
+        source.fail = true;
+        assert!(matches!(
+            tree.update(&scales, &mut source, &mut evaluation),
+            Err(GateError::Source(_))
+        ));
+        assert_eq!(evaluation, before);
+        assert!(matches!(
+            tree.update(&Scales::new(), &mut source, &mut evaluation),
+            Err(GateError::MissingScale(_))
+        ));
+        assert_eq!(evaluation, before);
+
+        source.fail = false;
+        updated(&tree, &scales, &mut source, &mut evaluation);
+        assert_ne!(evaluation, before);
+    }
+
+    #[test]
+    fn an_evaluation_of_another_length_is_computed_afresh() {
+        let (scales, columns) = sample(1000);
+        let tree = tree();
+        let mut evaluation = tree.evaluate(&scales, &mut Spy::of(columns)).unwrap();
+        let (_, longer) = sample(1500);
+        let mut source = Spy::of(longer);
+        let update = updated(&tree, &scales, &mut source, &mut evaluation);
+        assert_eq!(update.recomputed.len(), 6);
+        assert_eq!(evaluation.event_count(), 1500);
+        assert_eq!(evaluation.mask_bytes(), 6 * 24 * 8);
     }
 }
