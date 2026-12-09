@@ -4,5 +4,9 @@ fcsparser==0.2.8
 numpy
 six
 lxml
+# Only for tools/reference/transforms/make_transform_vectors.py.
+FlowUtils==1.2.2
+mpmath
+# Only for tools/reference/tables/table_cases.py.
 xlrd
 openpyxl
