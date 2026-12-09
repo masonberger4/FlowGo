@@ -18,6 +18,7 @@ under way.
 | [`crates/flowgo-comp`](crates/flowgo-comp) | Compensation and spectral unmixing. Reads the matrix an instrument stored in an FCS file and the matrices FlowJo writes in workspaces and matrix files, builds a matrix from single-stain controls (cells or beads, with autofluorescence as a signal of its own), and applies it. The results are stored in the event cache as derived columns and are computed again when the matrix changes. |
 | [`crates/flowgo-bench`](crates/flowgo-bench) | The benchmark harness. Scans a set of FCS files directly and through the cache, checks that both give the same values, and reports the time and the peak memory of each pass. Also writes synthetic FCS files of any size. |
 | [`crates/flowgo-journal`](crates/flowgo-journal) | The workspace file. Every edit is a command written to disk as it is made, in one SQLite transaction with its changes, so there is no save step and a crash, a kill or a power cut loses nothing. Undo and redo write back the values the journal recorded, and the undo history is still there after the app is reopened. It knows nothing about gates or matrices: any feature stores its objects in it and gets undo for free. |
+| [`crates/flowgo-gate`](crates/flowgo-gate) | The gating engine and the statistics. Gates are evaluated the way FlowJo evaluates them, on a 256-step grid per axis, so a gate has the same count as in FlowJo. Polygon, rectangle, range, quadrant and ellipse gates, inverted gates and boolean gates, in a tree, with counts, frequencies, means, medians and FlowJo's other statistics. A sample is read once in bounded blocks, and a population costs one bit per event. |
 
 The reader has been checked value for value against the open-source reader
 FlowIO on BD FACSDiscover A8 (FCS 3.2, mixed data types), Bio-Rad ZE5
@@ -32,6 +33,14 @@ Unmixing has been checked against an independent least-squares solver
 with seven spectra over 44 detectors by its own matrix from a workspace in
 FlowJo's format. All 5,173 unmixed parameters agree to better than one part
 in a billion. FlowJo's own unmixed values have not been compared yet.
+
+The gating engine reproduces every number FlowJo 10.10.1 stored in the
+workspaces of four real plates: 1,152 polygon gate counts and 384 geometric
+means on 384 samples (two BD FACSDiscover A8 plates and two Bio-Rad ZE5
+plates). Rectangle, range, quadrant, ellipse, inverted and boolean gates, and
+the statistics other than counts, frequencies and the biexponential geometric
+mean, are implemented but not yet checked against FlowJo, because none of
+those workspaces contains them. The crate documentation lists each one.
 
 ## Build and test
 
@@ -50,6 +59,17 @@ FLOWGO_SAMPLE_MANIFEST=/path/to/manifest.csv \
   cargo test --release --test private_samples -- --nocapture
 FLOWGO_SAMPLE_DIR=/path/to/folder \
   cargo test --release --test private_samples -- --nocapture
+```
+
+Check the gating engine against the counts and statistics FlowJo stored in
+its own workspaces (the case file is private data, so it is written outside
+the repository):
+
+```sh
+python3 -I tools/reference/gating/wsp_cases.py /tmp/cases.json \
+  --wsp /path/to/workspace.wsp --manifest /path/to/manifest.csv
+FLOWGO_GATE_CASES=/tmp/cases.json \
+  cargo test --release -p flowgo-gate --test private_workspaces -- --nocapture
 ```
 
 Compare with the reference reader, value for value (see
