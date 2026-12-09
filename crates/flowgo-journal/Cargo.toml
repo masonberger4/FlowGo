@@ -1,0 +1,16 @@
+[package]
+name = "flowgo-journal"
+description = "FlowGo's workspace file: a command journal with undo and redo that survives a crash"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+# SQLite is compiled in ("bundled"), so the app needs no SQLite on the machine
+# and every build uses the same version.
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+[lints]
+workspace = true
