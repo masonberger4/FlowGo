@@ -1,0 +1,21 @@
+[package]
+name = "flowgo-app"
+description = "The engine behind the FlowGo window: one open workspace, its samples, undo and redo and plot data, behind one command interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+flowgo-cache = { path = "../flowgo-cache" }
+flowgo-fcs = { path = "../flowgo-fcs" }
+flowgo-journal = { path = "../flowgo-journal" }
+# The interface and the engine talk in JSON, and workspace objects owned by
+# this crate are stored as JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[lints]
+workspace = true
