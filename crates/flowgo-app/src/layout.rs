@@ -214,7 +214,7 @@ pub struct BatchReport {
 const BATCH_WARNINGS: usize = 50;
 
 /// The names from the top of the tree down to a population.
-fn name_path(sample: &Sampled, id: u64) -> Option<Vec<String>> {
+pub(crate) fn name_path(sample: &Sampled, id: u64) -> Option<Vec<String>> {
     let def = sample.def.as_ref()?;
     let mut path = Vec::new();
     let mut at = Some(id);
@@ -231,7 +231,7 @@ fn name_path(sample: &Sampled, id: u64) -> Option<Vec<String>> {
 }
 
 /// The population of a sample that has this path of names.
-fn at_name_path(sample: &Sampled, path: &[String]) -> Option<u64> {
+pub(crate) fn at_name_path(sample: &Sampled, path: &[String]) -> Option<u64> {
     let def = sample.def.as_ref()?;
     let mut parent = None;
     for name in path {
@@ -244,7 +244,7 @@ fn at_name_path(sample: &Sampled, path: &[String]) -> Option<u64> {
 }
 
 /// A sample's name as part of a file name.
-fn file_part(name: &str) -> String {
+pub(crate) fn file_part(name: &str) -> String {
     let stem = name
         .strip_suffix(".fcs")
         .or_else(|| name.strip_suffix(".FCS"))

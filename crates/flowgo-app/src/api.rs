@@ -190,6 +190,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "plot.frame" => Ok(Reply::Frame(session.plot_frame(&args(arguments)?)?)),
         "stats.compute" => json(session.statistics(&args(arguments)?)?),
         "plate.heatmap" => json(session.plate_heatmap(&args(arguments)?)?),
+        "events.export" => json(session.export_events(&args(arguments)?)?),
         "flowjo.inspect" => json(session.flowjo_inspect(&args(arguments)?)?),
         "flowjo.import" => json(session.flowjo_import(&args(arguments)?)?),
         "flowjo.save" => json(session.flowjo_save(&args(arguments)?)?),

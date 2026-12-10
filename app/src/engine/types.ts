@@ -529,3 +529,17 @@ export interface StoredMatrix {
   samples: number[];
   setup: CompSetup | null;
 }
+
+/** One file `events.export` wrote. */
+export interface ExportedFile {
+  path: string;
+  events: number;
+  bytes: number;
+}
+
+/** What `events.export` did. */
+export interface ExportedEvents {
+  files: ExportedFile[];
+  /** Samples left out, and why. */
+  warnings: string[];
+}
