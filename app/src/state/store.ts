@@ -180,8 +180,12 @@ export class Store {
       return;
     }
     if (asked !== this.treeAsked) return;
-    const keep = (id: number | null) =>
-      id === null || before === null ? null : findPath(tree.populations, pathOf(before.populations, id));
+    const keep = (id: number | null) => {
+      if (id === null || before === null) return null;
+      // A sample keeps its ids, so a renamed population stays shown and picked.
+      if (before.sample === tree.sample && tree.populations.some((population) => population.id === id)) return id;
+      return findPath(tree.populations, pathOf(before.populations, id));
+    };
     this.set({ tree, view: keep(view), picked: keep(picked) });
   }
 
@@ -406,6 +410,18 @@ export class Store {
     if (focus === null) return;
     const report = await this.edit("gates.copy", { from: focus });
     if (report?.done) this.toast("info", `Applied these gates to ${plural(samples.length - 1, "other sample", "other samples")}.`);
+  }
+
+  /**
+   * Copies the gates and scales of the sample in focus to the samples
+   * named: a plate, a panel or the selection, as one step of undo.
+   */
+  async copyGatesTo(to: readonly number[]): Promise<void> {
+    const { focus } = this.state;
+    const others = to.filter((id) => id !== focus);
+    if (focus === null || others.length === 0) return;
+    const report = await this.edit("gates.copy", { from: focus, to: others });
+    if (report?.done) this.toast("info", `Applied these gates to ${plural(others.length, "sample", "samples")}.`);
   }
 
   /**

@@ -10,6 +10,7 @@ use std::io::Cursor;
 use flowgo_comp::Unmixer;
 use flowgo_fcs::FcsFile;
 use flowgo_gate::{Columns, PopulationId, Scale};
+use flowgo_table::{ColumnDefinition, CsvSink, SampleInput, StatisticKind, TableOptions, TableRun};
 use flowgo_wsp::{
     Binder, Edit, FileIdentity, GateShape, Link, PopulationKind, Span, WspError, link, read, read_keywords,
     read_with, relink, rewrite, statistic_key,
@@ -361,6 +362,195 @@ fn tables_layouts_and_other_sections_are_kept() {
     );
     assert_eq!(charts[0].layers(), [("1", "Cells/Low"), ("2", "Cells")]);
     assert_eq!(charts[0].node().descendants("Content")[0].text, "kept <as is>");
+}
+
+#[test]
+fn a_table_becomes_a_table_definition() {
+    let ws = workspace();
+    let table = ws.tables()[0];
+    let import = table.definition();
+    assert!(import.left_out.is_empty());
+    assert_eq!(import.definition.name, "Table");
+    assert_eq!(
+        import.definition.columns,
+        [
+            ColumnDefinition::statistic("Cells/Low", StatisticKind::FreqOfParent).renamed("Low cells"),
+            ColumnDefinition {
+                hidden: true,
+                ..ColumnDefinition::statistic_of("Cells", StatisticKind::Median, "FL1-A")
+            },
+        ]
+    );
+    // The hidden column is kept and not exported.
+    assert_eq!(import.definition.headers(), ["Low cells"]);
+
+    // The rows are the members of the table's group, in the group's order.
+    let names = |ws: &flowgo_wsp::Workspace, table: &flowgo_wsp::Table<'_>| -> Vec<String> {
+        ws.table_samples(table).iter().map(|s| s.name.clone()).collect()
+    };
+    assert_eq!(names(&ws, &table), ["A01 Well.fcs"]);
+    assert_eq!(ws.group("Stained").unwrap().sample_ids, ["1"]);
+    assert!(ws.group("Nobody").is_none());
+    let all = read(
+        WORKSPACE
+            .replace(
+                r#"iterationValue="1"  groupName="Stained""#,
+                r#"iterationValue="1"  groupName="All Samples""#,
+            )
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(names(&all, &all.tables()[0]), ["A02 Well.fcs", "A01 Well.fcs"]);
+    // A group the workspace does not have: every sample, in file order.
+    let lost = read(
+        WORKSPACE
+            .replace(
+                r#"iterationValue="1"  groupName="Stained""#,
+                r#"iterationValue="1"  groupName="Gone""#,
+            )
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(names(&lost, &lost.tables()[0]), ["A01 Well.fcs", "A02 Well.fcs"]);
+}
+
+/// The synthetic workspace with more columns in its table.
+fn workspace_with_columns(columns: &str) -> flowgo_wsp::Workspace {
+    let text = WORKSPACE.replace("    </Table>", &format!("{columns}    </Table>"));
+    assert_ne!(text, WORKSPACE);
+    read(text.as_bytes()).expect("the synthetic workspace reads")
+}
+
+#[test]
+fn every_kind_of_table_column_is_read_or_left_out_with_a_reason() {
+    let ws = workspace_with_columns(
+        r#"      <TColumn analysisPath="Cells"  name="Count"  statistic="Count"  parameterName="FL1-A :: CD3"  rename=""  formula=""  valueType="statistic" />
+      <TColumn analysisPath="Cells/Low"  name="Low"  statistic="fj.stat.freqof"  ancestor="Cells"  parameterName=""  valueType="statistic" />
+      <TColumn analysisPath="Cells"  name="Percentile : FSC-A"  statistic="Percentile"  percentile="90"  parameterName="FSC-A"  valueType="statistic" />
+      <TColumn analysisPath="Cells"  name="gm"  statistic="geometric mean"  parameterName="FSC-A"  valueType="statistic" />
+      <TColumn analysisPath="Cells"  name="mad"  statistic="Median Abs Dev Percent"  parameterName="FSC-A"  valueType="statistic" />
+      <TColumn analysisPath=""  name="$CYT"  statistic=""  parameterName=""  rename="Cytometer"  valueType="keyword" />
+      <TColumn analysisPath=""  name="Shown"  keyword="$DATE"  valueType="Keyword" />
+      <TColumn analysisPath="Cells"  name="Ratio"  statistic=""  formula="&lt;Low&gt; / 2"  rename="Half"  valueType="formula" />
+      <TColumn analysisPath="Cells"  name="Wobble : FSC-A"  statistic="Wobble"  parameterName="FSC-A"  valueType="statistic" />
+      <TColumn analysisPath="Cells"  name="No ancestor"  statistic="fj.stat.freqof"  ancestor=""  valueType="statistic" />
+      <TColumn analysisPath="Cells"  name="No percentile"  statistic="percentile"  parameterName="FSC-A"  valueType="statistic" />
+      <TColumn analysisPath="Cells"  name="Nothing"  valueType="statistic" />
+"#,
+    );
+    let import = ws.tables()[0].definition();
+    assert_eq!(
+        import.definition.columns[2..],
+        [
+            // A count drops the parameter FlowJo still lists.
+            ColumnDefinition::statistic("Cells", StatisticKind::Count),
+            ColumnDefinition::statistic("Cells/Low", StatisticKind::FreqOf("Cells".into())),
+            ColumnDefinition::statistic_of("Cells", StatisticKind::Percentile(90.0), "FSC-A"),
+            // Names are read the way the binder reads them, whatever their spelling.
+            ColumnDefinition::statistic_of("Cells", StatisticKind::GeometricMean, "FSC-A"),
+            ColumnDefinition::statistic_of("Cells", StatisticKind::MedianAbsDevPercent, "FSC-A"),
+            ColumnDefinition::keyword("$CYT").renamed("Cytometer"),
+            ColumnDefinition::keyword("$DATE"),
+        ]
+    );
+    let left_out: Vec<(usize, &str, &str)> = import
+        .left_out
+        .iter()
+        .map(|c| (c.index, c.name.as_str(), c.why.as_str()))
+        .collect();
+    assert_eq!(
+        left_out,
+        [
+            (9, "Half", "FlowGo does not compute formula columns yet"),
+            (10, "Wobble : FSC-A", "FlowGo has no statistic \"Wobble\""),
+            (
+                11,
+                "No ancestor",
+                "it is a frequency of an ancestor it does not name"
+            ),
+            (12, "No percentile", "it gives no percentile"),
+            (13, "Nothing", "it names no statistic"),
+        ]
+    );
+}
+
+#[test]
+fn a_table_of_the_workspace_is_exported_from_the_events() {
+    let ws = workspace_with_columns(
+        r#"      <TColumn analysisPath="Cells"  name="Mean : FL1-A"  statistic="Mean"  parameterName="FL1-A :: CD3"  rename=""  formula=""  ishiddencolumn="0"  valueType="statistic" />
+      <TColumn analysisPath="Cells"  name="Count"  statistic="Count"  parameterName=""  valueType="statistic" />
+      <TColumn analysisPath="Cells/Low"  name="Low"  statistic="fj.stat.freqof"  ancestor="Cells"  valueType="statistic" />
+      <TColumn analysisPath=""  name="$CYT"  valueType="keyword" />
+      <TColumn analysisPath="Cells"  name="Mean : Nothing-A"  statistic="Mean"  parameterName="Nothing-A"  valueType="statistic" />
+      <TColumn analysisPath="Cells/Nobody"  name="Nobody"  statistic="Count"  valueType="statistic" />
+"#,
+    );
+    let table = ws.tables()[0];
+    let import = table.definition();
+    assert!(import.left_out.is_empty());
+    let samples = ws.table_samples(&table);
+    assert_eq!(samples.len(), 1);
+    let sample = samples[0];
+    let names = ws.parameter_names(sample);
+
+    // No gate or statistic of the sample uses FL1-A. The table does, so
+    // binding for the table makes its scale ready and lists it to load.
+    let mut binder = Binder::new();
+    let plain = binder.bind(sample, &names);
+    assert_eq!(plain.parameters, [0, 1, 4]);
+    assert!(plain.scales.get(2).is_none());
+    let binding = binder.bind_for_table(sample, &names, &import.definition);
+    assert_eq!(binding.parameters, [0, 1, 2, 4]);
+    assert!(binding.scales.get(2).is_some());
+    assert_eq!(binding.tree.len(), plain.tree.len());
+    // The hidden column's parameter is the same FL1-A; a column on a
+    // parameter the sample lacks is noted and its cell stays empty.
+    let about_table: Vec<&String> = binding
+        .notes
+        .iter()
+        .filter(|n| n.starts_with("table column"))
+        .collect();
+    assert_eq!(about_table.len(), 1, "{:?}", binding.notes);
+    assert!(about_table[0].contains("Cells | Mean (Nothing-A)") && about_table[0].contains("Nothing-A"));
+    assert_eq!(binding.notes.len(), plain.notes.len() + 1);
+
+    let [fsc, ssc, fl1, fl2] = events();
+    let matrix = ws.matrix_of(sample).unwrap();
+    let raw_names: Vec<&str> = sample.file_parameters().iter().map(|p| &*p.name).collect();
+    let results = Unmixer::new(matrix, &raw_names)
+        .unwrap()
+        .apply(&[&fl1, &fl2])
+        .unwrap();
+    let mut columns = Columns::new(vec![fsc, ssc, fl1, fl2, results[0].clone(), results[1].clone()]).unwrap();
+
+    let keywords = |name: &str| (name == "$CYT").then(|| "SYNTH".to_owned());
+    let mut run = TableRun::start(
+        &import.definition,
+        TableOptions::default(),
+        CsvSink::new(Vec::new()),
+    )
+    .unwrap();
+    run.add_sample(SampleInput {
+        name: &sample.name,
+        tree: &binding.tree,
+        scales: &binding.scales,
+        parameters: &names,
+        keywords: &keywords,
+        source: &mut columns,
+    })
+    .unwrap();
+    let csv = String::from_utf8(run.finish().unwrap().into_inner()).unwrap();
+    // Four of the six events are Cells, two of those are Low, and the Cells
+    // have FL1-A values of 50, 500, 500 and 50.
+    let expected = [
+        ",Low cells,Cells | Mean (FL1-A),Cells | Count,Cells/Low | Freq. of Cells,$CYT,Cells | Mean (Nothing-A),Cells/Nobody | Count",
+        "A01 Well.fcs,50.0 %,275,4,50.0 %,SYNTH,,",
+        "Mean,50.0 %,275,4.00,50.0 %,,,",
+        "SD,,,,,,,",
+        "",
+    ]
+    .join("\r\n");
+    assert_eq!(csv, expected);
 }
 
 #[test]

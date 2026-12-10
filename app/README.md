@@ -122,6 +122,36 @@ imported sample and shows FlowGo's counts beside the counts FlowJo stored.
 The browser tests for it (`e2e/workspace-flowjo.spec.ts`) have FlowGo write
 the `.wsp` file they open, so no workspace file is kept in the repository.
 
+## The gating tree and statistics panels
+
+At the right of the workbench, `src/ui/GateTreePanel.tsx` lists the
+store's `tree` under "All events": each population with its count, its
+percent of its parent and its percent of the sample, or with the engine's
+`problem` where the sample cannot evaluate it. A click picks a population
+(`picked`), a double-click or Enter plots it (`view`). The picked
+population is renamed in place (F2) and deleted with what is gated from it
+(Del), from the panel's head, the keys or a right-click. "Apply to" copies
+the sample's gates and scales to every other sample (`store.copyGates`) or
+to a group (`store.copyGatesTo`): the samples selected in the list, the
+rest of the sample's plate, or the samples with its panel. FlowGo has no
+named groups yet. Branches are closed by the names down to them, so they
+stay closed from sample to sample.
+
+`src/ui/StatsPanel.tsx` asks `stats.compute` for the picked population:
+its count and frequencies, and the median, mean, geometric mean, SD, CV,
+robust SD and robust CV of each chosen parameter. It asks again when the
+sample, the workspace's revision, the population or the choice changes.
+The chosen parameters are kept by name in the web view's local storage, a
+preference of the computer and not part of a workspace. The copy button
+puts the numbers on the clipboard in full, tab-separated. Statistics are
+not stored in the workspace, so they do not reach table export.
+
+What the panels show is worked out in `src/ui/gateTree.ts` and
+`src/ui/statistics.ts`, without React, and covered by the unit tests. The
+panels' styles are in `src/styles/panels.css`, which the panels import
+themselves; it loads before `app.css`, so it wins by selector, not by
+order.
+
 ## Design
 
 FlowGo's look is its own. Colours, type and radii are tokens in

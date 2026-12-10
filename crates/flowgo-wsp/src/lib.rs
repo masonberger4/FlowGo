@@ -45,6 +45,39 @@
 //!
 //! [`Binder`] turns a sample's tree into the gating engine's types.
 //!
+//! # Tables
+//!
+//! [`Table::definition`] turns a table of FlowJo's table editor into a
+//! `flowgo_table::TableDefinition`: the same columns under the same
+//! headers. [`Workspace::table_samples`] gives the samples it has a row
+//! for, in FlowJo's order, and [`Binder::bind_for_table`] binds each with
+//! the parameters the table's columns need. Together they export a
+//! workspace's table as FlowJo would:
+//!
+//! ```no_run
+//! use flowgo_table::{TableOptions, TableRun, XlsxFile};
+//! use flowgo_wsp::{Binder, read_file};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let workspace = read_file("experiment.wsp")?;
+//! let mut binder = Binder::new();
+//! for table in workspace.tables() {
+//!     let import = table.definition();
+//!     // import.left_out lists what FlowGo cannot compute, formula columns for now.
+//!     let file = XlsxFile::create(format!("{}.xlsx", table.name()))?;
+//!     let mut run = TableRun::start(&import.definition, TableOptions::default(), file)?;
+//!     for sample in workspace.table_samples(&table) {
+//!         let names = workspace.parameter_names(sample);
+//!         let binding = binder.bind_for_table(sample, &names, &import.definition);
+//!         // Load the events of binding.parameters and hand them to
+//!         // run.add_sample with binding.tree and binding.scales.
+//!     }
+//!     run.finish()?;
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # Finding the FCS files
 //!
 //! A workspace records where each FCS file was on the computer that saved
@@ -102,6 +135,14 @@
 //! ZE5 plates) give the event count FlowJo stored for every population and
 //! the value it stored for every statistic. See `tests/private_workspaces.rs`.
 //!
+//! The four tables of the two A8 workspaces, exported this way, have been
+//! compared with the Excel files FlowJo exported from them, cell by cell.
+//! See `tests/private_tables.rs`. Those tables hold frequencies of the
+//! parent and geometric means. **Not checked against FlowJo**: a keyword
+//! column, a frequency of a named ancestor and a percentile. FlowJo writes
+//! `keyword`, `ancestor` and `percentile` attributes on a column, but no
+//! table on hand has one filled in.
+//!
 //! Written from the model, every gate, statistic, axis scale, population,
 //! sample and group element of those three workspaces comes out byte for
 //! byte as FlowJo wrote it, an unedited save is identical to the file, and
@@ -123,6 +164,7 @@ mod read;
 mod relink;
 mod rewrite;
 mod save;
+mod table;
 mod write;
 mod xml;
 
@@ -137,3 +179,4 @@ pub use read::{ReadOptions, read, read_file, read_keywords, read_with};
 pub use relink::{FileIdentity, Link, link, relink};
 pub use rewrite::{Edit, copy, rewrite};
 pub use save::{Audit, Difference, SaveReport, audit, edits, save, write_new};
+pub use table::{LeftOutColumn, TableImport};

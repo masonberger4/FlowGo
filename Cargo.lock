@@ -1019,19 +1019,19 @@ name = "flowgo-table"
 version = "0.1.0"
 dependencies = [
  "calamine",
- "flowgo-fcs",
  "flowgo-gate",
  "rust_xlsxwriter",
- "serde_json",
 ]
 
 [[package]]
 name = "flowgo-wsp"
 version = "0.1.0"
 dependencies = [
+ "calamine",
  "flowgo-comp",
  "flowgo-fcs",
  "flowgo-gate",
+ "flowgo-table",
 ]
 
 [[package]]
