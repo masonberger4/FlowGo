@@ -366,6 +366,9 @@ export interface FlowJoImportReport {
   matrices: number;
   /** The groups that were imported. */
   groups: number;
+  /** The layouts that were imported. */
+  layouts: number;
+  /** What was left out of the populations, groups and layouts, one line each. */
   left_out: string[];
   left_out_total: number;
   state: WorkspaceState;

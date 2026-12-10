@@ -93,6 +93,9 @@ pub struct XmlNode {
     pub text: String,
     /// Where the element is in the file.
     pub span: Span,
+    /// Just past its start tag in the file, so that the tag alone can be
+    /// written again. Zero for an element that is in no file.
+    pub open_end: u64,
 }
 
 impl XmlNode {
@@ -119,6 +122,51 @@ impl XmlNode {
     /// The child elements with this local name.
     pub fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a XmlNode> + 'a {
         self.children.iter().filter(move |c| c.local_name() == name)
+    }
+
+    /// A new element with these attributes, which is in no file yet.
+    pub fn new(name: &str, attributes: &[(&str, &str)]) -> XmlNode {
+        XmlNode {
+            name: name.to_owned(),
+            attributes: attributes
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
+            ..XmlNode::default()
+        }
+    }
+
+    /// The element with these children.
+    #[must_use]
+    pub fn with(mut self, children: Vec<XmlNode>) -> XmlNode {
+        self.children = children;
+        self
+    }
+
+    /// Sets the attribute with this local name, adding it at the end when
+    /// the element does not have it.
+    pub fn set(&mut self, name: &str, value: &str) {
+        match self.attributes.iter_mut().find(|(key, _)| local(key) == name) {
+            Some((_, old)) => {
+                if old != value {
+                    value.clone_into(old);
+                }
+            }
+            None => self.attributes.push((name.to_owned(), value.to_owned())),
+        }
+    }
+
+    /// Sets an attribute to a number, keeping the text that is there when
+    /// it means the same number.
+    pub fn set_number(&mut self, name: &str, value: f64) {
+        if self.number(name) != Some(value) {
+            self.set(name, &crate::write::number(value));
+        }
+    }
+
+    /// The first child element with this local name, to change.
+    pub fn child_mut(&mut self, name: &str) -> Option<&mut XmlNode> {
+        self.children.iter_mut().find(|c| c.local_name() == name)
     }
 
     /// Every element below this one with this local name, in file order.
@@ -786,8 +834,8 @@ impl<'a> TableColumn<'a> {
     }
 }
 
-/// A layout of the layout editor. FlowGo does not draw layouts yet, so this
-/// is a view over the element as FlowJo wrote it.
+/// A layout of the layout editor: a view over the element as FlowJo wrote
+/// it. [`crate::layout`] reads its plots as plain values.
 #[derive(Debug, Clone, Copy)]
 pub struct Layout<'a> {
     node: &'a XmlNode,

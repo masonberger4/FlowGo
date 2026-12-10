@@ -172,7 +172,9 @@ The layouts screen (`src/ui/layouts/`, state in `src/state/layouts.ts`; the engi
 
 Batch: the bar under the toolbar repeats the layout over the samples of a group, like FlowJo's iteration by sample. Pick a group and the page shows the layout for one of its samples at a time (`layouts.render` with `sample`); the arrows step through them. On each sample's page every layer shows that sample, with the population that has the same path of names in its gates, except layers ticked Control, which stay as they are. Export batch (`layouts.batch`) writes a PNG of the whole page per sample, named with a number and the sample's name, or a grid of tiles (each tile is the part of the page the items take; one across gives a row per sample), which goes on in a further image when one is full. Pages are counted and written one at a time, so a whole plate takes the memory of one page. The group and arrangement are choices of the screen and are not stored in the layout.
 
-Not built yet: layouts read from FlowJo workspaces, JPEG, gates drawn on layout plots.
+FlowJo workspaces: "Open FlowJo workspace" brings in every layout of the file, with its page and each plot's box, parameters, legend switch and layers (colour, legend text, control), and "Save for FlowJo" writes layouts made, changed and removed in FlowGo; a layout nobody touched goes back exactly as FlowJo wrote it, and of a changed one only the changed plots are written (`crates/flowgo-app/src/flowjo/layouts.rs`). What does not come in stays in the FlowJo file: figures other than plots, and layers of samples or populations that were not imported. Text made in FlowGo is not written, because FlowJo's form for text on a layout is not known yet. FlowJo has not opened a layout FlowGo wrote.
+
+Not built yet: JPEG, gates drawn on layout plots.
 
 ## Plate heat maps
 

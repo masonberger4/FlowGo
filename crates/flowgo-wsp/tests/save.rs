@@ -10,10 +10,13 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use flowgo_comp::SpilloverMatrix;
+use flowgo_wsp::layout::{
+    ChartSpec, FigIds, LayerSpec, layers_of, new_chart, new_editor, new_layout, update_chart,
+};
 use flowgo_wsp::{
     AxisTransform, GateDef, GateDimension, GateShape, Group, Matrix, NodeSpans, ParameterName,
-    PopulationKind, PopulationNode, Sample, Span, StatisticDef, TransformDef, Workspace, audit, edits, read,
-    read_keywords, save, write_new,
+    PopulationKind, PopulationNode, Sample, Section, Span, StatisticDef, TransformDef, Workspace, XmlNode,
+    audit, edits, read, read_keywords, save, write_new,
 };
 
 const WORKSPACE: &str = include_str!("data/synthetic.xml");
@@ -854,6 +857,274 @@ fn a_workspace_read_from_a_file_is_written_whole_again() {
     assert_eq!(again.tables().len(), before.tables().len());
     assert_eq!(again.layouts().len(), before.layouts().len());
     assert_eq!(again.cytometers.len(), before.cytometers.len());
+}
+
+/// The layout editor of a workspace, to change.
+fn editor(workspace: &mut Workspace) -> &mut XmlNode {
+    workspace
+        .sections
+        .iter_mut()
+        .find(|section| section.name == "LayoutEditor")
+        .and_then(|section| section.node.as_mut())
+        .expect("the workspace has a layout editor")
+}
+
+/// The first plot of the first layout, to change.
+fn chart(workspace: &mut Workspace) -> &mut XmlNode {
+    editor(workspace)
+        .child_mut("Layout")
+        .and_then(|layout| layout.child_mut("FigList"))
+        .and_then(|figures| figures.child_mut("ChartData"))
+        .expect("the layout has a plot")
+}
+
+/// The lines of `after` that `before` does not have at the same place.
+/// Only for texts of as many lines.
+fn changed_lines<'a>(before: &str, after: &'a str) -> Vec<&'a str> {
+    assert_eq!(line_count(before), line_count(after));
+    before
+        .lines()
+        .zip(after.lines())
+        .filter(|(old, new)| old != new)
+        .map(|(_, new)| new.trim())
+        .collect()
+}
+
+#[test]
+fn a_changed_plot_of_a_layout_is_written_where_it_differs() {
+    let mut edited = original();
+    let plot = chart(&mut edited);
+    let mut now = ChartSpec::of(plot);
+    assert_eq!(now.frame, [77.0, 26.0, 300.0, 250.0]);
+    assert_eq!((now.x.as_str(), now.y.as_str()), ("FL1-A", ""));
+    assert_eq!(now.layers.len(), 2);
+    assert_eq!(now.layers[0].color, "#ff9933");
+    now.frame = [100.0, 40.0, 300.0, 250.0];
+    now.layers[0].color = "#112233".to_owned();
+    update_chart(plot, &now, &[Some(0), Some(1)], &[0, 1]);
+
+    let text = saved(&edited);
+    // The plot's start tag and the layer's colour, and nothing else: the
+    // rest of the plot is the text of the file, not FlowGo's writing of it.
+    let changed = changed_lines(WORKSPACE, &text);
+    assert_eq!(changed.len(), 2, "{changed:?}");
+    assert!(changed[0].starts_with("<ChartData x=\"100\"  y=\"40\"  width=\"300\""));
+    assert_eq!(changed[1], "<LegendSpec color=\"#112233\" />");
+    assert!(text.contains("<![CDATA[kept <as is>]]>"));
+
+    let mut again = reread(&text);
+    assert_eq!(ChartSpec::of(chart(&mut again)), now);
+    assert_same(&content(&again), &content(&original()));
+}
+
+#[test]
+fn layers_plots_and_layouts_are_added_and_removed() {
+    let mut ids = FigIds::at(1_800_000_000_000);
+    let mut edited = original();
+    let plot = chart(&mut edited);
+    let mut now = ChartSpec::of(plot);
+    // The second layer goes, and a new one comes in front of the first.
+    now.layers.remove(1);
+    now.layers.insert(
+        0,
+        LayerSpec {
+            sample_id: "2".to_owned(),
+            path: String::new(),
+            color: "#00aa00".to_owned(),
+            text: "Unstained".to_owned(),
+            control: true,
+            member: 1,
+        },
+    );
+    update_chart(plot, &now, &[None, Some(0)], &[0, 1]);
+
+    // A second plot on the layout, and a second layout with a plot.
+    let histogram = ChartSpec {
+        frame: [40.0, 400.0, 200.0, 200.0],
+        x: "FL2-A".to_owned(),
+        y: String::new(),
+        modal: true,
+        legend: true,
+        layers: now.layers.clone(),
+    };
+    let first = editor(&mut edited).child_mut("Layout").unwrap();
+    first
+        .child_mut("FigList")
+        .unwrap()
+        .children
+        .push(new_chart(&histogram, 1, &mut ids));
+    let mut second = new_layout("Dot plots", [612.0, 792.0], "All Samples");
+    let dots = ChartSpec {
+        y: "SSC-A".to_owned(),
+        modal: false,
+        ..histogram.clone()
+    };
+    second
+        .child_mut("FigList")
+        .unwrap()
+        .children
+        .push(new_chart(&dots, 0, &mut ids));
+    editor(&mut edited).children.push(second);
+
+    let text = saved(&edited);
+    assert!(text.contains("<![CDATA[kept <as is>]]>"));
+    // The layer that stayed is the line of the file.
+    assert!(text.contains("            <DataLayer path=\"Cells/Low\"  sampleID=\"1\" >\n"));
+    let again = reread(&text);
+    let layouts = again.layouts();
+    assert_eq!(layouts.len(), 2);
+    assert_eq!(layouts[0].name(), "Layout");
+    assert_eq!(layouts[1].name(), "Dot plots");
+    let charts = layouts[0].charts();
+    assert_eq!(charts.len(), 2);
+    assert_eq!(ChartSpec::of(charts[0].node()), now);
+    assert_eq!(ChartSpec::of(charts[1].node()), histogram);
+    assert_eq!(ChartSpec::of(layouts[1].charts()[0].node()), dots);
+    assert_same(&content(&again), &content(&original()));
+
+    // Saving what was read back changes nothing more.
+    let mut out = Vec::new();
+    save(
+        &mut Cursor::new(text.as_bytes()),
+        &again,
+        &again,
+        no_keywords,
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), text);
+
+    // Taking the first layout away leaves the second as it was written.
+    let mut fewer = again.clone();
+    editor(&mut fewer).children.remove(0);
+    let mut out = Vec::new();
+    save(
+        &mut Cursor::new(text.as_bytes()),
+        &again,
+        &fewer,
+        no_keywords,
+        &mut out,
+    )
+    .unwrap();
+    let shorter = String::from_utf8(out).unwrap();
+    let left = reread(&shorter);
+    assert_eq!(left.layouts().len(), 1);
+    let second = &text[text.find("<Layout name=\"Dot plots\"").unwrap()..text.rfind("</Layout>").unwrap()];
+    assert!(shorter.contains(second));
+    assert!(!shorter.contains("kept <as is>"));
+    // No empty line is left where the layout was.
+    let blank = |text: &str| text.lines().filter(|line| line.trim().is_empty()).count();
+    assert_eq!(blank(&shorter), blank(&text));
+    assert_eq!(shorter.matches("<Layout ").count(), 1);
+}
+
+#[test]
+fn a_layout_editor_is_added_to_a_file_without_one() {
+    let from = WORKSPACE.find("  <LayoutEditor").unwrap();
+    let to = WORKSPACE.find("  <experiment/>").unwrap();
+    let bare = format!("{}{}", &WORKSPACE[..from], &WORKSPACE[to..]);
+    let before = read(bare.as_bytes()).unwrap();
+    assert!(before.layouts().is_empty());
+
+    let mut made = new_editor("Synthetic.wsp");
+    made.children
+        .insert(0, new_layout("Made here", [612.0, 792.0], "All Samples"));
+    made.set("current", "Made here");
+    let mut edited = before.clone();
+    let after = edited
+        .sections
+        .iter()
+        .position(|section| section.name == "TableEditor")
+        .unwrap();
+    edited.sections.insert(
+        after + 1,
+        Section {
+            name: "LayoutEditor".to_owned(),
+            span: Span::default(),
+            node: Some(made),
+        },
+    );
+    let mut out = Vec::new();
+    let report = save(
+        &mut Cursor::new(bare.as_bytes()),
+        &before,
+        &edited,
+        no_keywords,
+        &mut out,
+    )
+    .unwrap();
+    assert!(report.notes.is_empty(), "{:?}", report.notes);
+    let text = String::from_utf8(out).unwrap();
+    let editor_at = text.find("<LayoutEditor").unwrap();
+    assert!(text.find("</TableEditor>").unwrap() < editor_at);
+    assert!(editor_at < text.find("<experiment/>").unwrap());
+    let again = read(text.as_bytes()).unwrap();
+    assert_eq!(again.layouts().len(), 1);
+    assert_eq!(again.layouts()[0].name(), "Made here");
+    assert_eq!(again.layouts()[0].group(), "All Samples");
+    let mut wanted = content(&before);
+    wanted.push("section LayoutEditor".to_owned());
+    wanted.sort();
+    let mut got = content(&again);
+    got.sort();
+    assert_same(&got, &wanted);
+}
+
+#[test]
+fn a_workspace_made_in_flowgo_is_written_with_its_layouts() {
+    let (sample, keywords) = new_sample("1");
+    let spec = ChartSpec {
+        frame: [72.0, 72.0, 216.0, 216.0],
+        x: "FL1-A".to_owned(),
+        y: String::new(),
+        modal: true,
+        legend: true,
+        layers: vec![LayerSpec {
+            sample_id: "1".to_owned(),
+            path: String::new(),
+            color: "#3b6fd4".to_owned(),
+            ..LayerSpec::default()
+        }],
+    };
+    let mut layout = new_layout("Overlays", [612.0, 792.0], "All Samples");
+    layout.child_mut("FigList").unwrap().children.push(new_chart(
+        &spec,
+        0,
+        &mut FigIds::at(1_800_000_000_000),
+    ));
+    let mut made = new_editor("Made.wsp");
+    made.children.insert(0, layout);
+    let workspace = Workspace {
+        samples: vec![sample],
+        sections: vec![Section {
+            name: "LayoutEditor".to_owned(),
+            span: Span::default(),
+            node: Some(made),
+        }],
+        ..Workspace::default()
+    };
+    let mut out = Vec::new();
+    write_new(&workspace, |_| keywords.clone(), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    // After the samples and before the sections FlowJo ends a workspace
+    // with, as in a file FlowJo wrote.
+    let at = text.find("<LayoutEditor").unwrap();
+    assert!(text.find("</SampleList>").unwrap() < at);
+    assert!(at < text.find("<Exports").unwrap());
+    assert_eq!(text.matches("<LayoutEditor").count(), 1);
+    assert!(text.starts_with("<?xml"));
+    assert!(text.contains("<WindowPosition"));
+
+    let again = read(text.as_bytes()).unwrap();
+    assert_eq!(again.samples.len(), 1);
+    let layouts = again.layouts();
+    assert_eq!(layouts.len(), 1);
+    let charts = layouts[0].charts();
+    assert_eq!(ChartSpec::of(charts[0].node()), spec);
+    assert_eq!(layers_of(charts[0].node()).count(), 1);
+    // FlowJo's default texts come back as they went out.
+    let header = layouts[0].node().child("PageSection").unwrap();
+    assert!(header.text.contains("<PageNumber/>"));
 }
 
 #[test]

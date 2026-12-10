@@ -17,6 +17,8 @@
 //! * Samples added in FlowGo and samples removed in FlowGo.
 //! * Groups: made, changed and removed in FlowGo, with their own gates
 //!   (see the `groups` module beside this one).
+//! * Layouts: made, changed and removed in FlowGo (see the `layouts`
+//!   module beside this one). Text on a layout is not written yet.
 //! * Not yet: statistics added in FlowGo (the workspace file does not hold
 //!   any).
 //!
@@ -27,12 +29,14 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use flowgo_analysis::{MatrixId, NamedRule, StoredPopulation, TreeDef, matrix_to_bytes};
 use flowgo_comp::SpilloverMatrix;
 use flowgo_fcs::FcsFile;
 use flowgo_fcs::scale::flowjo_rescale;
 use flowgo_gate::{Interval, PopulationId, Rule, Scale, Shape};
+use flowgo_layout::LayoutRecord;
 use flowgo_wsp::{
     AxisTransform, Binder, FileIdentity, GateDef, GateDimension, GateShape, Matrix, NodeSpans, ParameterName,
     PopulationKind, PopulationNode, Sample, Span, TransformDef, Workspace, read_file, save, write_new,
@@ -41,11 +45,13 @@ use serde::{Deserialize, Serialize};
 
 use super::groups::{GROUP_LINK_KIND, GroupLink, GroupsNow};
 use super::import::bound;
+use super::layouts::{LAYOUT_LINK_KIND, LayoutLink, LayoutsNow};
 use super::locate::path_uri;
 use super::{LINK_KIND, ORIGIN_KIND, OriginRecord, SampleLink, unreadable};
 use crate::error::{AppError, file_name};
 use crate::gating::ScaleSpec;
 use crate::groups::{GroupRecord, stored as stored_groups, tree_key};
+use crate::layout::stored as stored_layouts;
 use crate::sample::{PanelRecord, SampleRecord};
 use crate::session::{Open, Session};
 
@@ -90,6 +96,8 @@ struct Snapshot {
     groups: BTreeMap<u64, GroupRecord>,
     group_links: BTreeMap<u64, GroupLink>,
     group_trees: BTreeMap<u64, TreeDef>,
+    layouts: BTreeMap<u64, LayoutRecord>,
+    layout_links: BTreeMap<u64, LayoutLink>,
 }
 
 impl Snapshot {
@@ -130,7 +138,16 @@ impl Snapshot {
             .keys()
             .filter_map(|id| Some((*id, open.model.tree(&tree_key(*id))?.clone())))
             .collect();
+        let layouts = stored_layouts(open)?;
+        let mut layout_links = BTreeMap::new();
+        open.file.for_each(LAYOUT_LINK_KIND, |id, bytes| {
+            if let (Ok(id), Ok(link)) = (id.parse::<u64>(), serde_json::from_slice::<LayoutLink>(bytes)) {
+                layout_links.insert(id, link);
+            }
+        })?;
         Ok(Snapshot {
+            layouts,
+            layout_links,
             groups,
             group_links,
             group_trees,
@@ -748,11 +765,16 @@ impl Session {
             new_files: HashMap::new(),
         };
         let base = snapshot.base();
+        let millis = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX));
+        let written_name = file_name(&path);
         if base.is_none() {
             if let Some(origin) = snapshot.origins.values().next() {
                 writer.notes.push(format!(
                     "{}.wsp is no longer the file that was imported, so this workspace was written whole. The \
-                     layouts, tables and groups of the FlowJo workspace are not in it.",
+                     tables of the FlowJo workspace, and what FlowGo did not import of its groups and \
+                     layouts, are not in it.",
                     origin.name
                 ));
             }
@@ -826,6 +848,14 @@ impl Session {
                         &mut writer.binder,
                         &mut writer.notes,
                     );
+                    LayoutsNow {
+                        layouts: &snapshot.layouts,
+                        links: &snapshot.layout_links,
+                        trees: &snapshot.trees,
+                        wsp_of: &wsp_of,
+                        millis,
+                    }
+                    .carry(origin_id, &written_name, &mut edited, &mut writer.notes);
                     let mut source = File::open(source).map_err(|e| not_written(&path, &e))?;
                     let files = &writer.new_files;
                     let keywords = |sample: &Sample| {
@@ -857,6 +887,14 @@ impl Session {
                         wsp_of: &wsp_of,
                     }
                     .all(&mut writer.notes);
+                    LayoutsNow {
+                        layouts: &snapshot.layouts,
+                        links: &snapshot.layout_links,
+                        trees: &snapshot.trees,
+                        wsp_of: &wsp_of,
+                        millis,
+                    }
+                    .all(&written_name, &mut workspace, &mut writer.notes);
                     let files = &writer.new_files;
                     let keywords = |sample: &Sample| {
                         files

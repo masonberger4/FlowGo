@@ -1,6 +1,6 @@
 //! Reading a FlowJo workspace into the open FlowGo workspace.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use flowgo_analysis::{
@@ -14,10 +14,14 @@ use flowgo_wsp::{Binder, Binding, GateShape, Link, PopulationKind, Sample, Works
 use serde::{Deserialize, Serialize};
 
 use super::groups::{ImportGroup, import_groups, put_groups};
+use super::layouts::{
+    ImportLayout, LAYOUT_LINK_KIND, LayoutLink, import_layouts, put_layouts, stored_places,
+};
 use super::locate::{candidates, each_file, identities};
 use super::{LINK_KIND, ORIGIN_KIND, OriginRecord, SampleLink, stem, unreadable};
 use crate::error::{AppError, file_name};
 use crate::groups::GROUP_KIND;
+use crate::layout::LAYOUT_KIND;
 use crate::sample::{Inspected, PANEL_KIND, SAMPLE_KIND, SampleRecord, inspect};
 use crate::session::{Session, Skipped, WorkspaceState, run};
 
@@ -170,10 +174,13 @@ pub struct ImportReport {
     pub matrices: usize,
     /// The groups that were imported.
     pub groups: usize,
-    /// The populations FlowGo cannot evaluate yet, one line each, up to a
-    /// limit.
+    /// The layouts that were imported.
+    pub layouts: usize,
+    /// What was left out, one line each, up to a limit: the populations
+    /// FlowGo cannot evaluate yet, and what of the groups and layouts
+    /// could not come in.
     pub left_out: Vec<String>,
-    /// How many populations were left out in all.
+    /// How many lines there are in all.
     pub left_out_total: usize,
     /// The workspace after the step.
     pub state: WorkspaceState,
@@ -283,13 +290,14 @@ struct ImportSample {
 }
 
 /// Adds the samples of a FlowJo workspace with their gates, scales and
-/// matrices, and its groups, as one step of undo.
+/// matrices, and its groups and layouts, as one step of undo.
 #[derive(Debug)]
 struct ImportWorkspace {
     origin: OriginRecord,
     matrices: Vec<SpilloverMatrix>,
     samples: Vec<ImportSample>,
     groups: Vec<ImportGroup>,
+    layouts: Vec<ImportLayout>,
 }
 
 impl Command for ImportWorkspace {
@@ -310,6 +318,7 @@ impl Command for ImportWorkspace {
         )?;
         let mut matrices: BTreeMap<usize, MatrixId> = BTreeMap::new();
         let mut sample_of: HashMap<&str, (u64, &SampleRecord)> = HashMap::new();
+        let mut populations: HashMap<&str, BTreeMap<usize, PopulationId>> = HashMap::new();
         for sample in &self.samples {
             if !edit.contains(PANEL_KIND, &sample.item.sample.panel)? {
                 edit.put(PANEL_KIND, &sample.item.sample.panel, &sample.item.panel_bytes)?;
@@ -349,8 +358,10 @@ impl Command for ImportWorkspace {
             };
             edit.put(LINK_KIND, &tree, &serde_json::to_vec(&link)?)?;
             sample_of.insert(sample.wsp_id.as_str(), (id, &sample.item.sample));
+            populations.insert(sample.wsp_id.as_str(), ids);
         }
         put_groups(edit, origin, &self.groups, &sample_of)?;
+        put_layouts(edit, origin, &self.layouts, &sample_of, &populations)?;
         Ok(())
     }
 }
@@ -691,6 +702,7 @@ impl Session {
             scales: 0,
             matrices: 0,
             groups: 0,
+            layouts: 0,
             left_out,
             left_out_total,
             state: open.state()?,
@@ -706,16 +718,48 @@ impl Session {
                 report.left_out.push(note);
             }
         }
+        // The layouts an earlier import of this file brought in, which
+        // are not made a second time.
+        let wsp_path = arguments.path.display().to_string();
+        let mut already: HashSet<usize> = HashSet::new();
+        let mut links: Vec<(String, LayoutLink)> = Vec::new();
+        open.file.for_each(LAYOUT_LINK_KIND, |id, bytes| {
+            if let Ok(link) = serde_json::from_slice::<LayoutLink>(bytes) {
+                links.push((id.to_owned(), link));
+            }
+        })?;
+        for (id, link) in links {
+            let same_file = open
+                .file
+                .get(ORIGIN_KIND, &link.origin.to_string())?
+                .and_then(|bytes| serde_json::from_slice::<OriginRecord>(&bytes).ok())
+                .is_some_and(|origin| origin.path == wsp_path);
+            if same_file && open.file.get(LAYOUT_KIND, &id)?.is_some() {
+                already.insert(link.place);
+            }
+        }
+        let stored: HashMap<&str, BTreeSet<usize>> = samples
+            .iter()
+            .map(|sample| (sample.wsp_id.as_str(), stored_places(&sample.populations)))
+            .collect();
+        let (layouts, notes) = import_layouts(workspace, &stored, &already);
+        report.left_out_total += notes.len();
+        for note in notes {
+            if report.left_out.len() < NOTE_LIMIT {
+                report.left_out.push(note);
+            }
+        }
         let command = ImportWorkspace {
             origin: OriginRecord {
                 v: 1,
-                path: arguments.path.display().to_string(),
+                path: wsp_path,
                 name: stem(&arguments.path),
                 bytes: workspace.source_len,
             },
             matrices: workspace.matrices.iter().map(|m| m.matrix.clone()).collect(),
             samples,
             groups,
+            layouts,
         };
         if let Some(step) = run(open, |file| file.execute(&command))? {
             for change in step.changes.iter().filter(|c| c.effect == Effect::Created) {
@@ -725,6 +769,7 @@ impl Session {
                     SCALE_KIND => report.scales += 1,
                     MATRIX_KIND => report.matrices += 1,
                     GROUP_KIND => report.groups += 1,
+                    LAYOUT_KIND => report.layouts += 1,
                     _ => {}
                 }
             }

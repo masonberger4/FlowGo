@@ -10,7 +10,9 @@
 //! `FLOWGO_FCS_DIRS`. It imports the workspace through the app, compares
 //! FlowGo's count of every imported population with the count FlowJo
 //! stored, and checks that saving the unchanged import for FlowJo gives
-//! back the file byte for byte. It prints totals only.
+//! back the file byte for byte. Then it checks the groups and the layouts:
+//! that each came in, and that a change made in FlowGo changes only its
+//! own lines of FlowJo's file. It prints totals only.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -20,6 +22,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use flowgo_app::{Reply, Session, SessionConfig, dispatch};
+use flowgo_wsp::layout::ChartSpec;
 use serde_json::{Value, json};
 
 fn call(session: &Session, command: &str, arguments: Value) -> Value {
@@ -203,5 +206,133 @@ fn a_real_workspace_imports_with_flowjos_counts_and_saves_unchanged() {
         saved["changed"],
         saved["notes"].as_array().unwrap().len(),
     );
+
+    // Layouts: every FlowJo layout is a FlowGo layout with FlowJo's plots
+    // and the layers whose samples and populations were imported.
+    let layouts = call(&session, "layouts.list", json!({}));
+    let layouts = layouts.as_array().unwrap();
+    let theirs = original.layouts();
+    assert_eq!(layouts.len(), theirs.len(), "every FlowJo layout is imported");
+    assert_eq!(report["layouts"], theirs.len());
+    let (mut plots, mut layers, mut their_layers, mut warnings) = (0, 0, 0, 0);
+    for (ours, layout) in layouts.iter().zip(&theirs) {
+        assert_eq!(ours["name"], layout.name().trim());
+        let charts = layout.charts();
+        let items = ours["items"].as_array().unwrap();
+        assert_eq!(items.len(), charts.len(), "every plot of the layout is imported");
+        for (item, chart) in items.iter().zip(&charts) {
+            let spec = ChartSpec::of(chart.node());
+            let from_imported = spec
+                .layers
+                .iter()
+                .filter(|layer| wsp_ids.contains(layer.sample_id.as_str()))
+                .count();
+            let ours = item["layers"].as_array().unwrap().len();
+            assert_eq!(
+                ours, from_imported,
+                "every layer of an imported sample is imported"
+            );
+            assert_eq!(item["x"], spec.frame[0]);
+            assert_eq!(item["width"], spec.frame[2]);
+            assert_eq!(item["x_param"], spec.x.as_str());
+            plots += 1;
+            layers += ours;
+            their_layers += spec.layers.len();
+        }
+        match dispatch(&session, "layouts.render", json!({ "id": ours["id"] })) {
+            Ok(Reply::Frame(frame)) => {
+                warnings += frame.header["warnings"].as_array().map_or(0, Vec::len);
+            }
+            other => panic!("layouts.render gave {other:?}"),
+        }
+    }
+    println!(
+        "{} layouts imported with {plots} plots and {layers} of FlowJo's {their_layers} layers; {warnings} \
+         warnings when drawn",
+        theirs.len()
+    );
+    assert_eq!(warnings, 0, "every imported layer can be drawn");
+
+    // A plot moved and a layer recoloured in FlowGo change their own
+    // lines of FlowJo's file and no other.
+    let lines = |path: &std::path::Path| -> Vec<Vec<u8>> {
+        fs::read(path)
+            .unwrap()
+            .split(|byte| *byte == b'\n')
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    let with_layer = layouts
+        .iter()
+        .position(|layout| !layout["items"][0]["layers"][0].is_null());
+    if let Some(at) = with_layer {
+        let mut changed = layouts[at].clone();
+        let x = changed["items"][0]["x"].as_f64().unwrap() + 10.0;
+        changed["items"][0]["x"] = json!(x);
+        changed["items"][0]["layers"][0]["color"] = json!("#123456");
+        call(
+            &session,
+            "layouts.update",
+            json!({ "id": changed["id"], "layout": changed }),
+        );
+        let saved = call(&session, "flowjo.save", json!({ "path": dir.join("moved.wsp") }));
+        let (before, after) = (lines(&dir.join("grouped.wsp")), lines(&dir.join("moved.wsp")));
+        assert_eq!(before.len(), after.len(), "no line is added or removed");
+        let differ = before.iter().zip(&after).filter(|(old, new)| old != new).count();
+        println!(
+            "a plot moved and a layer recoloured: {differ} lines of the file differ, {} notes",
+            saved["notes"].as_array().unwrap().len()
+        );
+        // The plot's start tag, its window position and the layer's colour.
+        assert!(differ <= 3, "{differ} lines differ");
+        let back = flowgo_wsp::read_file(dir.join("moved.wsp")).unwrap();
+        let spec = ChartSpec::of(back.layouts()[at].charts()[0].node());
+        assert_eq!(spec.frame[0], x);
+        let was = ChartSpec::of(theirs[at].charts()[0].node());
+        assert_eq!(spec.layers.len(), was.layers.len());
+        assert_eq!(spec.frame[1..], was.frame[1..]);
+
+        // A layout made in FlowGo is added after FlowJo's.
+        let made = call(
+            &session,
+            "layouts.create",
+            json!({ "name": "FlowGo private check" }),
+        );
+        let mut plot = changed["items"][0].clone();
+        plot["id"] = json!(1);
+        call(
+            &session,
+            "layouts.update",
+            json!({ "id": made["ids"][0], "layout": {
+                "name": "FlowGo private check",
+                "page": { "width": 612.0, "height": 792.0 },
+                "items": [plot],
+            }}),
+        );
+        let saved = call(&session, "flowjo.save", json!({ "path": dir.join("made.wsp") }));
+        let back = flowgo_wsp::read_file(dir.join("made.wsp")).unwrap();
+        let now = back.layouts();
+        assert_eq!(now.len(), theirs.len() + 1);
+        let new = ChartSpec::of(now[theirs.len()].charts()[0].node());
+        assert_eq!(new.layers.len(), layers_of(&changed));
+        let (before, after) = (lines(&dir.join("moved.wsp")), lines(&dir.join("made.wsp")));
+        let kept = before
+            .iter()
+            .zip(&after)
+            .take_while(|(old, new)| old == new)
+            .count();
+        println!(
+            "a layout made in FlowGo saved: {} lines added after {kept} unchanged lines, {} notes",
+            after.len() - before.len(),
+            saved["notes"].as_array().unwrap().len()
+        );
+    } else {
+        println!("no layout of the workspace has a plot with a layer FlowGo imported; edits not checked");
+    }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The number of layers of a layout's first plot.
+fn layers_of(layout: &Value) -> usize {
+    layout["items"][0]["layers"].as_array().map_or(0, Vec::len)
 }

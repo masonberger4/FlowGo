@@ -21,7 +21,8 @@
 //! The pages are counted and written one at a time (or one sheet of tiles
 //! at a time), so a batch over a whole plate takes the memory of one.
 //!
-//! Not here yet: layouts are not read from or written to FlowJo workspaces.
+//! Layouts come in with a FlowJo workspace and go back out with a save
+//! for FlowJo: see `flowjo::layouts`.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
