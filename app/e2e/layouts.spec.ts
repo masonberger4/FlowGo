@@ -40,6 +40,7 @@ interface Layout {
     x_param: string;
     text?: string;
     color?: string;
+    border?: string | null;
     layers: Layer[];
   }[];
 }
@@ -181,7 +182,7 @@ test("the layers of an overlay are edited", async ({ page }) => {
   await expect(page.getByRole("list", { name: "Warnings" })).toHaveCount(0);
 });
 
-test("a text box is added, filled, resized and coloured, and the page is exported as a PNG", async ({ page }) => {
+test("a text box is added, filled, resized and coloured as FlowJo draws one, and the page is exported as a PNG", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Layouts", exact: true }).click();
   await page.getByRole("button", { name: "Add text" }).click();
@@ -196,25 +197,39 @@ test("a text box is added, filled, resized and coloured, and the page is exporte
   await expect(textBox).toBeVisible();
   const made = await textNow();
   if (!made) throw new Error("The layout has no text.");
-  expect(made).toMatchObject({ text: "Figure 1\nGated on single cells", width: 180, height: 40 });
+  // A new text box has a black line around it, as FlowJo's has.
+  expect(made).toMatchObject({ text: "Figure 1\nGated on single cells", width: 180, height: 40, border: "#000000" });
 
-  // The box on the page is the text's box, a pixel to the point. Its corner is pulled to change the box.
+  // The box on the page is the box as it is drawn, a pixel to the point. It grew to fit its two lines of 14
+  // points, as a text box does in FlowJo: 8 points around the words, and lines 1.42 letter heights high.
   const box = await textBox.boundingBox();
   if (!box) throw new Error("The text has no box.");
-  expect([Math.round(box.width), Math.round(box.height)]).toEqual([180, 40]);
+  expect([Math.round(box.width), Math.round(box.height)]).toEqual([180, 56]);
+  await expect(page.getByLabel("Text height in points")).toHaveValue("56");
+  // Its corner is pulled to change the box.
+  const pull = async (by: { x: number; y: number }) => {
+    const corner = await page.locator(".layout-handle.se").boundingBox();
+    if (!corner) throw new Error("The picked text has no corners.");
+    await drag(page, { x: corner.x + corner.width / 2, y: corner.y + corner.height / 2 }, by);
+  };
   await textBox.click();
-  const corner = await page.locator(".layout-handle.se").boundingBox();
-  if (!corner) throw new Error("The picked text has no corners.");
-  await drag(page, { x: corner.x + corner.width / 2, y: corner.y + corner.height / 2 }, { x: -60, y: 30 });
-  await expect.poll(async () => (await textNow())?.width).toBe(120);
-  expect(await textNow()).toMatchObject({ x: made.x, y: made.y, height: 70 });
+  await pull({ x: 40, y: 30 });
+  await expect.poll(async () => (await textNow())?.width).toBe(220);
+  expect(await textNow()).toMatchObject({ x: made.x, y: made.y, height: 86 });
   await expect(page.getByRole("button", { name: "Undo" })).toHaveAttribute("title", /Resize text on layout/);
-  await expect.poll(async () => Math.round((await textBox.boundingBox())?.width ?? 0)).toBe(120);
+  await expect.poll(async () => Math.round((await textBox.boundingBox())?.width ?? 0)).toBe(220);
+  // Pulled in further than its words need, the box stops at what they need: the words never wrap.
+  await pull({ x: -200, y: -80 });
+  await expect.poll(async () => (await textNow())?.height).toBe(56);
+  const least = (await textNow())?.width ?? 0;
+  expect(least).toBeGreaterThan(130);
+  expect(least).toBeLessThan(175);
+  await expect.poll(async () => Math.round((await textBox.boundingBox())?.width ?? 0)).toBe(least);
 
   // Dragged by its middle it moves, and keeps its box.
   await drag(page, { x: box.x + 40, y: box.y + 30 }, { x: 20, y: 10 });
   await expect.poll(async () => (await textNow())?.x).toBe(made.x + 20);
-  expect(await textNow()).toMatchObject({ y: made.y + 10, width: 120, height: 70 });
+  expect(await textNow()).toMatchObject({ y: made.y + 10, width: least, height: 56 });
 
   await page.getByLabel("Text colour").fill("#d43b3b");
   await page.getByLabel("Text colour").blur();
@@ -222,6 +237,13 @@ test("a text box is added, filled, resized and coloured, and the page is exporte
   await page.getByLabel("Text width in points").fill("200");
   await page.getByLabel("Text width in points").press("Enter");
   await expect.poll(async () => (await textNow())?.width).toBe(200);
+  // The line around the box is recoloured, and taken away.
+  await page.getByLabel("Colour of the line around the text").fill("#336699");
+  await page.getByLabel("Colour of the line around the text").blur();
+  await expect.poll(async () => (await textNow())?.border).toBe("#336699");
+  await page.getByLabel("Line around the box").click();
+  await expect.poll(async () => (await textNow())?.border ?? null).toBe(null);
+  await expect(page.getByLabel("Colour of the line around the text")).toHaveCount(0);
 
   await layoutRows(page).first().getByRole("button", { name: "Rename Layout 1" }).click();
   await page.getByLabel("Layout name").fill("Figure 1");

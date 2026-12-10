@@ -83,8 +83,8 @@ test("saves a workspace with a gate for FlowJo", async ({ page }) => {
           x_param: "FSC-A",
           layers: samples.map((sample, at) => ({ sample: sample.id, color: at === 0 ? "#3b6fd4" : "#d43b3b" })),
         },
-        // A text box, which FlowJo keeps as a StyledText figure.
-        { id: 2, kind: "text", x: 320, y: 72, width: 170, height: 48, text: "Both samples\nFSC-A", size: 11, color: "#d43b3b" },
+        // A text box with a line around it, which FlowJo keeps as a StyledText figure.
+        { id: 2, kind: "text", x: 320, y: 72, width: 170, height: 48, text: "Both samples\nFSC-A", size: 11, color: "#d43b3b", border: "#336699" },
       ],
     },
   });
@@ -140,6 +140,7 @@ test("opens the FlowJo workspace, finds its files and imports it with the same c
     text: "Both samples\nFSC-A",
     size: 11,
     color: "#d43b3b",
+    border: "#336699",
   });
   await page.getByRole("button", { name: "Layouts", exact: true }).click();
   const text = page.getByRole("button", { name: /^Text: Both samples/ });

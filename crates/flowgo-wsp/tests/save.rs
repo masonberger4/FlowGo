@@ -935,6 +935,7 @@ fn a_text_box_is_written_as_flowjo_escapes_it_and_changed_where_it_differs() {
         text: "Stained & unstained\n5 µm <beads>".to_owned(),
         size: 11.0,
         color: "#000000".to_owned(),
+        border: Some("#000000".to_owned()),
     };
     figures(&mut edited).children.push(new_text(&spec, 10, &mut ids));
     let text = saved(&edited);

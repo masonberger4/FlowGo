@@ -16,15 +16,34 @@
 //! breaks the lines of the markup after about 80 characters, and the
 //! second save turned such a break into a single space.
 //!
+//! FlowJo opened a workspace with text boxes this module wrote and
+//! changed, and drew them. Measured on its screen at 72 pixels to the
+//! inch:
+//!
+//! * Each `p` is a line of its own, and FlowJo does not wrap words: a box
+//!   written 135 points wide around one long line of 14 points was drawn
+//!   394 points wide, on one line. A box is never smaller than its words
+//!   need (`autoMinimumSize`): the longest line and 16 points across, and
+//!   the lines and 16 points down. One line of 12 points made a box 33
+//!   points high, and two lines of 11 points are 16 points apart.
+//! * The words start 8 points inside the box, not the 5 of `padding`,
+//!   and the first baseline is about 1.08 letter heights below that.
+//! * A box with `lineWeight="Normal"` has a line around it in the colour
+//!   of `stroke`, about 1.5 points wide. That is what FlowJo gives a new
+//!   text box. `NoLine` is FlowJo's weight for a figure without a line: it
+//!   writes it on the `Annotation` and `Multigraph` of a plot.
+//! * The letters are as wide as those of FlowGo's font to within a point
+//!   or two a line.
+//!
 //! # Not verified against FlowJo
 //!
-//! One paragraph is all that was seen. Reading takes each `p` (and each
-//! `br`) as a new line, which is how the three lines of a plot's
-//! annotation are written. FlowJo has not opened a text box this module
-//! wrote. Bold, italic, a second font or colour inside one box, and the
-//! tokens FlowJo puts in a text for a keyword or a statistic are not
-//! modelled: they stay in the file while the words are not changed, and
-//! are replaced by plain words when they are.
+//! Reading takes each `br` as a new line too. Whether FlowJo paints the
+//! `fill` of a text box over what lies behind it is not known. A box
+//! written with `NoLine` has not been opened by FlowJo. Bold, italic, a
+//! second font or colour inside one box, and the tokens FlowJo puts in a
+//! text for a keyword or a statistic are not modelled: they stay in the
+//! file while the words are not changed, and are replaced by plain words
+//! when they are.
 
 use super::{FigIds, figure, points};
 use crate::model::XmlNode;
@@ -47,7 +66,14 @@ pub struct TextSpec {
     pub size: f64,
     /// The colour of the letters, as FlowJo writes it (`#rrggbb`).
     pub color: String,
+    /// The colour of the line around the box, for a box that has one.
+    pub border: Option<String>,
 }
+
+/// The line weight of a figure without a line around it.
+const NO_LINE: &str = "NoLine";
+/// The line weight FlowJo gives a new text box.
+const NORMAL_LINE: &str = "Normal";
 
 /// What the markup of a text box says.
 #[derive(Debug, Default, PartialEq)]
@@ -326,12 +352,17 @@ impl TextSpec {
             text: words.text,
             size: words.size.unwrap_or(SIZE),
             color: words.color.unwrap_or_else(|| BLACK.to_owned()),
+            border: text
+                .attr("lineWeight")
+                .filter(|weight| !weight.trim().is_empty() && !weight.trim().eq_ignore_ascii_case(NO_LINE))
+                .map(|_| text.attr("stroke").unwrap_or(BLACK).to_owned()),
         }
     }
 }
 
 /// A new `StyledText` element: a text box as FlowJo 10.10.1 writes one,
-/// in FlowJo's font. `z` is its place in the layout's stack of figures.
+/// in FlowJo's font, with a line around it when the spec has a border.
+/// `z` is its place in the layout's stack of figures.
 pub fn new_text(spec: &TextSpec, z: u32, ids: &mut FigIds) -> XmlNode {
     let number = crate::write::number;
     let [x, y, width, height] = spec.frame.map(points);
@@ -346,9 +377,13 @@ pub fn new_text(spec: &TextSpec, z: u32, ids: &mut FigIds) -> XmlNode {
     );
     let rest = figure(
         "StyledText",
-        "Normal",
+        if spec.border.is_some() {
+            NORMAL_LINE
+        } else {
+            NO_LINE
+        },
         "#ffffff",
-        BLACK,
+        spec.border.as_deref().unwrap_or(BLACK),
         false,
         &ids.next("com.treestar.layout.presentation.FigStyledText"),
         &[
@@ -369,7 +404,8 @@ pub fn new_text(spec: &TextSpec, z: u32, ids: &mut FigIds) -> XmlNode {
 /// the element holds differently. A box that is moved or resized keeps its
 /// `Content` as FlowJo wrote it. Changed words, or a changed size or
 /// colour of the letters, are written as plain paragraphs in the font the
-/// box had.
+/// box had. A box that gets a line keeps the weight of the line it had,
+/// or gets FlowJo's usual one.
 pub fn update_text(text: &mut XmlNode, now: &TextSpec) {
     let was = TextSpec::of(text);
     let frame = now.frame.map(points);
@@ -380,6 +416,17 @@ pub fn update_text(text: &mut XmlNode, now: &TextSpec) {
     {
         if before != value {
             text.set_number(name, value);
+        }
+    }
+    if was.border != now.border {
+        match &now.border {
+            Some(color) => {
+                if was.border.is_none() {
+                    text.set("lineWeight", NORMAL_LINE);
+                }
+                text.set("stroke", color);
+            }
+            None => text.set("lineWeight", NO_LINE),
         }
     }
     if was.text == now.text && was.size == now.size && was.color == now.color {
@@ -455,6 +502,7 @@ mod tests {
             text: text.to_owned(),
             size: 11.0,
             color: "#000000".to_owned(),
+            border: Some("#000000".to_owned()),
         }
     }
 
@@ -495,9 +543,14 @@ mod tests {
             text: "CD3+ & CD4 < \"CD8\"\n\n5 µm > 1\u{a0}nm &amp; so on".to_owned(),
             size: 14.5,
             color: "#d43b3b".to_owned(),
+            border: None,
         };
         let made = new_text(&hard, 0, &mut ids);
         let read = TextSpec::of(&made);
+        // Without a border the box has the line weight of a figure
+        // without a line, and reads back without one.
+        assert_eq!(made.attr("lineWeight"), Some("NoLine"));
+        assert_eq!(read.border, None);
         assert_eq!(read.frame, [10.0, 21.0, 300.0, 80.0]);
         assert_eq!(
             (read.text, read.size, read.color),
@@ -545,6 +598,31 @@ mod tests {
         assert_eq!(serif.attributes, before.attributes);
         assert_eq!(TextSpec::of(&serif), now);
         assert_eq!(words_of(&serif).face.as_deref(), Some("Serif"));
+
+        // The line around a box goes, comes back and changes colour, and
+        // nothing else of the box changes.
+        let mut lined = flowjo.clone();
+        let mut now = TextSpec::of(&flowjo);
+        now.border = None;
+        update_text(&mut lined, &now);
+        assert_eq!(lined.attr("lineWeight"), Some("NoLine"));
+        assert_eq!(TextSpec::of(&lined), now);
+        now.border = Some("#808080".to_owned());
+        update_text(&mut lined, &now);
+        assert_eq!(
+            (lined.attr("lineWeight"), lined.attr("stroke")),
+            (Some("Normal"), Some("#808080"))
+        );
+        assert_eq!(lined.children, flowjo.children);
+        // A line of another weight keeps its weight when its colour changes.
+        let mut thick = flowjo.clone();
+        thick.set("lineWeight", "Thick");
+        now.border = Some("#ff0000".to_owned());
+        update_text(&mut thick, &now);
+        assert_eq!(
+            (thick.attr("lineWeight"), thick.attr("stroke")),
+            (Some("Thick"), Some("#ff0000"))
+        );
     }
 
     #[test]

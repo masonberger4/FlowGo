@@ -314,10 +314,6 @@
   width: 100%;
 }
 
-.layout-box-fields.two {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
 .layout-fields > .layout-hint {
   padding: 0;
 }

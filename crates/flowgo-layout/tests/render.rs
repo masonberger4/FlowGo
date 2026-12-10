@@ -5,7 +5,7 @@
 use flowgo_layout::render::{count_axis, smoothed};
 use flowgo_layout::{
     AxisScene, Body, LayerScene, Options, PlotScene, Scene, SceneItem, TextScene, TickScene, YMode,
-    render_png,
+    render_png, text_box_size,
 };
 
 fn bump(centre: f64, spread: f64, events: f64) -> Vec<u32> {
@@ -94,15 +94,19 @@ fn scene() -> Scene {
                 text: "Overlay test\nsecond line".to_owned(),
                 size: 14.0,
                 width: None,
+                height: None,
                 color: [0, 0, 0],
+                border: None,
             }),
             SceneItem::Text(TextScene {
                 x: 340.0,
                 y: 20.0,
-                text: "A text box whose words do not fit on one line".to_owned(),
+                text: "A text box with a line around it".to_owned(),
                 size: 11.0,
-                width: Some(120.0),
+                width: Some(220.0),
+                height: Some(50.0),
                 color: [200, 0, 0],
+                border: Some([0, 0, 0]),
             }),
             SceneItem::Plot(overlay(72.0, 90.0, 3, YMode::Modal)),
             SceneItem::Plot(overlay(340.0, 90.0, 4, YMode::Count)),
@@ -201,40 +205,68 @@ fn inked_rows(scene: &Scene, [left, top, right, bottom]: [usize; 4]) -> (Vec<usi
 }
 
 #[test]
-fn a_text_box_wraps_its_words_inside_its_width() {
-    let text = |width: Option<f64>| Scene {
+fn a_text_is_drawn_in_its_box_as_flowjo_draws_one() {
+    // The sizes FlowJo drew for boxes FlowGo wrote: two lines of 11
+    // points need 138 points across, and one line of 12 points 33 down.
+    // FlowJo's letters are whole points wide, so its lines come out a
+    // point or two longer than these.
+    let [width, height] = text_box_size(
+        "FlowJo's box, moved\nand reworded in FlowGo",
+        11.0,
+        Some(135.0),
+        Some(60.0),
+    );
+    assert!((135.5..139.0).contains(&width), "{width}");
+    assert_eq!(height, 60.0);
+    let [width, height] = text_box_size("A line of text made in FlowGo", 12.0, Some(183.0), Some(25.0));
+    assert_eq!(width, 183.0);
+    assert!((32.5..33.5).contains(&height), "{height}");
+    let [width, _] = text_box_size(
+        "A text box made in FlowGo whose words wrap inside the box",
+        14.0,
+        Some(135.0),
+        None,
+    );
+    assert!((392.0..396.0).contains(&width), "{width}");
+    assert_eq!(text_box_size("", 10.0, None, None), [16.0, 30.2]);
+
+    let text = |width: Option<f64>, border: Option<[u8; 3]>| Scene {
         width: 400.0,
         height: 200.0,
         items: vec![SceneItem::Text(TextScene {
             x: 20.0,
             y: 20.0,
-            text: "A text box whose words do not fit on one line".to_owned(),
+            text: "A text box whose words\nare on two lines".to_owned(),
             size: 11.0,
             width,
+            height: None,
             color: [200, 0, 0],
+            border,
         })],
     };
-    // A line of text runs on, at its corner.
-    let (rows, coloured) = inked_rows(&text(None), [0, 0, 400, 200]);
+    // The words start the padding inside the box: the first line's tall
+    // letters end on its baseline, 8 + 1.08 x 11 points down, and the
+    // second line is 1.42 x 11 points further.
+    let (rows, coloured) = inked_rows(&text(None, None), [0, 0, 400, 200]);
     assert!(coloured);
-    assert!(rows.first().is_some_and(|row| (18..22).contains(row)), "{rows:?}");
-    assert!(rows.last().is_some_and(|row| *row < 34), "one line: {rows:?}");
-    let (beyond, _) = inked_rows(&text(None), [140, 0, 400, 200]);
-    assert!(!beyond.is_empty());
-
-    // A box of 120 points keeps the same words within its padding, on
-    // several lines.
-    let (rows, coloured) = inked_rows(&text(Some(120.0)), [0, 0, 400, 200]);
-    assert!(coloured);
-    assert!(rows.first().is_some_and(|row| (23..27).contains(row)), "{rows:?}");
-    assert!(
-        rows.last().is_some_and(|row| *row > 50),
-        "several lines: {rows:?}"
-    );
-    let (beyond, _) = inked_rows(&text(Some(120.0)), [136, 0, 400, 200]);
-    assert!(beyond.is_empty());
-    let (before, _) = inked_rows(&text(Some(120.0)), [0, 0, 24, 200]);
+    assert!(rows.first().is_some_and(|row| (30..34).contains(row)), "{rows:?}");
+    assert!(rows.contains(&39) && !rows.contains(&43), "{rows:?}");
+    assert!(rows.last().is_some_and(|row| (55..60).contains(row)), "{rows:?}");
+    let (before, _) = inked_rows(&text(None, None), [0, 0, 27, 200]);
     assert!(before.is_empty());
+
+    // A box too narrow for its words is drawn as wide as they need, with
+    // its line around them.
+    let (rows, _) = inked_rows(&text(Some(40.0), Some([0, 0, 0])), [0, 0, 400, 200]);
+    let [width, height] = text_box_size("A text box whose words\nare on two lines", 11.0, Some(40.0), None);
+    assert!(width > 120.0);
+    assert_eq!(rows.first(), Some(&19));
+    assert_eq!(rows.last(), Some(&((20.0 + height).round() as usize)));
+    let right = (20.0 + width).round() as usize;
+    let (edge, _) = inked_rows(&text(Some(40.0), Some([0, 0, 0])), [right - 1, 30, right + 1, 40]);
+    assert_eq!(edge.len(), 10);
+    let (beyond, _) = inked_rows(&text(Some(40.0), Some([0, 0, 0])), [right + 2, 0, 400, 200]);
+    assert!(beyond.is_empty());
 }
 
 #[test]

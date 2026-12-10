@@ -1142,9 +1142,12 @@ fn layouts_come_in_with_a_flowjo_workspace_and_go_back_out() {
     let made = &layout_named(&reread, "Made here")["items"];
     assert_eq!(made.as_array().unwrap().len(), 2);
     assert_eq!(made[0]["y_param"], parameter);
-    // The line of text went out as a text box around it.
+    // The text went out as a text box where it was, as large as its
+    // words need, without a line around it.
     assert_eq!(made[1]["text"], "Title");
-    assert_eq!((&made[1]["x"], &made[1]["y"]), (&json!(67.0), &json!(35.0)));
+    assert_eq!((&made[1]["x"], &made[1]["y"]), (&json!(72.0), &json!(40.0)));
+    assert_eq!(made[1]["height"], json!(36.0));
+    assert_eq!(made[1].get("border"), None);
     // And goes out again unchanged.
     call(&again, "flowjo.save", json!({ "path": dir.join("again.wsp") }));
     assert_eq!(
@@ -1262,14 +1265,14 @@ fn text_boxes_come_in_with_a_flowjo_workspace_and_go_back_out() {
         items[1],
         json!({
             "id": 2, "kind": "text", "x": 380.0, "y": 77.0, "text": "Histograms of every well", "size": 11.0,
-            "width": 164.0, "height": 40.0, "color": "#000000",
+            "width": 164.0, "height": 40.0, "color": "#000000", "border": "#000000",
         })
     );
     assert_eq!(
         items[2],
         json!({
             "id": 3, "kind": "text", "x": 380.0, "y": 140.0, "text": "Gated on live cells\nn = 3 & more",
-            "size": 9.0, "width": 180.0, "height": 60.0, "color": "#cc0000",
+            "size": 9.0, "width": 180.0, "height": 60.0, "color": "#cc0000", "border": "#000000",
         })
     );
     match dispatch(&s, "layouts.render", json!({ "id": overlays["id"] })) {
@@ -1310,7 +1313,8 @@ fn text_boxes_come_in_with_a_flowjo_workspace_and_go_back_out() {
     assert_eq!(differs, [("x", "300"), ("width", "260")]);
 
     // New words and a new colour for the first box, the second one gone,
-    // and a text box and a line of text made in FlowGo.
+    // and two texts made in FlowGo: a box with a blue line around it, and
+    // words alone.
     let mut changed = changed.clone();
     changed["items"][1]["text"] = json!("Histograms\nof wells A1 to A3");
     changed["items"][1]["color"] = json!("#0033cc");
@@ -1318,7 +1322,7 @@ fn text_boxes_come_in_with_a_flowjo_workspace_and_go_back_out() {
     changed["items"].as_array_mut().unwrap().extend([
         json!({
             "id": 7, "kind": "text", "x": 60.0, "y": 400.0, "text": "Made in FlowGo, 5 µm", "size": 12.0,
-            "width": 200.0, "height": 50.0,
+            "width": 200.0, "height": 50.0, "border": "#336699",
         }),
         json!({ "id": 8, "kind": "text", "x": 60.0, "y": 500.0, "text": "A line", "size": 14.0 }),
     ]);
@@ -1340,9 +1344,11 @@ fn text_boxes_come_in_with_a_flowjo_workspace_and_go_back_out() {
             text: "Histograms\nof wells A1 to A3".to_owned(),
             size: 11.0,
             color: "#0033cc".to_owned(),
+            border: Some("#000000".to_owned()),
         }
     );
-    // It is still FlowJo's figure, with new words.
+    // It is still FlowJo's figure, with new words. Its two lines need a
+    // higher box than it has: FlowJo and FlowGo both draw it higher.
     assert_eq!(new[0].attributes, old[0].attributes);
     assert_eq!(
         specs[1],
@@ -1351,14 +1357,21 @@ fn text_boxes_come_in_with_a_flowjo_workspace_and_go_back_out() {
             text: "Made in FlowGo, 5 µm".to_owned(),
             size: 12.0,
             color: "#000000".to_owned(),
+            border: Some("#336699".to_owned()),
         }
     );
-    // The line of text has a box around it: the padding of 5 points on
-    // every side, and room for its words.
+    assert_eq!(
+        (new[1].attr("lineWeight"), new[1].attr("stroke")),
+        (Some("Normal"), Some("#336699"))
+    );
+    // The words alone are a box where they were, as large as they need:
+    // 8 points on every side of one line of 14 points. It has no line.
     assert_eq!(specs[2].text, "A line");
-    assert_eq!(specs[2].frame[..2], [55.0, 495.0]);
-    assert!((40.0..70.0).contains(&specs[2].frame[2]), "{:?}", specs[2].frame);
-    assert_eq!(specs[2].frame[3], 28.0);
+    assert_eq!(specs[2].frame[..2], [60.0, 500.0]);
+    assert!((45.0..65.0).contains(&specs[2].frame[2]), "{:?}", specs[2].frame);
+    assert_eq!(specs[2].frame[3], 36.0);
+    assert_eq!(specs[2].border, None);
+    assert_eq!(new[2].attr("lineWeight"), Some("NoLine"));
     // Each new figure is in front of the ones the layout had.
     let figures = &back.layouts()[0].node().child("FigList").unwrap().children;
     let stack: Vec<(&str, &str)> = figures
@@ -1389,22 +1402,23 @@ fn text_boxes_come_in_with_a_flowjo_workspace_and_go_back_out() {
         .as_array()
         .unwrap()
         .clone();
-    let texts: Vec<(&str, f64, &str)> = items[1..]
+    let texts: Vec<(&str, f64, &str, Option<&str>)> = items[1..]
         .iter()
         .map(|item| {
             (
                 item["text"].as_str().unwrap(),
                 item["size"].as_f64().unwrap(),
                 item["color"].as_str().unwrap(),
+                item.get("border").and_then(Value::as_str),
             )
         })
         .collect();
     assert_eq!(
         texts,
         [
-            ("Histograms\nof wells A1 to A3", 11.0, "#0033cc"),
-            ("Made in FlowGo, 5 µm", 12.0, "#000000"),
-            ("A line", 14.0, "#000000"),
+            ("Histograms\nof wells A1 to A3", 11.0, "#0033cc", Some("#000000")),
+            ("Made in FlowGo, 5 µm", 12.0, "#000000", Some("#336699")),
+            ("A line", 14.0, "#000000", None),
         ]
     );
     call(&again, "flowjo.save", json!({ "path": dir.join("again.wsp") }));
@@ -1449,7 +1463,7 @@ fn layouts_made_in_flowgo_are_written_whole() {
                 "layers": [{ "sample": sample, "color": "#3b6fd4", "label": "All events" }],
             }, {
                 "id": 2, "kind": "text", "x": 320.0, "y": 72.0, "width": 150.0, "height": 44.0,
-                "text": "All events\nof one sample", "size": 11.0, "color": "#2e9e5b",
+                "text": "All events\nof one sample", "size": 11.0, "color": "#2e9e5b", "border": "#000000",
             }],
         }}),
     );
@@ -1470,11 +1484,13 @@ fn layouts_made_in_flowgo_are_written_whole() {
     assert_eq!(texts.len(), 1);
     assert_eq!(
         TextSpec::of(texts[0]),
+        // Two lines of 11 points need a box 48 points high.
         TextSpec {
-            frame: [320.0, 72.0, 150.0, 44.0],
+            frame: [320.0, 72.0, 150.0, 48.0],
             text: "All events\nof one sample".to_owned(),
             size: 11.0,
             color: "#2e9e5b".to_owned(),
+            border: Some("#000000".to_owned()),
         }
     );
     assert_eq!(texts[0].attr("z"), Some("1"));

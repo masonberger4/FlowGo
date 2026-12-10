@@ -13,11 +13,21 @@ pub const MAX_LAYERS: usize = 64;
 pub const MAX_PAGE_POINTS: f64 = 7200.0;
 /// The longest text of a text item or a label, in characters.
 pub const MAX_TEXT_CHARS: usize = 2000;
-/// The room between the edge of a text box and its words, in points, on
-/// every side. FlowJo's text boxes have the same.
-pub const TEXT_BOX_PADDING: f64 = 5.0;
-/// The shortest side of a text box, in points.
+/// The room between the edge of a text's box and its words, in points, on
+/// every side: FlowJo's padding of 5 points and the 3 its text field adds,
+/// measured on a layout FlowJo drew.
+pub const TEXT_BOX_PADDING: f64 = 8.0;
+/// The shortest side a text's box can be given, in points.
 pub const MIN_TEXT_BOX: f64 = 12.0;
+/// The distance from one line of a text to the next, in letter heights,
+/// as measured on a layout FlowJo drew.
+pub const TEXT_LINE_HEIGHT: f64 = 1.42;
+/// How far the baseline of a text's first line is below the padding, in
+/// letter heights, as measured on a layout FlowJo drew.
+pub const TEXT_ASCENT: f64 = 1.08;
+/// How wide the line around a text's box is, in points: FlowJo's "Normal"
+/// line weight, as measured.
+pub const TEXT_BORDER: f64 = 1.5;
 
 /// The colours new layers get, in order. The first is the single-layer
 /// colour; the rest are spread around the colour wheel.
@@ -120,32 +130,36 @@ fn yes() -> bool {
     true
 }
 
-/// A text on the page: a line of text, or with a width a text box.
+/// A text on the page, in its box, as FlowJo's text box.
 ///
-/// A text box keeps its words inside its width, starting a new line where
-/// the next word does not fit, [`TEXT_BOX_PADDING`] in from its edges.
-/// Without a width the text starts at its corner and every line is as
-/// long as its words.
+/// The words start [`TEXT_BOX_PADDING`] inside the box, and a new line
+/// starts only where the text has a line break: words are not wrapped.
+/// The box is never smaller than its words need, whatever `width` and
+/// `height` say, which is FlowJo's rule too; see
+/// [`text_box_size`](crate::text_box_size).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextItem {
-    /// The left edge.
+    /// The left edge of the box.
     pub x: f64,
-    /// The top edge.
+    /// The top edge of the box.
     pub y: f64,
     /// The text. A line break starts a new line.
     pub text: String,
     /// The height of the letters, in points.
     pub size: f64,
-    /// The width of the text box, for a text that has one.
+    /// The width of the box, when it is wider than its words need.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f64>,
-    /// The height of the text box. Lines that reach below it are drawn
-    /// all the same, so that no words are lost.
+    /// The height of the box, when it is higher than its words need.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
     /// The colour of the letters, as `#rrggbb`. Black without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// The colour of the line around the box, as `#rrggbb`. No line is
+    /// drawn without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<String>,
 }
 
 /// What an item is.
@@ -154,7 +168,7 @@ pub struct TextItem {
 pub enum ItemKind {
     /// A plot.
     Plot(PlotItem),
-    /// A line of text or a text box.
+    /// A text in its box.
     Text(TextItem),
 }
 
@@ -303,7 +317,7 @@ impl LayoutRecord {
                     for side in [item.width, item.height].into_iter().flatten() {
                         length("A text box's side", side, MIN_TEXT_BOX..=MAX_PAGE_POINTS)?;
                     }
-                    if let Some(color) = &item.color {
+                    for color in [&item.color, &item.border].into_iter().flatten() {
                         if parse_color(color).is_none() {
                             return Err(ModelError(format!(
                                 "{color} is not a colour. A colour is written like #3b6fd4."
@@ -358,6 +372,7 @@ mod tests {
                 width: None,
                 height: None,
                 color: None,
+                border: None,
             }),
         });
         layout.items.push(Item {
@@ -370,11 +385,12 @@ mod tests {
                 width: Some(164.0),
                 height: Some(60.0),
                 color: Some("#d43b3b".to_owned()),
+                border: Some("#000000".to_owned()),
             }),
         });
         let json = serde_json::to_string(&layout).unwrap();
         assert!(json.contains("\"kind\":\"plot\""));
-        // A line of text is stored as it was before text boxes.
+        // A text without a box of its own is stored as it was before text boxes.
         assert!(json.contains(r#"{"id":2,"kind":"text","x":10.0,"y":10.0,"text":"Title","size":14.0}"#));
         let back: LayoutRecord = serde_json::from_str(&json).unwrap();
         assert_eq!(back, layout);
@@ -417,7 +433,7 @@ mod tests {
         ];
         assert!(layout.check().is_err());
 
-        let text = |width: Option<f64>, color: Option<&str>| Item {
+        let text = |width: Option<f64>, color: Option<&str>, border: Option<&str>| Item {
             id: 1,
             kind: ItemKind::Text(TextItem {
                 x: 10.0,
@@ -427,13 +443,16 @@ mod tests {
                 width,
                 height: width,
                 color: color.map(str::to_owned),
+                border: border.map(str::to_owned),
             }),
         };
-        layout.items = vec![text(Some(MIN_TEXT_BOX), Some("#000000"))];
+        layout.items = vec![text(Some(MIN_TEXT_BOX), Some("#000000"), Some("#808080"))];
         layout.check().unwrap();
-        layout.items = vec![text(Some(2.0), None)];
+        layout.items = vec![text(Some(2.0), None, None)];
         assert!(layout.check().is_err());
-        layout.items = vec![text(None, Some("black"))];
+        layout.items = vec![text(None, Some("black"), None)];
+        assert!(layout.check().is_err());
+        layout.items = vec![text(None, None, Some("line"))];
         assert!(layout.check().is_err());
     }
 

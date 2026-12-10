@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
-  LINE_PITCH,
   MIN_PLOT,
-  MIN_TEXT_BOX,
-  TEXT_BOX_PADDING,
+  leastTextBox,
   onPage,
+  textBox,
   type Item,
   type Layout,
   type LayoutState,
@@ -30,40 +29,22 @@ interface Drag {
   from: Box;
   now: Box;
   moved: boolean;
-  /** The shortest a side may get when a corner is pulled, in points. */
-  least: number;
+  /** The least width and height when a corner is pulled, in points. */
+  least: [number, number];
 }
 
 const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
 
-let ruler: CanvasRenderingContext2D | null = null;
-
-/** How wide a line of text is drawn, in points. The engine's font has the widths of Arial. */
-function textWidth(text: string, size: number): number {
-  ruler ??= document.createElement("canvas").getContext("2d");
-  if (ruler === null) return text.length * size * 0.5;
-  ruler.font = `${size}px "Liberation Sans", Arial, Helvetica, sans-serif`;
-  return ruler.measureText(text).width;
-}
-
-/** The box an item is picked up by: a plot's inner box, a text's box, the lines of a text without a box. */
+/** The box an item is picked up by: a plot's inner box, a text's box as it is drawn. */
 function boxOf(item: Item): Box {
   if (item.kind === "plot") return { x: item.x, y: item.y, width: item.width, height: item.height };
-  const lines = item.text.split("\n");
-  const tall = Math.max(1, lines.length) * item.size * LINE_PITCH;
-  if (item.width != null) return { x: item.x, y: item.y, width: item.width, height: item.height ?? tall + 2 * TEXT_BOX_PADDING };
-  const wide = Math.max(MIN_TEXT_BOX, ...lines.map((line) => textWidth(line, item.size)));
-  return { x: item.x, y: item.y, width: wide, height: tall };
+  return { x: item.x, y: item.y, ...textBox(item) };
 }
 
-/** The item with its box at `box`, after a move or after a corner was pulled. */
+/** The item with its box at `box`, after a move or after a corner was pulled. A moved text keeps the box it holds. */
 function placed(item: Item, box: Box, resized: boolean): Item {
-  if (item.kind === "plot") return { ...item, ...box };
-  if (!resized) return { ...item, x: box.x, y: box.y };
-  if (item.width != null) return { ...item, ...box };
-  // A line of text becomes a text box around it: the box starts its padding before the words.
-  const pad = TEXT_BOX_PADDING;
-  return { ...item, x: box.x - pad, y: box.y - pad, width: box.width + 2 * pad, height: box.height + 2 * pad };
+  if (item.kind === "plot" || resized) return { ...item, ...box };
+  return { ...item, x: box.x, y: box.y };
 }
 
 function describe(item: Item, index: number): string {
@@ -75,22 +56,22 @@ function describe(item: Item, index: number): string {
 function dragged(layout: Layout, drag: Drag, dx: number, dy: number): Box {
   const { from, mode } = drag;
   if (mode === "move") return { ...from, ...onPage(layout.page, from.x + dx, from.y + dy, from.width, from.height) };
-  const least = drag.least;
+  const [wide, tall] = drag.least;
   const round = (value: number) => Math.round(value);
   let left = from.x;
   let top = from.y;
   let right = from.x + from.width;
   let bottom = from.y + from.height;
-  if (mode === "nw" || mode === "sw") left = Math.max(0, Math.min(round(left + dx), right - least));
-  else right = Math.min(layout.page.width, Math.max(round(right + dx), left + least));
-  if (mode === "nw" || mode === "ne") top = Math.max(0, Math.min(round(top + dy), bottom - least));
-  else bottom = Math.min(layout.page.height, Math.max(round(bottom + dy), top + least));
+  if (mode === "nw" || mode === "sw") left = Math.max(0, Math.min(round(left + dx), right - wide));
+  else right = Math.min(layout.page.width, Math.max(round(right + dx), left + wide));
+  if (mode === "nw" || mode === "ne") top = Math.max(0, Math.min(round(top + dy), bottom - tall));
+  else bottom = Math.min(layout.page.height, Math.max(round(bottom + dy), top + tall));
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
 /**
  * The page: the engine's picture of the layout, with a box over each item to pick it, drag it and pull its
- * corners (a plot's to resize it, a text's to set the box its words wrap in). The change is stored when the pointer lets go, and the page is drawn again.
+ * corners (a plot's to resize it, a text's to size its box, which stays as large as its words need). The change is stored when the pointer lets go, and the page is drawn again.
  */
 export function PageView({
   layouts,
@@ -117,7 +98,8 @@ export function PageView({
     layouts.pickItem(item.id);
     event.currentTarget.setPointerCapture(event.pointerId);
     const from = boxOf(item);
-    const least = item.kind === "plot" ? MIN_PLOT : MIN_TEXT_BOX;
+    // A text's box cannot get smaller than its words need, as in FlowJo.
+    const least: [number, number] = item.kind === "plot" ? [MIN_PLOT, MIN_PLOT] : [Math.ceil(leastTextBox(item)[0]), Math.ceil(leastTextBox(item)[1])];
     setDrag({ item: item.id, mode, startX: event.clientX, startY: event.clientY, from, now: from, moved: false, least });
   };
 
