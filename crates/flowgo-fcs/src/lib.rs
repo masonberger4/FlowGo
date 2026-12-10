@@ -58,6 +58,11 @@
 //! Not supported, and reported as [`FcsError::Unsupported`]: histogram modes
 //! (`$MODE` C and U), integers that are not a whole number of bytes, and
 //! delimited ASCII data.
+//!
+//! # Writing
+//!
+//! [`write::FcsWriter`] writes FCS 3.1 files of 32-bit floats, one event at
+//! a time, for exporting populations.
 
 mod error;
 mod file;
@@ -66,6 +71,7 @@ mod layout;
 pub mod scale;
 mod source;
 mod text;
+pub mod write;
 
 pub use error::{FcsError, Warning, WarningKind};
 pub use file::{Amplification, EventBlock, EventReader, FcsFile, Parameter, ReadOptions};

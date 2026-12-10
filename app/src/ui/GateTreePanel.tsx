@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../styles/panels.css";
 import type { PopulationRow } from "../engine/types";
+import { exportEvents } from "../state/exportEvents";
 import { useAppState, useStore } from "../state/store";
 import { pathOf } from "../state/tree";
 import {
@@ -183,6 +184,41 @@ export function GateTreePanel() {
         run: () => apply(target),
       });
     });
+    if (sample !== null && current) {
+      const base = {
+        sample: sample.id,
+        sampleName: sample.name,
+        population: population?.id ?? null,
+        populationName: population?.name ?? "All events",
+      };
+      items.push(
+        { label: "Export events as FCS…", divided: true, run: () => void exportEvents(store, { ...base, format: "fcs" }) },
+        { label: "Export events as CSV…", run: () => void exportEvents(store, { ...base, format: "csv" }) },
+      );
+      // The sets the gates can be applied to, with this sample back in them.
+      const sets: Record<ApplyTarget["key"], (target: ApplyTarget) => string> = {
+        all: () => "every sample",
+        selected: () => "the selected samples",
+        plate: (target) => target.label.replace(/^The rest of its plate/, "its plate"),
+        panel: () => "the samples with this panel",
+      };
+      for (const target of targets) {
+        const ids = [sample.id, ...target.ids];
+        const named = sets[target.key](target);
+        items.push(
+          {
+            label: `Export events of ${named} as FCS files…`,
+            hint: formatCount(ids.length),
+            run: () => void exportEvents(store, { ...base, format: "fcs", samples: ids }),
+          },
+          {
+            label: `Concatenate ${named} into one FCS…`,
+            hint: formatCount(ids.length),
+            run: () => void exportEvents(store, { ...base, format: "fcs", samples: ids, concatenate: true }),
+          },
+        );
+      }
+    }
     return items;
   };
 

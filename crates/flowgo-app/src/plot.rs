@@ -436,7 +436,7 @@ impl Counts {
     }
 }
 
-fn read_error(error: &flowgo_gate::SourceError) -> AppError {
+pub(crate) fn read_error(error: &flowgo_gate::SourceError) -> AppError {
     AppError::new("cache", format!("The events could not be read: {error}"))
 }
 
@@ -444,7 +444,7 @@ fn read_error(error: &flowgo_gate::SourceError) -> AppError {
 /// that is in the population. The block starts at the event `first`, which
 /// is a multiple of 64.
 #[inline]
-fn selected(mask: Option<&EventMask>, first: usize, len: usize, mut each: impl FnMut(usize)) {
+pub(crate) fn selected(mask: Option<&EventMask>, first: usize, len: usize, mut each: impl FnMut(usize)) {
     match mask {
         None => (0..len).for_each(each),
         Some(mask) => {
@@ -463,7 +463,7 @@ fn selected(mask: Option<&EventMask>, first: usize, len: usize, mut each: impl F
     }
 }
 
-fn check_mask(mask: Option<&EventMask>, events: u64) -> Result<(), AppError> {
+pub(crate) fn check_mask(mask: Option<&EventMask>, events: u64) -> Result<(), AppError> {
     match mask {
         Some(mask) if mask.len() as u64 != events => Err(AppError::internal(
             "A population's events do not match its sample.",

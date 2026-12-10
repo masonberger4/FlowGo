@@ -40,6 +40,7 @@ pub mod api;
 pub mod auto;
 pub mod comp;
 mod error;
+pub mod export;
 pub mod fit;
 pub mod flowjo;
 pub mod gating;
