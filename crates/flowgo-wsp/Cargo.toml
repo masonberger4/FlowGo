@@ -1,6 +1,6 @@
 [package]
 name = "flowgo-wsp"
-description = "Reads FlowJo workspaces (.wsp) into FlowGo's engine types"
+description = "Reads FlowJo workspaces (.wsp) into FlowGo's engine types and saves them for FlowJo"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

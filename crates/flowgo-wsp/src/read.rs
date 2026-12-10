@@ -10,9 +10,9 @@ use flowgo_comp::flowjo::read_matrix;
 
 use crate::error::WspError;
 use crate::model::{
-    AxisTransform, Criterion, Cytometer, GateDef, GateDimension, GateShape, Group, Matrix, Note,
-    ParameterName, PopulationKind, PopulationNode, Sample, Section, Span, StatisticDef, TransformDef,
-    Workspace, XmlNode, attribute, local, parse_number,
+    AxisTransform, Criterion, Cytometer, GateDef, GateDimension, GateShape, Group, ListSpan, Matrix,
+    NodeSpans, Note, ParameterName, PopulationKind, PopulationNode, Sample, Section, Span, StatisticDef,
+    TransformDef, Workspace, XmlNode, attribute, local, parse_number,
 };
 use crate::xml::{self, Kind, Token, XmlReader};
 
@@ -56,6 +56,7 @@ pub fn read_with<R: Read>(source: R, options: &ReadOptions) -> Result<Workspace,
         xml: XmlReader::new(source, options.max_token_bytes),
         ws: Workspace::default(),
         last_end: 0,
+        inner_end: 0,
         max_notes: options.max_notes,
         names: Interner::default(),
         transforms: HashSet::new(),
@@ -230,8 +231,9 @@ fn wanted(name: &str) -> Option<Field> {
 /// Where the population reader is in the tree.
 #[derive(Clone, Copy)]
 enum Level {
-    /// Inside the `Subpopulations` of this node, or of the root.
-    Children(Option<usize>),
+    /// Inside the `Subpopulations` of this node, or of the root, with the
+    /// span of its start tag.
+    Children(Option<usize>, Span),
     /// Inside this node's own element.
     Node(usize),
 }
@@ -241,6 +243,9 @@ struct Importer<R> {
     ws: Workspace,
     /// Offset just past the end tag read last.
     last_end: u64,
+    /// What `last_end` was before that end tag: inside an element that has
+    /// just ended, the end of its last child.
+    inner_end: u64,
     max_notes: usize,
     names: Interner,
     transforms: HashSet<Arc<TransformDef>>,
@@ -265,19 +270,23 @@ impl<R: Read> Importer<R> {
             )));
         }
         self.ws.attributes = root.attrs;
+        self.ws.open_span = root.span;
         while let Some(el) = self.open()? {
             let (name, start) = (el.name.clone(), el.span.start);
             let node = match name.as_str() {
                 "SampleList" => {
                     self.read_samples()?;
+                    self.ws.samples_list.get_or_insert(self.list_span(el.span));
                     None
                 }
                 "Matrices" => {
                     self.read_matrices()?;
+                    self.ws.matrices_list.get_or_insert(self.list_span(el.span));
                     None
                 }
                 "Groups" => {
                     self.read_groups()?;
+                    self.ws.groups_list.get_or_insert(self.list_span(el.span));
                     None
                 }
                 _ => {
@@ -324,11 +333,25 @@ impl<R: Read> Importer<R> {
             match token.kind {
                 Kind::Start => return owned(&token).map(Some),
                 Kind::End => {
+                    self.inner_end = self.last_end;
                     self.last_end = token.span.end;
                     return Ok(None);
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The list element that [`open`](Self::open) has just reached the end
+    /// of, given its start tag.
+    fn list_span(&self, open: Span) -> ListSpan {
+        ListSpan {
+            span: Span {
+                start: open.start,
+                end: self.last_end,
+            },
+            open,
+            last: self.inner_end.max(open.end),
         }
     }
 
@@ -454,9 +477,23 @@ impl<R: Read> Importer<R> {
                     sample.uri = child.text("uri");
                     sample.id = child.text("sampleID");
                     self.skip()?;
+                    sample.dataset_span = Some(Span {
+                        start: child.span.start,
+                        end: self.last_end,
+                    });
                 }
-                "spilloverMatrix" => sample.matrix = self.read_matrix(child, false)?,
-                "Transformations" => sample.transforms = self.read_transforms()?,
+                "spilloverMatrix" => {
+                    let start = child.span.start;
+                    sample.matrix = self.read_matrix(child, false)?;
+                    sample.matrix_span = Some(Span {
+                        start,
+                        end: self.last_end,
+                    });
+                }
+                "Transformations" => {
+                    sample.transforms = self.read_transforms()?;
+                    sample.transforms_list = Some(self.list_span(child.span));
+                }
                 "Keywords" => self.read_keywords(&mut sample, child.span.start)?,
                 "SampleNode" => {
                     sample.name = child.text("name");
@@ -465,13 +502,20 @@ impl<R: Read> Importer<R> {
                     }
                     sample.event_count = count(child.attr("count"));
                     sample.attributes = child.attrs;
+                    sample.node.open = child.span;
                     while let Some(inner) = self.open()? {
-                        if inner.name == "Subpopulations" {
-                            self.read_populations(&mut sample.populations, &mut sample.statistics)?;
+                        if inner.name == "Subpopulations" && sample.node.children.is_none() {
+                            sample.node.children = Some(self.read_populations(
+                                inner.span,
+                                &mut sample.populations,
+                                &mut sample.statistics,
+                            )?);
                         } else {
                             self.skip()?;
                         }
                     }
+                    sample.node.last = self.inner_end.max(child.span.end);
+                    sample.node.end = self.last_end;
                 }
                 _ => {
                     self.skip()?;
@@ -516,7 +560,15 @@ impl<R: Read> Importer<R> {
                     shared
                 }
             };
-            transforms.push(AxisTransform { parameter, transform });
+            let span = Span {
+                start,
+                end: self.last_end,
+            };
+            transforms.push(AxisTransform {
+                parameter,
+                transform,
+                span,
+            });
         }
         Ok(transforms)
     }
@@ -616,20 +668,31 @@ impl<R: Read> Importer<R> {
     /// and the statistics of the root to `root_statistics`.
     fn read_populations(
         &mut self,
+        open: Span,
         nodes: &mut Vec<PopulationNode>,
         root_statistics: &mut Vec<StatisticDef>,
-    ) -> Result<(), WspError> {
-        let mut levels = vec![Level::Children(None)];
+    ) -> Result<ListSpan, WspError> {
+        let mut root = ListSpan::default();
+        let mut levels = vec![Level::Children(None, open)];
         while let Some(&level) = levels.last() {
             let Some(el) = self.open()? else {
                 levels.pop();
-                if let Level::Node(index) = level {
-                    nodes[index].span.end = self.last_end;
+                match level {
+                    Level::Node(index) => {
+                        let node = &mut nodes[index];
+                        node.span.end = self.last_end;
+                        node.spans.last = self.inner_end.max(node.spans.open.end);
+                        node.spans.end = self.last_end;
+                    }
+                    Level::Children(Some(parent), open) => {
+                        nodes[parent].spans.children = Some(self.list_span(open));
+                    }
+                    Level::Children(None, open) => root = self.list_span(open),
                 }
                 continue;
             };
             match (level, el.name.as_str()) {
-                (Level::Children(parent), "Population" | "NotNode" | "AndNode" | "OrNode") => {
+                (Level::Children(parent, _), "Population" | "NotNode" | "AndNode" | "OrNode") => {
                     let kind = match el.name.as_str() {
                         "NotNode" => PopulationKind::Not(Vec::new()),
                         "AndNode" => PopulationKind::And(Vec::new()),
@@ -644,21 +707,28 @@ impl<R: Read> Importer<R> {
                         attributes: el.attrs,
                         statistics: Vec::new(),
                         span: el.span,
+                        spans: NodeSpans {
+                            open: el.span,
+                            last: el.span.end,
+                            ..NodeSpans::default()
+                        },
                     });
                     levels.push(Level::Node(nodes.len() - 1));
                 }
-                (Level::Children(parent), "Statistic") => {
-                    let def = statistic(el);
+                (Level::Children(parent, _), "Statistic") => {
+                    let mut def = statistic(el);
+                    self.skip()?;
+                    def.span.end = self.last_end;
                     match parent {
                         Some(parent) => nodes[parent].statistics.push(def),
                         None => root_statistics.push(def),
                     }
-                    self.skip()?;
                 }
                 (Level::Node(index), "Gate") => {
                     let start = el.span.start;
                     let gate = self.read_node(el)?;
                     if matches!(nodes[index].kind, PopulationKind::Other(_)) {
+                        nodes[index].spans.gate = Some(gate.span);
                         nodes[index].kind = match gate_of(&gate) {
                             Ok(def) => PopulationKind::Gate(def),
                             Err(why) => {
@@ -670,6 +740,7 @@ impl<R: Read> Importer<R> {
                 }
                 (Level::Node(index), "Dependents") => {
                     let list = self.read_node(el)?;
+                    nodes[index].spans.gate.get_or_insert(list.span);
                     if let PopulationKind::Not(names)
                     | PopulationKind::And(names)
                     | PopulationKind::Or(names) = &mut nodes[index].kind
@@ -681,11 +752,16 @@ impl<R: Read> Importer<R> {
                         );
                     }
                 }
-                (Level::Node(index), "Subpopulations") => levels.push(Level::Children(Some(index))),
+                (Level::Node(index), "Subpopulations") if nodes[index].spans.children.is_none() => {
+                    // Marks the node as having its list, so that a second
+                    // one is passed over.
+                    nodes[index].spans.children = Some(ListSpan::default());
+                    levels.push(Level::Children(Some(index), el.span));
+                }
                 _ => self.skip()?,
             }
         }
-        Ok(())
+        Ok(root)
     }
 
     fn read_groups(&mut self) -> Result<(), WspError> {
@@ -698,12 +774,17 @@ impl<R: Read> Importer<R> {
                 name: el.text("name"),
                 attributes: el.attrs,
                 span: el.span,
+                node: NodeSpans {
+                    open: el.span,
+                    ..NodeSpans::default()
+                },
                 ..Group::default()
             };
             while let Some(child) = self.open()? {
                 match child.name.as_str() {
-                    "Group" => {
+                    "Group" if group.members_span.is_none() => {
                         let node = self.read_node(child)?;
+                        group.members_span = Some(node.span);
                         let ids = |list: &str| -> Vec<String> {
                             node.child(list)
                                 .into_iter()
@@ -731,13 +812,19 @@ impl<R: Read> Importer<R> {
                             .collect();
                         group.settings = node.attributes;
                     }
-                    "Subpopulations" => {
-                        self.read_populations(&mut group.populations, &mut group.statistics)?
+                    "Subpopulations" if group.node.children.is_none() => {
+                        group.node.children = Some(self.read_populations(
+                            child.span,
+                            &mut group.populations,
+                            &mut group.statistics,
+                        )?);
                     }
                     _ => self.skip()?,
                 }
             }
             group.span.end = self.last_end;
+            group.node.last = self.inner_end.max(group.node.open.end);
+            group.node.end = self.last_end;
             self.ws.groups.push(group);
         }
         Ok(())
@@ -770,6 +857,7 @@ fn statistic(el: Open) -> StatisticDef {
         ancestor: el.text("ancestor"),
         percent: el.attr("percent").and_then(parse_number),
         value: el.attr("value").and_then(parse_number).filter(|v| !v.is_nan()),
+        span: el.span,
         attributes: el.attrs,
     }
 }
@@ -817,7 +905,12 @@ fn gate_of(gate: &XmlNode) -> Result<GateDef, String> {
         "RectangleGate" => GateShape::Rectangle { dimensions },
         "EllipsoidGate" => {
             let (x, y) = axes()?;
-            let foci = points(shape.child("foci"), "focus")?;
+            // CytoML and FlowKit read the foci as `gating:vertex` elements;
+            // `gating:focus` is accepted as well.
+            let mut foci = points(shape.child("foci"), "vertex")?;
+            if foci.is_empty() {
+                foci = points(shape.child("foci"), "focus")?;
+            }
             let [first, second] = foci.as_slice() else {
                 return Err(format!("the ellipse has {} foci, not 2", foci.len()));
             };
