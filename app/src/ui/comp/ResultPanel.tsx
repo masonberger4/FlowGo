@@ -1,0 +1,216 @@
+import type { StoredMatrix } from "../../engine/types";
+import type { CompState, CompStore, Target } from "../../state/comp";
+import { useAppState } from "../../state/store";
+import { WarningIcon } from "../icons";
+import { TrashIcon } from "./icons";
+import { MatrixTable } from "./MatrixTable";
+import { describeMatrix, matrixSpectra, previewSpectra, rowTints } from "./series";
+import { SpectrumChart } from "./SpectrumChart";
+
+const count = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+
+function Steps() {
+  return (
+    <div className="comp-steps">
+      <h2>Build a matrix from your controls</h2>
+      <ol>
+        <li>
+          <strong>Add the control samples.</strong> One for each stain on its own, and one without any stain.
+        </li>
+        <li>
+          <strong>Say what each one is.</strong> Unstained, or a single stain with its name. FlowGo finds the
+          stain's detector and its stained events by itself.
+        </li>
+        <li>
+          <strong>Build the matrix.</strong> You see every control as FlowGo read it, the signatures and the
+          matrix before anything is saved.
+        </li>
+        <li>
+          <strong>Apply it.</strong> The matrix is stored in the workspace and given to your samples as one step,
+          which undo takes back.
+        </li>
+      </ol>
+    </div>
+  );
+}
+
+/** The bar under a preview: the matrix's name, the samples that get it, and the button that stores it. */
+function ApplyBar({ comp, state }: { comp: CompStore; state: CompState }) {
+  const { samples, selected } = useAppState();
+  const { name, target, stale, working, storedAs, saved } = state;
+  const stored = saved.find((row) => row.id === storedAs);
+  const chosen = samples.filter((sample) => selected.has(sample.id)).length;
+  return (
+    <div className="comp-apply">
+      <label className="comp-apply-field">
+        <span>Name</span>
+        <input value={name} aria-label="Name of the matrix" onChange={(event) => comp.setName(event.target.value)} />
+      </label>
+      <label className="comp-apply-field">
+        <span>Apply to</span>
+        <select value={target} aria-label="Samples to apply to" onChange={(event) => comp.setTarget(event.target.value as Target)}>
+          <option value="all">All {count(samples.length, "sample", "samples")} of the workspace</option>
+          <option value="selected" disabled={chosen === 0}>
+            {chosen === 0 ? "The samples selected in the list (none)" : `The ${count(chosen, "sample", "samples")} selected in the list`}
+          </option>
+          <option value="none">No sample yet: only save the matrix</option>
+        </select>
+      </label>
+      <button
+        type="button"
+        className="button primary large"
+        disabled={stale || working !== null || storedAs !== null}
+        onClick={() => void comp.apply()}
+      >
+        {working === "apply" ? "Applying…" : target === "none" ? "Save matrix" : "Apply matrix"}
+      </button>
+      <p className="comp-apply-note">
+        {stored !== undefined ? (
+          <>
+            Stored as {stored.name}.{" "}
+            <button type="button" className="link" onClick={() => void comp.view(stored.id)}>
+              Show it
+            </button>
+          </>
+        ) : stale ? (
+          "The controls changed. Build the matrix again before applying it."
+        ) : (
+          "Samples that lack the matrix's detectors are left out and listed. Undo takes the matrix off again."
+        )}
+      </p>
+    </div>
+  );
+}
+
+function Preview({ comp, state }: { comp: CompStore; state: CompState }) {
+  const preview = state.preview;
+  if (preview === null) return <Steps />;
+  const spectra = previewSpectra(preview, state.controls);
+  const { matrix, autofluorescence: glow } = preview;
+  const failed = preview.controls.filter((row) => row.outcome === "failed").length;
+  return (
+    <>
+      <header className="comp-result-head">
+        <h2>
+          {matrix === null ? "No matrix" : matrix.spectral ? "Unmixing matrix, not saved yet" : "Compensation matrix, not saved yet"}
+        </h2>
+        {matrix !== null && <p>{describeMatrix(matrix)}</p>}
+      </header>
+      {state.stale && (
+        <p className="comp-banner">
+          <WarningIcon />
+          <span>The controls changed since this was built. It shows the controls as they were.</span>
+        </p>
+      )}
+      {preview.problem !== null && (
+        <p className="comp-banner bad">
+          <WarningIcon />
+          <span>{preview.problem}</span>
+        </p>
+      )}
+      {failed > 0 && matrix !== null && (
+        <p className="comp-banner">
+          <WarningIcon />
+          <span>
+            {count(failed, "control was", "controls were")} not used. The reason is beside {failed === 1 ? "it" : "each"} in
+            the list.
+          </span>
+        </p>
+      )}
+      {preview.notes.map((note) => (
+        <p className="comp-banner" key={note}>
+          <WarningIcon />
+          <span>{note}</span>
+        </p>
+      ))}
+      {spectra.series.length > 0 && <SpectrumChart spectra={spectra} title="Signatures of the controls" />}
+      {glow !== null && (
+        <p className="comp-glow-line">
+          Autofluorescence: {count(glow.signatures.length, "signature", "signatures")} found in{" "}
+          {count(glow.events, "unstained event", "unstained events")}
+          {glow.explained !== null && `, describing ${Math.round(glow.explained * 100)}% of their light`}. Each is
+          unmixed as a signal of its own, so it no longer adds to the stains.
+        </p>
+      )}
+      {matrix !== null && <MatrixTable matrix={matrix} tints={rowTints(matrix, spectra)} />}
+      {matrix !== null && <ApplyBar comp={comp} state={state} />}
+    </>
+  );
+}
+
+/** A stored matrix: what it holds, who uses it, and what can be done with it. */
+function Stored({ comp, state, stored }: { comp: CompStore; state: CompState; stored: StoredMatrix }) {
+  const { samples, selected } = useAppState();
+  const { matrix } = stored;
+  const spectra = matrixSpectra(matrix);
+  const chosen = samples.filter((sample) => selected.has(sample.id)).map((sample) => sample.id);
+  const busy = state.working !== null;
+  return (
+    <>
+      <header className="comp-result-head">
+        <h2>{matrix.name}</h2>
+        <p>
+          {matrix.spectral ? "Unmixing matrix" : "Compensation matrix"}: {describeMatrix(matrix)}.{" "}
+          {stored.samples.length === 0
+            ? "No sample uses it."
+            : `Used by ${count(stored.samples.length, "sample", "samples")} of ${samples.length.toLocaleString("en-US")}.`}
+        </p>
+      </header>
+      <div className="comp-actions">
+        <button
+          type="button"
+          className="button"
+          disabled={busy || samples.length === 0}
+          onClick={() => void comp.assign(stored.id, samples.map((sample) => sample.id))}
+        >
+          Apply to all samples
+        </button>
+        <button
+          type="button"
+          className="button"
+          disabled={busy || chosen.length === 0}
+          title={chosen.length === 0 ? "Select samples in the sample list first" : undefined}
+          onClick={() => void comp.assign(stored.id, chosen)}
+        >
+          Apply to the {count(chosen.length, "selected sample", "selected samples")}
+        </button>
+        <button
+          type="button"
+          className="button"
+          disabled={busy || stored.samples.length === 0}
+          onClick={() => void comp.assign(null, stored.samples)}
+        >
+          Take off its samples
+        </button>
+        {stored.setup !== null && stored.setup.controls.length > 0 && (
+          <button type="button" className="button" disabled={busy} onClick={() => comp.restart(stored)}>
+            Start again from its controls
+          </button>
+        )}
+        <span className="comp-space" />
+        <button type="button" className="button danger" disabled={busy} onClick={() => void comp.remove(stored.id)}>
+          <TrashIcon />
+          <span>Delete</span>
+        </button>
+        <button type="button" className="button quiet" onClick={comp.closeView}>
+          Close
+        </button>
+      </div>
+      {matrix.spectral && <SpectrumChart spectra={spectra} title="Signatures in the matrix" />}
+      <MatrixTable matrix={matrix} tints={rowTints(matrix, spectra)} />
+    </>
+  );
+}
+
+/** The right side of the screen: the matrix being built, or a stored one. */
+export function ResultPanel({ comp, state }: { comp: CompStore; state: CompState }) {
+  return (
+    <section className="comp-result" aria-label="Matrix">
+      {state.viewing !== null ? (
+        <Stored comp={comp} state={state} stored={state.viewing} />
+      ) : (
+        <Preview comp={comp} state={state} />
+      )}
+    </section>
+  );
+}
