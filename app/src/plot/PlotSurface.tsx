@@ -20,6 +20,7 @@ import {
   type PlotGate,
   type Point,
   percentText,
+  halfAt,
   quarterAt,
   RANGE_BAR,
   rangeFrom,
@@ -31,7 +32,7 @@ import {
 export type { OverlayView } from "./gatePaint";
 
 /** What the pointer does on the plot: pick and change gates, or draw one. */
-export type Tool = "select" | "polygon" | "rectangle" | "ellipse" | "quadrant" | "range" | "auto";
+export type Tool = "select" | "polygon" | "rectangle" | "ellipse" | "quadrant" | "bisector" | "range" | "auto";
 
 export interface PlotSurfaceProps {
   frame: PlotFrame | null;
@@ -117,6 +118,9 @@ type Action =
   | { type: "draw"; tool: "rectangle" | "ellipse" | "range"; from: Point; to: Point; start: Point };
 
 const sameGate = (a: PlotGate, b: PlotGate): boolean => a.parts[0]?.id === b.parts[0]?.id;
+
+/** A quadrant or bisector, whose inside is the whole plot. */
+const splitsPlot = (gate: PlotGate): boolean => gate.shape.type === "quadrant" || gate.shape.type === "bisector";
 
 /** A gate's name on the plot. A quadrant's long names are cut to "Q1" and the like. */
 function gateLabels(gate: PlotGate): string[] {
@@ -285,7 +289,14 @@ export function PlotSurface({
   const anchorOf = (shape: Shape): { left: number; top: number } => {
     const within = (value: number) => Math.min(1, Math.max(0, value));
     const around = bounds(shape);
-    const split = shape.type === "quadrant" ? shape.split : null;
+    const split: Point | null =
+      shape.type === "quadrant"
+        ? shape.split
+        : shape.type === "bisector"
+          ? shape.axis === "x"
+            ? [shape.at, 0.5]
+            : [0.5, shape.at]
+          : null;
     const [left, upper] = split
       ? view.toPixel(split[0], split[1])
       : view.toPixel((within(around.x[0]) + within(around.x[1])) / 2, shape.type === "range" ? RANGE_BAR : within(around.y[1]));
@@ -299,8 +310,13 @@ export function PlotSurface({
 
   /** The population of a gate that a press at `position` means. */
   const partAt = (gate: PlotGate, position: Point, inside: boolean): number | undefined => {
-    if (gate.shape.type !== "quadrant") return gate.parts[0]?.id;
-    if (inside) return gate.parts[quarterAt(gate.shape.split, position)]?.id;
+    if (gate.shape.type === "bisector") {
+      if (inside) return gate.parts[halfAt(gate.shape, position)]?.id;
+    } else if (gate.shape.type !== "quadrant") {
+      return gate.parts[0]?.id;
+    } else if (inside) {
+      return gate.parts[quarterAt(gate.shape.split, position)]?.id;
+    }
     return gate.parts.find((part) => part.id === picked)?.id ?? gate.parts[0]?.id;
   };
 
@@ -333,8 +349,9 @@ export function PlotSurface({
       const id = partAt(hit.gate, position, hit.on === "inside");
       if (id !== undefined && id !== picked) onPick?.(id);
       // A line moves its gate at once; the inside does once the gate is
-      // picked, and a quadrant's inside, which is the whole plot, never.
-      const movable = hit.on === "edge" || (wasPicked && hit.gate.shape.type !== "quadrant");
+      // picked, and the inside of a quadrant or bisector, which is the
+      // whole plot, never.
+      const movable = hit.on === "edge" || (wasPicked && !splitsPlot(hit.gate));
       if (movable) {
         setAction({ type: "move", gate: hit.gate, from: position, start: at, shape: hit.gate.shape, moved: false });
         capture();
@@ -349,6 +366,11 @@ export function PlotSurface({
       keeping.current = candidate;
     } else if (tool === "quadrant") {
       const shape: Shape = { type: "quadrant", split: position };
+      onDrawn?.(shape, anchorOf(shape));
+    } else if (tool === "bisector") {
+      // A vertical line, or with Shift a horizontal one on a two-parameter plot.
+      const across = event.shiftKey && kind !== "histogram";
+      const shape: Shape = { type: "bisector", at: across ? position[1] : position[0], axis: across ? "y" : "x" };
       onDrawn?.(shape, anchorOf(shape));
     } else if (tool === "polygon") {
       const first = corners[0];
@@ -392,7 +414,7 @@ export function PlotSurface({
           ? "default"
           : hit.on === "handle"
             ? "grab"
-            : hit.on === "edge" || (hit.gate === pickedGate && hit.gate.shape.type !== "quadrant")
+            : hit.on === "edge" || (hit.gate === pickedGate && !splitsPlot(hit.gate))
               ? "move"
               : "pointer";
     } else {

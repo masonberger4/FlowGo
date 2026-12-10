@@ -386,6 +386,55 @@ test("draws a range gate on a histogram and changes its ends", async ({ page }) 
   expect(wider?.count).toBeGreaterThan(made?.count ?? 0);
 });
 
+test("splits a histogram and a dot plot in two with the bisector gate", async ({ page }) => {
+  await page.getByLabel("X axis parameter").selectOption(String(PARAMETERS.findIndex((parameter) => parameter.name === "B530-A")));
+  await page.getByRole("radio", { name: "Histogram" }).click();
+  await expect(painted(page)).toHaveAttribute("data-painted", "B530-A|");
+  await expect(overlay(page)).toHaveAttribute("data-gates", "1");
+  let at = await plotPoint(page);
+  const older = new Set((await tree(page)).map((population) => population.id));
+  const added = async () => (await tree(page)).filter((population) => !older.has(population.id));
+  await page.getByRole("radio", { name: "Bisector gate" }).click();
+  await page.mouse.click(...at(0.45, 0.5));
+  // Two range gates, drawn as one, that name themselves after the stain.
+  await expect(overlay(page)).toHaveAttribute("data-gates", "2");
+  const halves = async () => (await added()).filter((population) => population.kind === "range");
+  const made = await halves();
+  expect(made.map((population) => population.name)).toEqual(["CD3 FITC-", "CD3 FITC+"]);
+  expect(made[0]?.gate?.range?.max).toBe(made[1]?.gate?.range?.min);
+  expect((made[0]?.count ?? 0) + (made[1]?.count ?? 0)).toBe(20_000);
+
+  // Dragging the line moves both halves, as one step.
+  await drag(page, at(0.45, 0.5), at(0.55, 0.5));
+  await expect.poll(async () => (await halves())[1]?.gate?.range?.min).toBeGreaterThan(made[1]?.gate?.range?.min ?? 0);
+  const moved = await halves();
+  expect(moved[0]?.gate?.range?.max).toBe(moved[1]?.gate?.range?.min);
+  expect(moved[1]?.count).toBeLessThan(made[1]?.count ?? 0);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(async () => (await halves())[1]?.gate?.range?.min).toBe(made[1]?.gate?.range?.min);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(overlay(page)).toHaveAttribute("data-gates", "1");
+
+  // On a dot plot, Shift-click splits top from bottom.
+  await page.getByRole("radio", { name: "Dot" }).click();
+  await chooseAxes(page, "B530-A", "R670-A");
+  at = await plotPoint(page);
+  const before = Number(await overlay(page).getAttribute("data-gates"));
+  await page.getByRole("radio", { name: "Bisector gate" }).click();
+  await page.keyboard.down("Shift");
+  await page.mouse.click(...at(0.5, 0.4));
+  await page.keyboard.up("Shift");
+  await expect(overlay(page)).toHaveAttribute("data-gates", String(before + 1));
+  const across = await added();
+  expect(across.map((population) => population.kind)).toEqual(["rectangle", "rectangle"]);
+  // The gate's own x is the parameter it splits, R670-A; it is open along B530-A.
+  expect(across[0]?.gate?.y_range).toMatchObject({ min: null, max: null });
+  expect(across[0]?.gate?.x_range?.max).toBe(across[1]?.gate?.x_range?.min);
+  expect((across[0]?.count ?? 0) + (across[1]?.count ?? 0)).toBe(20_000);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(overlay(page)).toHaveAttribute("data-gates", String(before));
+});
+
 test("offers a sample's compensated parameters on the axes, and gates on them", async ({ page }) => {
   const x = page.getByLabel("X axis parameter");
   const y = page.getByLabel("Y axis parameter");

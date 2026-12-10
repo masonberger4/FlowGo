@@ -38,6 +38,11 @@ const DRAWINGS: Record<Tool, ReactNode> = {
       <circle cx="6.5" cy="9.5" r="1.3" fill="currentColor" stroke="none" />
     </>
   ),
+  bisector: (
+    <>
+      <path d="M8 2v12M2.6 8h3.2M10.2 8h3.2M4 6.6 2.6 8 4 9.4M12 6.6 13.4 8 12 9.4" />
+    </>
+  ),
   range: <path d="M3 3.5v9M13 3.5v9M3 8h10" />,
   auto: (
     <>

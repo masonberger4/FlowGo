@@ -269,9 +269,20 @@ fn kind_of(
             y,
             x_range,
             y_range,
-        } => GateShape::Rectangle {
-            dimensions: vec![dimension(name(*x)?, x_range), dimension(name(*y)?, y_range)],
-        },
+        } => {
+            // A side open at both ends, as each half of a bisector drawn on
+            // a plot of two parameters has, limits nothing. FlowJo's own
+            // bisector halves are range gates, so it is written as one.
+            let open = |range: &Interval| range.min.is_none() && range.max.is_none();
+            let dimensions = if open(y_range) && !open(x_range) {
+                vec![dimension(name(*x)?, x_range)]
+            } else if open(x_range) && !open(y_range) {
+                vec![dimension(name(*y)?, y_range)]
+            } else {
+                vec![dimension(name(*x)?, x_range), dimension(name(*y)?, y_range)]
+            };
+            GateShape::Rectangle { dimensions }
+        }
         Shape::Range { parameter, range } => GateShape::Rectangle {
             dimensions: vec![dimension(name(*parameter)?, range)],
         },

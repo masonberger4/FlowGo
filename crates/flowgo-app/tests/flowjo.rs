@@ -569,6 +569,52 @@ fn a_workspace_made_in_flowgo_is_written_whole() {
 }
 
 #[test]
+fn a_bisector_drawn_on_a_dot_plot_is_saved_as_flowjos_two_range_gates() {
+    let dir = scratch("bisector");
+    let s = session(&dir);
+    call(&s, "workspace.create", json!({ "path": dir.join("w.flowgo") }));
+    let added = call(&s, "samples.add", json!({ "paths": [fixture(FIRST)] }));
+    let sample = added["added"][0].as_u64().unwrap();
+    let file = FcsFile::open(fixture(FIRST)).unwrap();
+    let split = quantile(&file, 0, 0.4);
+    call(
+        &s,
+        "gates.add",
+        json!({ "sample": sample, "gate": { "type": "bisector", "x": 0, "y": 1, "split": split } }),
+    );
+    let now = counts(&s, sample);
+    assert_eq!(now.len(), 2);
+
+    call(&s, "flowjo.save", json!({ "path": dir.join("w.wsp") }));
+    let written = read_file(dir.join("w.wsp")).unwrap();
+    let saved = &written.samples[0];
+    for (population, (min, max)) in saved
+        .populations
+        .iter()
+        .zip([(None, Some(split)), (Some(split), None)])
+    {
+        let PopulationKind::Gate(def) = &population.kind else {
+            panic!("{} is not a gate", population.name);
+        };
+        let GateShape::Rectangle { dimensions } = &def.shape else {
+            panic!("{} is not a range gate", population.name);
+        };
+        assert_eq!(dimensions.len(), 1, "one dimension, as FlowJo's bisector writes");
+        assert_eq!((dimensions[0].min, dimensions[0].max), (min, max));
+        assert_eq!(population.count, Some(now[&population.name]));
+    }
+
+    // Read back, the halves count the same.
+    let other = session(&dir.join("again"));
+    let report = call(
+        &other,
+        "flowjo.import",
+        json!({ "path": dir.join("w.wsp"), "target": dir.join("again.flowgo") }),
+    );
+    assert_eq!(counts(&other, report["added"][0].as_u64().unwrap()), now);
+}
+
+#[test]
 fn a_flowjo_file_that_is_gone_means_the_workspace_is_written_whole() {
     let (dir, wsp) = plate("gone");
     let s = session(&dir);

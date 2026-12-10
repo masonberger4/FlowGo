@@ -423,6 +423,63 @@ fn gates_are_drawn_changed_and_undone_with_the_engines_counts() {
 }
 
 #[test]
+fn a_bisector_splits_a_histogram_or_a_plot_into_two_halves() {
+    let (s, _dir, id) = workspace("bisector");
+    let data = columns();
+    let events = data[0].len() as u64;
+    let (linear, biex_x, biex_y) = parameters(&s, id);
+    let split = quantile(&data[biex_x], 0.4);
+
+    // On a histogram: two range gates, the low side first.
+    let report = call(
+        &s,
+        "gates.add",
+        json!({ "sample": id, "gate": { "type": "bisector", "x": biex_x, "split": split } }),
+    );
+    assert_eq!(report["label"], "Add bisector gates");
+    assert_eq!(report["ids"].as_array().unwrap().len(), 2);
+    // On a plot of two parameters, split across its y axis: two rectangles
+    // open along the other parameter.
+    let across = quantile(&data[biex_y], 0.6);
+    call(
+        &s,
+        "gates.add",
+        json!({ "sample": id, "gate": { "type": "bisector", "x": biex_y, "y": linear, "split": across } }),
+    );
+
+    let tree = call(&s, "gates.tree", json!({ "sample": id }));
+    let rows = tree["populations"].as_array().unwrap();
+    let kinds: Vec<&str> = rows.iter().map(|row| row["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["range", "range", "rectangle", "rectangle"]);
+    assert!(rows[0]["name"].as_str().unwrap().ends_with('-'));
+    assert!(rows[1]["name"].as_str().unwrap().ends_with('+'));
+    assert_eq!(rows[0]["gate"]["range"]["min"], Value::Null);
+    assert_eq!(rows[1]["gate"]["range"]["min"], json!(split));
+    assert_eq!(
+        rows[2]["gate"]["y_range"],
+        json!({ "min": null, "max": null, "max_inclusive": true })
+    );
+
+    // Every event with a value is in exactly one half, and the counts are the engine's.
+    let listed = listed_counts(&s, id);
+    assert_eq!(listed, engine_counts(&s, id));
+    let ids: Vec<u64> = rows.iter().map(|row| row["id"].as_u64().unwrap()).collect();
+    assert_eq!(listed[&ids[0]] + listed[&ids[1]], events);
+    assert_eq!(listed[&ids[2]] + listed[&ids[3]], events);
+    assert!(listed[&ids[0]] > 0 && listed[&ids[1]] > 0);
+
+    // A bisector is two gates: it cannot be changed as one.
+    assert_eq!(
+        code(
+            &s,
+            "gates.edit",
+            json!({ "sample": id, "edits": [{ "id": ids[0], "gate": { "type": "bisector", "x": biex_x, "split": 1.0 } }] })
+        ),
+        "invalid"
+    );
+}
+
+#[test]
 fn a_frame_counts_the_events_of_its_population() {
     let (s, _dir, id) = workspace("frames");
     let data = columns();
