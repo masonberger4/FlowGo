@@ -16,6 +16,18 @@ function answerPrompt(page: Page, text: string): void {
 const rows = (page: Page) => page.locator(".sample-row");
 const painted = (page: Page) => page.locator("canvas[data-painted]");
 
+/**
+ * How many samples the list shows, read once the list has drawn. `count()` on its own does not wait, so
+ * straight after a page load it can run before the engine has answered and see an empty list.
+ */
+async function shownRows(page: Page): Promise<number> {
+  await expect(rows(page).first()).toBeVisible();
+  const label = (await page.locator(".count").innerText()).split(" of ")[0] ?? "";
+  const listed = Number(label.replaceAll(",", ""));
+  await expect(rows(page)).toHaveCount(listed);
+  return listed;
+}
+
 /** How many pixels of the plot carry a colour of the density ramp. */
 async function rampPixels(page: Page): Promise<number> {
   return page.evaluate(() => {
@@ -58,8 +70,7 @@ test("creates a workspace and adds a folder of FCS files", async ({ page }) => {
 
   answerPrompt(page, fixtures);
   await page.getByRole("button", { name: "Add a folder" }).click();
-  await expect(rows(page).first()).toBeVisible();
-  const count = await rows(page).count();
+  const count = await shownRows(page);
   expect(count).toBeGreaterThanOrEqual(5);
   await expect(page.locator(".toast")).toContainText(`Added ${count} samples`);
   await expect(page.locator(".statusbar")).toContainText(`${count} samples`);
@@ -76,7 +87,7 @@ test("creates a workspace and adds a folder of FCS files", async ({ page }) => {
 });
 
 test("undo takes the samples away and redo brings them back", async ({ page }) => {
-  const count = await rows(page).count();
+  const count = await shownRows(page);
   expect(count).toBeGreaterThanOrEqual(5);
   const undo = page.getByRole("button", { name: "Undo" });
   const redo = page.getByRole("button", { name: "Redo" });
@@ -123,9 +134,10 @@ test("plots the selected sample without a graphics card", async ({ page }) => {
 });
 
 test("filters and sorts the list", async ({ page }) => {
-  const count = await rows(page).count();
+  const count = await shownRows(page);
   await page.getByPlaceholder("Filter by name, well or plate").fill("fcs3.0");
-  const filtered = await rows(page).count();
+  await expect(page.locator(".count")).toContainText(" of ");
+  const filtered = await shownRows(page);
   expect(filtered).toBeGreaterThan(0);
   expect(filtered).toBeLessThan(count);
   await expect(page.locator(".count")).toHaveText(`${filtered} of ${count}`);
@@ -140,7 +152,7 @@ test("filters and sorts the list", async ({ page }) => {
 });
 
 test("removes a sample, and a closed workspace reopens as it was left", async ({ page }) => {
-  const count = await rows(page).count();
+  const count = await shownRows(page);
   await rows(page).first().click();
   await page.getByRole("button", { name: "Remove from workspace" }).click();
   await expect(rows(page)).toHaveCount(count - 1);
