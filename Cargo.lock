@@ -943,6 +943,7 @@ dependencies = [
  "flowgo-fcs",
  "flowgo-gate",
  "flowgo-journal",
+ "flowgo-wsp",
  "serde",
  "serde_json",
  "sha2 0.10.9",

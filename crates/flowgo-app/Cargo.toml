@@ -14,6 +14,7 @@ flowgo-comp = { path = "../flowgo-comp" }
 flowgo-fcs = { path = "../flowgo-fcs" }
 flowgo-gate = { path = "../flowgo-gate" }
 flowgo-journal = { path = "../flowgo-journal" }
+flowgo-wsp = { path = "../flowgo-wsp" }
 # The interface and the engine talk in JSON, and workspace objects owned by
 # this crate are stored as JSON.
 serde = { version = "1", features = ["derive"] }

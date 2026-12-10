@@ -1,3 +1,4 @@
+import { useFlowJo } from "../state/flowjo";
 import { useAppState, useStore } from "../state/store";
 import { CloseIcon, Mark } from "./icons";
 
@@ -8,6 +9,7 @@ function when(unixMs: number): string {
 /** What FlowGo shows before a workspace is open. */
 export function Welcome() {
   const store = useStore();
+  const flowjo = useFlowJo();
   const { info, fatal } = useAppState();
   const recent = info?.recent ?? [];
 
@@ -29,6 +31,13 @@ export function Welcome() {
             Open workspace
           </button>
         </div>
+        <p className="welcome-flowjo">
+          Coming from FlowJo?{" "}
+          <button type="button" className="link" onClick={() => void flowjo.open()}>
+            Open a FlowJo workspace
+          </button>{" "}
+          and keep its gates.
+        </p>
         {recent.length > 0 && (
           <section className="recent" aria-label="Recent workspaces">
             <h2>Recent</h2>
