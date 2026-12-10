@@ -1,7 +1,9 @@
 import { useEffect } from "react";
 import { useAppState, useStore } from "../state/store";
+import { GateTreePanel } from "./GateTreePanel";
 import { PlotPanel } from "./PlotPanel";
 import { SampleList } from "./SampleList";
+import { StatsPanel } from "./StatsPanel";
 import { StatusBar } from "./StatusBar";
 import { Toasts } from "./Toasts";
 import { TopBar } from "./TopBar";
@@ -45,6 +47,10 @@ export function App() {
         <main className="workbench">
           <SampleList />
           <PlotPanel />
+          <aside className="inspector">
+            <GateTreePanel />
+            <StatsPanel />
+          </aside>
         </main>
       ) : (
         <Welcome />
