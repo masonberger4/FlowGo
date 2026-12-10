@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64">
+  <!-- FlowGo's mark: a population inside its gate. -->
+  <defs>
+    <linearGradient id="fill" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e9aa8"/>
+      <stop offset="1" stop-color="#0b4a63"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#fill)"/>
+  <ellipse cx="31" cy="33" rx="20" ry="13.5" transform="rotate(-32 31 33)" fill="none" stroke="#fff" stroke-opacity="0.45" stroke-width="3"/>
+  <ellipse cx="33" cy="31" rx="11.5" ry="7.2" transform="rotate(-32 33 31)" fill="none" stroke="#fff" stroke-opacity="0.8" stroke-width="3"/>
+  <circle cx="35" cy="29.5" r="4" fill="#fff"/>
+</svg>
