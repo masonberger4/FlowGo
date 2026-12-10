@@ -17,7 +17,9 @@ export type Shape =
   /** `major` runs from the centre to one end of an axis; `minor` is half the width across it. */
   | { type: "ellipse"; centre: Point; major: Point; minor: number }
   | { type: "quadrant"; split: Point }
-  | { type: "range"; x: [number, number] };
+  | { type: "range"; x: [number, number] }
+  /** Two halves split by a line across the plot: at `at` along x (a vertical line) or along y. */
+  | { type: "bisector"; at: number; axis: "x" | "y" };
 
 export interface PlotAxes {
   x: Axis;
@@ -25,7 +27,7 @@ export interface PlotAxes {
   y: Axis | null;
 }
 
-/** One population of a gate on the plot. A quadrant has four. */
+/** One population of a gate on the plot. A quadrant has four, a bisector two. */
 export interface GatePart {
   id: number;
   name: string;
@@ -36,8 +38,9 @@ export interface GatePart {
 
 export interface PlotGate {
   /**
-   * The gate's populations: one, or a quadrant's four in the order upper
-   * left, upper right, lower right, lower left.
+   * The gate's populations: one, a quadrant's four in the order upper
+   * left, upper right, lower right, lower left, or a bisector's two, the
+   * low side first (left, or below).
    */
   parts: GatePart[];
   shape: Shape;
@@ -64,6 +67,7 @@ const drawn = (position: number): number => clamp(position, -BEYOND, 1 + BEYOND)
 
 /** Which way round a gate lies on these axes, or null when it is not on them. */
 function placed(spec: GateSpec, axes: PlotAxes): { flip: boolean } | null {
+  if (spec.type === "bisector") return null;
   if (spec.type === "range") return axes.y === null && spec.x === axes.x.index ? { flip: false } : null;
   if (axes.y === null) return null;
   if (spec.x === axes.x.index && spec.y === axes.y.index) return { flip: false };
@@ -84,6 +88,7 @@ export function shapeOf(spec: GateSpec, axes: PlotAxes): { shape: Shape; flip: b
   if (place === null) return null;
   const { flip } = place;
   if (spec.type === "range") return { shape: { type: "range", x: spanPositions(spec.range, axes.x) }, flip };
+  if (spec.type === "bisector") return null;
   const y = axes.y as Axis;
   switch (spec.type) {
     case "polygon":
@@ -162,6 +167,13 @@ function ellipseFoci(shape: Extract<Shape, { type: "ellipse" }>): { foci: [Point
  */
 export function specOf(shape: Shape, axes: PlotAxes, like?: { spec: GateSpec; flip: boolean }): GateSpec {
   const flip = like?.flip ?? false;
+  if (shape.type === "bisector") {
+    // The split parameter is the gate's x, whichever axis of the plot it is on.
+    if (shape.axis === "y" && axes.y !== null) {
+      return { type: "bisector", x: axes.y.index, y: axes.x.index, split: valueAt(axes.y, shape.at) };
+    }
+    return { type: "bisector", x: axes.x.index, y: axes.y?.index ?? null, split: valueAt(axes.x, shape.at) };
+  }
   if (shape.type === "range") {
     const old = like?.spec.type === "range" ? like.spec.range : undefined;
     return { type: "range", x: like?.spec.x ?? axes.x.index, range: spanOf(shape.x, axes.x, old) };
@@ -170,7 +182,7 @@ export function specOf(shape: Shape, axes: PlotAxes, like?: { spec: GateSpec; fl
   if (yAxis === null) throw new Error("A histogram takes range gates only.");
   // The gate's own parameters, whichever axis of the plot each is on.
   const x = like !== undefined ? like.spec.x : axes.x.index;
-  const y = like !== undefined && like.spec.type !== "range" ? like.spec.y : yAxis.index;
+  const y = like !== undefined && like.spec.type !== "range" && like.spec.type !== "bisector" ? like.spec.y : yAxis.index;
   const data = (point: Point): [number, number] => {
     const across = valueAt(axes.x, point[0]);
     const up = valueAt(yAxis, point[1]);
@@ -197,11 +209,58 @@ export function specOf(shape: Shape, axes: PlotAxes, like?: { spec: GateSpec; fl
   }
 }
 
+/** The one end of a span that has exactly one, and which end it is. */
+function oneEnd(span: Span): { at: number; high: boolean } | null {
+  const low = span.min ?? null;
+  const high = span.max ?? null;
+  if ((low === null) === (high === null)) return null;
+  return low === null ? { at: high as number, high: false } : { at: low, high: true };
+}
+
+const open = (span: Span): boolean => (span.min ?? null) === null && (span.max ?? null) === null;
+
+/**
+ * The half of a bisector a gate is: a range with one end, or a rectangle
+ * open along one of its parameters with one end on the other. `along` says
+ * which span holds the split: the range, or the rectangle's x or y.
+ */
+function bisectorHalf(spec: GateSpec): { along: "range" | "x" | "y"; at: number; high: boolean } | null {
+  if (spec.type === "range") {
+    const end = oneEnd(spec.range);
+    return end === null ? null : { along: "range", ...end };
+  }
+  if (spec.type !== "rectangle") return null;
+  if (open(spec.y_range)) {
+    const end = oneEnd(spec.x_range);
+    return end === null ? null : { along: "x", ...end };
+  }
+  if (open(spec.x_range)) {
+    const end = oneEnd(spec.y_range);
+    return end === null ? null : { along: "y", ...end };
+  }
+  return null;
+}
+
+/** The span of a bisector's half that holds the split moved to `to`. */
+function movedHalf(spec: GateSpec, to: number): GateSpec {
+  const moved = (span: Span): Span =>
+    span.min === null || span.min === undefined ? { ...span, min: null, max: to } : { ...span, min: to, max: null };
+  if (spec.type === "range") return { ...spec, range: moved(spec.range) };
+  if (spec.type !== "rectangle") return spec;
+  return open(spec.y_range) ? { ...spec, x_range: moved(spec.x_range) } : { ...spec, y_range: moved(spec.y_range) };
+}
+
 /**
  * The changes that move a gate to `shape`: one for most gates, four for a
  * quadrant, whose rectangles all meet at the split.
  */
 export function editsOf(gate: PlotGate, shape: Shape, axes: PlotAxes): { id: number; gate: GateSpec }[] {
+  if (shape.type === "bisector") {
+    const axis = shape.axis === "y" ? axes.y : axes.x;
+    if (axis === null) return [];
+    const to = valueAt(axis, shape.at);
+    return gate.parts.map((part) => ({ id: part.id, gate: movedHalf(part.spec, to) }));
+  }
   if (shape.type !== "quadrant") {
     return gate.parts.map((part) => ({ id: part.id, gate: specOf(shape, axes, { spec: part.spec, flip: gate.flip }) }));
   }
@@ -225,30 +284,40 @@ export function editsOf(gate: PlotGate, shape: Shape, axes: PlotAxes): { id: num
 /** The corner of a quadrant a rectangle is, when one side of each of its spans has no limit. */
 function quadrantCorner(spec: GateSpec): { x: number; y: number; right: boolean; upper: boolean } | null {
   if (spec.type !== "rectangle") return null;
-  const end = (span: Span): { at: number; high: boolean } | null => {
-    const low = span.min ?? null;
-    const high = span.max ?? null;
-    if ((low === null) === (high === null)) return null;
-    return low === null ? { at: high as number, high: false } : { at: low, high: true };
-  };
-  const x = end(spec.x_range);
-  const y = end(spec.y_range);
+  const x = oneEnd(spec.x_range);
+  const y = oneEnd(spec.y_range);
   return x === null || y === null ? null : { x: x.at, y: y.at, right: x.high, upper: y.high };
 }
 
 /**
  * The gates to draw on a plot: the populations gated straight from `parent`
  * whose gate is on the plot's parameters. Four rectangles that meet at one
- * point and cover the plot are one quadrant gate.
+ * point and cover the plot are one quadrant gate; two halves that meet at
+ * one line and cover the plot are one bisector.
  */
 export function plotGates(populations: readonly PopulationRow[], parent: number | null, axes: PlotAxes): PlotGate[] {
   const gates: PlotGate[] = [];
   // Rectangles that could be a quarter of a quadrant, by their meeting point.
   const quarters = new Map<string, { slot: number; row: PopulationRow; shape: Shape; flip: boolean }[]>();
+  // Halves that could make a bisector, by the line they meet at.
+  const halves = new Map<string, { slot: number; row: PopulationRow; shape: Shape; flip: boolean; axis: "x" | "y" }[]>();
   for (const row of populations) {
     if (row.parent !== parent || row.gate === null) continue;
     const found = shapeOf(row.gate, axes);
     if (found === null) continue;
+    const half = row.inverted ? null : bisectorHalf(row.gate);
+    if (half !== null) {
+      // The line is vertical when the split parameter is on the plot's x axis.
+      const axis: "x" | "y" = half.along === "range" || (half.along === "x") !== found.flip ? "x" : "y";
+      const slot = half.high ? 1 : 0;
+      const key = `${found.flip}|${half.along}|${half.at}`;
+      const group = halves.get(key) ?? [];
+      if (!group.some((other) => other.slot === slot)) {
+        group.push({ slot, row, ...found, axis });
+        halves.set(key, group);
+        continue;
+      }
+    }
     const corner = row.inverted ? null : quadrantCorner(row.gate);
     if (corner !== null) {
       const right = found.flip ? corner.upper : corner.right;
@@ -263,6 +332,28 @@ export function plotGates(populations: readonly PopulationRow[], parent: number 
       }
     }
     gates.push({ parts: [partOf(row)], shape: found.shape, flip: found.flip, inverted: row.inverted });
+  }
+  for (const group of halves.values()) {
+    const first = group[0];
+    if (first === undefined) continue;
+    if (group.length < 2) {
+      gates.push({ parts: [partOf(first.row)], shape: first.shape, flip: first.flip, inverted: false });
+      continue;
+    }
+    const ends: readonly [number, number] =
+      first.shape.type === "rectangle"
+        ? first.axis === "x"
+          ? first.shape.x
+          : first.shape.y
+        : first.shape.type === "range"
+          ? first.shape.x
+          : [0, 0];
+    gates.push({
+      parts: [...group].sort((a, b) => a.slot - b.slot).map((half) => partOf(half.row)),
+      shape: { type: "bisector", at: Number.isFinite(ends[0]) ? ends[0] : ends[1], axis: first.axis },
+      flip: first.flip,
+      inverted: false,
+    });
   }
   for (const group of quarters.values()) {
     const first = group[0];
@@ -286,6 +377,11 @@ export function plotGates(populations: readonly PopulationRow[], parent: number 
 
 function partOf(row: PopulationRow): GatePart {
   return { id: row.id, name: row.name, percent: row.of_parent, spec: row.gate as GateSpec };
+}
+
+/** The half of a bisector a point is in: 0 the low side (left, or below), 1 the high side. */
+export function halfAt(shape: Extract<Shape, { type: "bisector" }>, point: Point): number {
+  return point[shape.axis === "x" ? 0 : 1] >= shape.at ? 1 : 0;
 }
 
 /** The part of a quadrant a point is in: 0 upper left, 1 upper right, 2 lower right, 3 lower left. */
@@ -381,6 +477,22 @@ export function strokes(shape: Shape): Stroke[] {
           closed: false,
         },
       ];
+    case "bisector":
+      return [
+        {
+          points:
+            shape.axis === "x"
+              ? [
+                  [shape.at, -BEYOND],
+                  [shape.at, 1 + BEYOND],
+                ]
+              : [
+                  [-BEYOND, shape.at],
+                  [1 + BEYOND, shape.at],
+                ],
+          closed: false,
+        },
+      ];
     case "range": {
       const [left, right] = ordered(shape.x).map(drawn) as [number, number];
       return [
@@ -419,6 +531,7 @@ export function bounds(shape: Shape): { x: [number, number]; y: [number, number]
     case "range":
       return { x: ordered(shape.x), y: [0, 1] };
     case "quadrant":
+    case "bisector":
       return { x: everything, y: everything };
     default: {
       const points = shape.type === "polygon" ? shape.points : ellipsePoints(shape);
@@ -447,6 +560,7 @@ export function contains(shape: Shape, point: Point): boolean {
     case "ellipse":
       return insidePolygon(ellipsePoints(shape), point);
     case "quadrant":
+    case "bisector":
       return true;
     default: {
       const box = bounds(shape);
@@ -501,6 +615,8 @@ export function handles(shape: Shape): Handle[] {
     }
     case "quadrant":
       return [{ key: "split", at: shape.split }];
+    case "bisector":
+      return [{ key: "split", at: shape.axis === "x" ? [shape.at, 0.5] : [0.5, shape.at] }];
     case "range":
       return shape.x.flatMap((at, index) => (Number.isFinite(at) ? [{ key: `x${index}`, at: [at, RANGE_BAR] as Point }] : []));
   }
@@ -534,6 +650,8 @@ export function dragHandle(shape: Shape, key: string, to: Point): Shape {
     }
     case "quadrant":
       return { type: "quadrant", split: at };
+    case "bisector":
+      return { ...shape, at: shape.axis === "x" ? at[0] : at[1] };
     case "range": {
       const x: [number, number] = [shape.x[0], shape.x[1]];
       x[Number(key[1]) as 0 | 1] = at[0];
@@ -547,7 +665,9 @@ export function moveShape(shape: Shape, dx: number, dy: number): Shape {
   const box =
     shape.type === "quadrant"
       ? { x: [shape.split[0], shape.split[0]], y: [shape.split[1], shape.split[1]] }
-      : shape.type === "ellipse"
+      : shape.type === "bisector"
+        ? { x: [shape.at, shape.at], y: [shape.at, shape.at] }
+        : shape.type === "ellipse"
         ? { x: [shape.centre[0], shape.centre[0]], y: [shape.centre[1], shape.centre[1]] }
         : bounds(shape);
   const held = (delta: number, [low, high]: readonly number[]): number => {
@@ -568,6 +688,8 @@ export function moveShape(shape: Shape, dx: number, dy: number): Shape {
       return { ...shape, centre: shift(shape.centre) };
     case "quadrant":
       return { type: "quadrant", split: shift(shape.split) };
+    case "bisector":
+      return { ...shape, at: shape.at + (shape.axis === "x" ? x : y) };
     case "range":
       return { type: "range", x: [shape.x[0] + x, shape.x[1] + x] };
   }
@@ -610,7 +732,7 @@ export const REACH = { handle: 8, edge: 5 };
 /**
  * What of the gates is under a point of the canvas. Handles of the picked
  * gate come first, then lines, then the smallest shape the point is inside;
- * a quadrant, which covers the whole plot, comes last.
+ * a quadrant or bisector, which covers the whole plot, comes last.
  */
 export function hitTest(
   gates: readonly PlotGate[],
@@ -638,7 +760,7 @@ export function hitTest(
   }
   const position = toPosition(at[0], at[1]);
   const size = (gate: PlotGate): number => {
-    if (gate.shape.type === "quadrant") return Number.POSITIVE_INFINITY;
+    if (gate.shape.type === "quadrant" || gate.shape.type === "bisector") return Number.POSITIVE_INFINITY;
     const box = bounds(gate.shape);
     return (drawn(box.x[1]) - drawn(box.x[0])) * (drawn(box.y[1]) - drawn(box.y[0]));
   };

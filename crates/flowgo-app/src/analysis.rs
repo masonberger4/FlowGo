@@ -16,7 +16,7 @@ use flowgo_cache::SourceId;
 use flowgo_comp::Unmixer;
 use flowgo_fcs::FcsFile;
 use flowgo_fcs::scale::flowjo_rescale;
-use flowgo_gate::{EventSource, Gate, ParameterId, PopulationId, Rule, Scale, StatRequest};
+use flowgo_gate::{EventSource, Gate, Interval, ParameterId, PopulationId, Rule, Scale, StatRequest};
 use flowgo_journal::{Command, Step};
 use serde::{Deserialize, Serialize};
 
@@ -610,6 +610,47 @@ impl Session {
                     add(name, gate)?;
                 }
                 "Add quadrant gates".to_owned()
+            }
+            GateSpec::Bisector { x, y, split } => {
+                if !split.is_finite() {
+                    return Err(AppError::invalid("A bisector's split must be a number."));
+                }
+                let across = sample.title(*x);
+                let (low, high) = (Interval::below(*split), Interval::at_least(*split));
+                let halves = match y {
+                    None => [Gate::range(*x, low), Gate::range(*x, high)],
+                    Some(y) => [
+                        Gate::rectangle(*x, *y, low, Interval::unbounded()),
+                        Gate::rectangle(*x, *y, high, Interval::unbounded()),
+                    ],
+                };
+                // The low side first, as the halves lie on the plot. A name a
+                // sibling has already gets a number, as FlowJo knows a
+                // population by its path of names.
+                let taken: Vec<&str> = sample
+                    .def
+                    .as_ref()
+                    .map(|def| {
+                        def.populations()
+                            .filter(|(_, stored)| stored.parent == parent)
+                            .map(|(_, stored)| stored.name.as_str())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let fresh = |base: String| {
+                    if !taken.contains(&base.as_str()) {
+                        return base;
+                    }
+                    (1..)
+                        .map(|n| format!("{base}-{n}"))
+                        .find(|name| !taken.contains(&name.as_str()))
+                        .unwrap_or(base)
+                };
+                let names = [fresh(format!("{across}-")), fresh(format!("{across}+"))];
+                for (name, gate) in names.into_iter().zip(halves) {
+                    add(name, gate)?;
+                }
+                "Add bisector gates".to_owned()
             }
             outline => {
                 let name = arguments.name.as_deref().map(str::trim).unwrap_or_default();

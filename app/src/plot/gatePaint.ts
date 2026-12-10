@@ -91,6 +91,22 @@ function paintLabels(context: CanvasRenderingContext2D, view: OverlayView, theme
     });
     return;
   }
+  if (shape.type === "bisector") {
+    // One name on each side of the line, near the top (or at the side).
+    const inset = 6;
+    const at = shape.axis === "x" ? view.toPixel(shape.at, 0)[0] : view.toPixel(0, shape.at)[1];
+    labels.forEach((text, index) => {
+      const marked = mark.picked && mark.pickedPart === index;
+      if (shape.axis === "x") {
+        const y = rect.top + inset + 8;
+        paintLabel(context, view, theme, text, [index === 0 ? at - inset : at + inset, y], index === 0 ? "right" : "left", marked);
+      } else {
+        const x = rect.left + rect.width - inset;
+        paintLabel(context, view, theme, text, [x, index === 0 ? at + inset + 8 : at - inset - 8], "right", marked);
+      }
+    });
+    return;
+  }
   const text = labels[0];
   if (text === undefined) return;
   const box = bounds(shape);
