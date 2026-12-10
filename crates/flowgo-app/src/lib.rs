@@ -20,8 +20,9 @@
 //! * [`dispatch`]: the session's commands by name, with JSON in and out.
 //!   The module [`api`] lists them.
 //! * [`sample`]: how samples are stored in the workspace journal.
-//! * [`plot`]: plot frames. A first linear density plot is here; the other
-//!   plot types and the axis transforms build on the same frame.
+//! * [`plot`]: plot frames, the counts of a plot with its axes ready to draw.
+//! * [`gating`]: gates, axis scales and statistics in the form the interface
+//!   sends and receives, and [`analysis`]: the session's commands for them.
 //!
 //! # Adding a feature
 //!
@@ -29,14 +30,17 @@
 //! them through a [`flowgo_journal::Command`], and add its commands to
 //! [`api`]. Undo, redo, and saving need nothing more.
 
+pub mod analysis;
 pub mod api;
 mod error;
+pub mod gating;
 pub mod plot;
 pub mod sample;
 mod session;
 
 pub use api::{Reply, dispatch};
 pub use error::AppError;
+pub use gating::{GateReport, GateSpec, PopulationRow, ScaleRow, ScaleSpec, Span, StatSpec, TreeReply};
 pub use plot::Frame;
 pub use sample::{PanelParameter, PanelRecord, SampleRecord};
 pub use session::{

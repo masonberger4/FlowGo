@@ -2,7 +2,7 @@
 // data in one block of bytes. The layout is documented at
 // crates/flowgo-app/src/plot.rs, `Frame::to_bytes`.
 
-import type { DensityHeader } from "./types";
+import type { GridHeader, HistogramHeader } from "./types";
 
 export interface Frame<H = unknown> {
   header: H;
@@ -24,21 +24,32 @@ export function decodeFrame<H = unknown>(bytes: ArrayBuffer): Frame<H> {
   return { header, data: bytes.slice(dataStart) };
 }
 
-export interface DensityFrame {
-  header: DensityHeader;
+export interface GridFrame {
+  header: GridHeader;
   /** `bins[0] * bins[1]` counts, row by row, the row of the lowest y first. */
   counts: Uint32Array;
 }
 
-export function decodeDensity(bytes: ArrayBuffer): DensityFrame {
-  const { header, data } = decodeFrame<DensityHeader>(bytes);
-  if (header.kind !== "density") throw new Error(`Expected a density plot, got ${String(header.kind)}.`);
-  const [columns, rows] = header.bins;
-  const cells = columns * rows;
+export interface HistogramFrame {
+  header: HistogramHeader;
+  /** `bins[0]` counts, from the start of the axis. */
+  counts: Uint32Array;
+}
+
+export type PlotFrame = GridFrame | HistogramFrame;
+
+/** Reads the answer of `plot.frame`: a grid for two parameters, a histogram for one. */
+export function decodePlot(bytes: ArrayBuffer): PlotFrame {
+  const { header, data } = decodeFrame<GridHeader | HistogramHeader>(bytes);
+  if (header.kind !== "grid" && header.kind !== "histogram") {
+    throw new Error(`Expected a plot, got ${String((header as { kind?: unknown }).kind)}.`);
+  }
+  const cells = header.bins.reduce((product, bins) => product * bins, 1);
   if (data.byteLength !== cells * 4) {
-    throw new Error("The plot's grid does not match the size its header gives.");
+    throw new Error("The plot's counts do not match the size its header gives.");
   }
   // The engine writes little-endian, which is what every machine FlowGo
   // runs on uses, so the bytes can be viewed as they are.
-  return { header, counts: new Uint32Array(data, 0, cells) };
+  const counts = new Uint32Array(data, 0, cells);
+  return header.kind === "grid" ? { header, counts } : { header, counts };
 }

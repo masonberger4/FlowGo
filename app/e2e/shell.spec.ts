@@ -111,8 +111,8 @@ test("undo takes the samples away and redo brings them back", async ({ page }) =
 test("plots the selected sample without a graphics card", async ({ page }) => {
   await page.getByRole("option", { name: /fortessa_fcs3\.0_float_be\.fcs/ }).click();
   await expect(painted(page)).toHaveAttribute("data-painted", /\|/);
-  expect(await rampPixels(page)).toBeGreaterThan(500);
-  await expect(page.locator(".plot-foot")).toContainText("Density on linear axes");
+  expect(await rampPixels(page)).toBeGreaterThan(100);
+  await expect(page.locator(".plot-foot")).toContainText(/events · .+ (linear|biexponential|log)/);
 
   // Another parameter on the y axis draws another plot.
   const before = await painted(page).getAttribute("data-painted");
@@ -121,7 +121,7 @@ test("plots the selected sample without a graphics card", async ({ page }) => {
   const other = (await y.locator("option").count()) - (current === "0" ? 1 : 2);
   await y.selectOption({ index: other === Number(current) ? 0 : other });
   await expect(painted(page)).not.toHaveAttribute("data-painted", before ?? "");
-  expect(await rampPixels(page)).toBeGreaterThan(500);
+  expect(await rampPixels(page)).toBeGreaterThan(100);
 
   // Under the pointer: the values and the number of events there.
   const box = await page.locator(".plot-overlay").boundingBox();

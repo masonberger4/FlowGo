@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fmt;
 use std::path::Path;
 
+use flowgo_analysis::AnalysisError;
 use flowgo_cache::CacheError;
 use flowgo_fcs::FcsError;
 use flowgo_journal::JournalError;
@@ -122,6 +123,19 @@ impl From<CacheError> for AppError {
                 format!("The engine's memory budget is in use by other work: {error}"),
             ),
             _ => AppError::new("cache", error.to_string()),
+        }
+    }
+}
+
+impl From<AnalysisError> for AppError {
+    fn from(error: AnalysisError) -> AppError {
+        match error {
+            AnalysisError::Journal(inner) => inner.into(),
+            AnalysisError::Cache(inner) => inner.into(),
+            AnalysisError::Gate(inner) => inner.into(),
+            AnalysisError::Invalid(why) => AppError::invalid(format!("That cannot be done: {why}.")),
+            AnalysisError::Stored { .. } => AppError::new("damaged", format!("{error}.")),
+            other => AppError::new("gating", format!("{other}.")),
         }
     }
 }

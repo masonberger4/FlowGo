@@ -1,27 +1,35 @@
 //! Plot data: the engine bins, the interface paints.
 //!
 //! Events never cross to the interface. A plot is sent as a [`Frame`]: a
-//! small JSON header that describes the axes, followed by a grid of counts.
-//! A 256 by 256 grid is 256 KiB whatever the size of the file, so the
-//! interface's memory does not grow with the data.
+//! small JSON header that describes the axes, followed by counts. A two
+//! parameter plot is a grid of counts and a histogram is a row of them, so
+//! the interface's memory does not grow with the data, and it can draw a
+//! dot plot, a density plot or contours from the same grid without asking
+//! again.
 //!
-//! The header carries the tick marks, already placed and labelled, so the
-//! interface needs no knowledge of the axis scale. A scale added here (such
-//! as a biexponential one) draws correctly without a change to the plot
-//! surface.
+//! The header carries each axis ready to draw: its tick marks, placed and
+//! labelled, and its curve, the data value at evenly spaced positions along
+//! the axis. The interface places gates with the curve, so it needs no
+//! knowledge of any scale's arithmetic, and a scale added to the engine
+//! draws correctly without a change to the plot surface.
 //!
-//! What is here is a first, linear density plot, enough to show a sample as
-//! soon as it is added. Its axes cover all but the most extreme events, and
-//! those are drawn on the edges. Transforms, the other plot types and gates
-//! build on the same frame.
+//! Bins are even steps of the axis as it is drawn, whatever its scale.
+//! Events beyond an end of an axis are counted in the bins along that edge,
+//! where FlowJo piles them up as well.
 
-use flowgo_cache::{Column, Values};
+use std::ops::Range;
+
+use flowgo_gate::{CHUNK_EVENTS, EventMask, EventSource, ParameterId, Scale};
 use serde::Serialize;
 
 use crate::error::AppError;
+use crate::gating::ScaleSpec;
 
-/// The smallest and largest grid a frame can have, per side.
+/// The smallest and largest number of bins along one axis of a frame.
 pub const BINS_RANGE: std::ops::RangeInclusive<u32> = 16..=1024;
+
+/// The number of steps an axis's curve is sent in.
+pub const CURVE_STEPS: usize = 1024;
 
 /// A reply that carries numbers in bulk: a JSON header and raw data.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,60 +77,173 @@ pub struct Tick {
 /// One axis of a plot, ready to draw.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Axis {
+    /// The parameter's position in the sample.
+    pub index: usize,
     /// The parameter's short name, from `$PnN`.
     pub name: String,
     /// The parameter's longer label, from `$PnS`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// The scale's name. Only `linear` exists so far.
-    pub scale: &'static str,
-    /// The value at the start of the axis.
+    /// The scale and its settings.
+    pub scale: ScaleSpec,
+    /// True when the scale is stored in the workspace for this sample, and
+    /// false when it is FlowGo's default for the parameter.
+    pub stored: bool,
+    /// The data value at the start of the axis.
     pub min: f64,
-    /// The value at the end of the axis.
+    /// The data value at the end of the axis.
     pub max: f64,
     /// The tick marks, in order.
     pub ticks: Vec<Tick>,
+    /// The data value at evenly spaced positions from the start of the axis
+    /// to its end. A linear axis sends the two ends only.
+    pub curve: Vec<f64>,
 }
 
 impl Axis {
-    /// A linear axis from `low` to `high`, with ticks at round values.
-    pub fn linear(name: &str, label: Option<&str>, low: f64, high: f64) -> Axis {
-        let (min, max) = if low.is_finite() && high.is_finite() && low < high {
-            (low, high)
-        } else if low.is_finite() && high.is_finite() {
-            // No spread: one value, or no events at all.
-            (low.min(0.0), if low > 0.0 { low } else { low.min(0.0) + 1.0 })
-        } else {
-            (0.0, 1.0)
+    /// The axis of the parameter at `index` shown on `scale`.
+    pub fn of(
+        index: usize,
+        name: &str,
+        label: Option<&str>,
+        scale: &Scale,
+        stored: bool,
+    ) -> Result<Axis, AppError> {
+        let (min, max) = (scale.value_at(0.0), scale.value_at(1.0));
+        let (ticks, curve) = match scale {
+            Scale::Linear { .. } => (linear_ticks(min, max), vec![min, max]),
+            _ => (
+                decade_ticks(scale),
+                (0..=CURVE_STEPS)
+                    .map(|step| scale.value_at(step as f64 / CURVE_STEPS as f64))
+                    .collect(),
+            ),
         };
-        let span = max - min;
-        let step = nice_step(span / 5.0);
-        let minor = step / 5.0;
-        let top = min.abs().max(max.abs());
-
-        // Ticks sit at whole multiples of the minor step, and every fifth is
-        // labelled. The small allowance keeps a tick that is at an end of
-        // the axis but for rounding.
-        let first = (min / minor - 1e-9).ceil() as i64;
-        let last = (max / minor + 1e-9).floor() as i64;
-        let ticks = (first..=last)
-            .map(|k| {
-                let value = k as f64 * minor;
-                Tick {
-                    at: ((value - min) / span).clamp(0.0, 1.0),
-                    label: (k % 5 == 0).then(|| tick_label(value, step, top)),
-                }
-            })
-            .collect();
-        Axis {
+        Ok(Axis {
+            index,
             name: name.to_owned(),
             label: label.map(str::to_owned),
-            scale: "linear",
+            scale: ScaleSpec::of(scale)?,
+            stored,
             min,
             max,
             ticks,
+            curve,
+        })
+    }
+}
+
+/// Ticks at round values of a linear axis from `min` to `max`: a minor tick
+/// at every fifth of a step and a label at every step.
+pub fn linear_ticks(min: f64, max: f64) -> Vec<Tick> {
+    let span = max - min;
+    if !(span.is_finite() && span > 0.0) {
+        return Vec::new();
+    }
+    let step = nice_step(span / 5.0);
+    let minor = step / 5.0;
+    let top = min.abs().max(max.abs());
+
+    // Ticks sit at whole multiples of the minor step. The small allowance
+    // keeps a tick that is at an end of the axis but for rounding.
+    let first = (min / minor - 1e-9).ceil() as i64;
+    let last = (max / minor + 1e-9).floor() as i64;
+    (first..=last)
+        .map(|k| {
+            let value = k as f64 * minor;
+            Tick {
+                at: ((value - min) / span).clamp(0.0, 1.0),
+                label: (k % 5 == 0).then(|| tick_label(value, step, top)),
+            }
+        })
+        .collect()
+}
+
+/// The closest two labels of a decade axis may be, as a share of the axis.
+const LABEL_GAP: f64 = 0.085;
+
+/// The closest two ticks of a decade axis may be, as a share of the axis.
+const TICK_GAP: f64 = 0.006;
+
+/// Ticks of an axis that is logarithmic for large values: one at every
+/// power of ten and at its multiples of two to nine, on both sides of zero
+/// when the axis goes below it.
+///
+/// Near zero such an axis is close to linear and the decades crowd
+/// together, so a label is left out when it would touch one already placed
+/// (zero and the highest decades go first), and a tick is left out when it
+/// would touch the one before it.
+pub fn decade_ticks(scale: &Scale) -> Vec<Tick> {
+    let (low, high) = (scale.value_at(0.0), scale.value_at(1.0));
+    let top = low.abs().max(high.abs());
+    if !(top.is_finite() && top > 0.0 && low < high) {
+        return Vec::new();
+    }
+    let last_decade = top.log10().ceil() as i32;
+    let first_decade = if low > 0.0 { low.log10().floor() as i32 } else { 0 };
+    let on_axis = |value: f64| (low..=high).contains(&value);
+
+    // Labels, in order of importance: zero, then the decades from the top.
+    let mut wanted = vec![0.0];
+    wanted.extend((first_decade..=last_decade).rev().map(|k| 10f64.powi(k)));
+    wanted.extend((first_decade..=last_decade).rev().map(|k| -(10f64.powi(k))));
+    let mut labels: Vec<(f64, String)> = Vec::new();
+    for value in wanted.into_iter().filter(|v| on_axis(*v)) {
+        let at = scale.position(value);
+        if labels.iter().all(|(other, _)| (other - at).abs() >= LABEL_GAP) {
+            labels.push((at, decade_label(value)));
         }
     }
+
+    let mut marks: Vec<f64> = Vec::new();
+    for decade in first_decade..=last_decade {
+        for multiple in 1..=9 {
+            let value = f64::from(multiple) * 10f64.powi(decade);
+            marks.extend(
+                [value, -value]
+                    .into_iter()
+                    .filter(|v| on_axis(*v))
+                    .map(|v| scale.position(v)),
+            );
+        }
+    }
+    marks.sort_by(f64::total_cmp);
+
+    let mut ticks: Vec<Tick> = labels
+        .into_iter()
+        .map(|(at, label)| Tick {
+            at: at.clamp(0.0, 1.0),
+            label: Some(label),
+        })
+        .collect();
+    let labelled: Vec<f64> = ticks.iter().map(|tick| tick.at).collect();
+    let mut before = f64::NEG_INFINITY;
+    for at in marks {
+        let free = labelled.iter().all(|other| (other - at).abs() >= TICK_GAP);
+        if free && at - before >= TICK_GAP {
+            ticks.push(Tick { at, label: None });
+            before = at;
+        }
+    }
+    ticks.sort_by(|a, b| a.at.total_cmp(&b.at));
+    ticks
+}
+
+/// The label of a power of ten: `0`, `100`, `10K`, `1M`, `-1K`.
+fn decade_label(value: f64) -> String {
+    let size = value.abs();
+    let text = if size == 0.0 {
+        return "0".to_owned();
+    } else if size >= 1e9 {
+        format!("{}G", size / 1e9)
+    } else if size >= 1e6 {
+        format!("{}M", size / 1e6)
+    } else if size >= 1e3 {
+        format!("{}K", size / 1e3)
+    } else {
+        format!("{size}")
+    };
+    if value < 0.0 { format!("-{text}") } else { text }
 }
 
 /// The nearest step of 1, 2 or 5 times a power of ten at or above `rough`.
@@ -171,183 +292,259 @@ fn tick_label(value: f64, step: f64, top: f64) -> String {
     format!("{scaled:.decimals$}{suffix}")
 }
 
-/// What the engine needs to know about one axis of a density plot.
-pub struct AxisSource<'a> {
-    /// The column of values.
-    pub column: &'a Column,
-    /// The parameter's short name.
-    pub name: &'a str,
-    /// The parameter's longer label.
-    pub label: Option<&'a str>,
+/// Finds the bin of a value along one axis.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placer {
+    bins: usize,
+    kind: PlacerKind,
 }
 
-/// Counts the events of two columns into a `bins` by `bins` grid on linear
-/// axes.
-///
-/// Each axis starts at zero, or lower when the data goes below it, and ends
-/// just past the 99.9th percentile, so that a few extreme events do not
-/// squeeze the rest into a corner. Events beyond an axis are counted in the
-/// bins along that edge, and the header says how many there are.
-///
-/// The data of the frame is `bins * bins` unsigned 32-bit counts, row by
-/// row, the row of the lowest y first. Memory use is the grid plus one
-/// window of each column, which the memory budget accounts for.
-pub fn density(x: &AxisSource<'_>, y: &AxisSource<'_>, bins: u32) -> Result<Frame, AppError> {
-    if !BINS_RANGE.contains(&bins) {
-        return Err(AppError::invalid(format!(
-            "A plot grid has {} to {} bins per side, not {bins}.",
-            BINS_RANGE.start(),
-            BINS_RANGE.end()
-        )));
-    }
-    if x.column.len() != y.column.len() {
-        return Err(AppError::internal("The two columns of a plot differ in length."));
-    }
-    let events = x.column.len();
+#[derive(Debug, Clone, PartialEq)]
+enum PlacerKind {
+    /// Bins of equal width in data units.
+    Linear { min: f64, per_value: f64 },
+    /// Bins of any width.
+    Edges {
+        /// The data values where one bin ends and the next begins.
+        edges: Vec<f64>,
+        /// A first guess for every value, by the top 16 bits of the value
+        /// in single precision: the bin of the smallest value that has
+        /// those bits. See [`starts`].
+        start: Vec<u16>,
+    },
+}
 
-    // First two passes, per column: its extent, then the part of it to show.
-    let (x_low, x_high) = shown_range(x.column)?;
-    let (y_low, y_high) = shown_range(y.column)?;
-    let x_axis = Axis::linear(x.name, x.label, x_low, x_high);
-    let y_axis = Axis::linear(y.name, y.label, y_low, y_high);
+/// The first guesses of a [`Placer`] for `edges`.
+///
+/// The top 16 bits of a single-precision number are its sign, its exponent
+/// and seven bits of its fraction, so the numbers that share them lie
+/// within 0.8% of one another: closer than the edges of the finest plot on
+/// a logarithmic axis, and near zero far closer than the edges of any. The
+/// bin of the smallest of them is therefore the value's own bin or the one
+/// before it, and finding the bin of an event takes one lookup and a
+/// comparison or two, where a search of the edges takes ten.
+fn starts(edges: &[f64]) -> Vec<u16> {
+    let mut start = vec![0u16; 1 << 16];
+    let mut fill = |keys: &mut dyn Iterator<Item = u32>, low_bits: u32| {
+        // The keys come in order of value, so the bin only moves up.
+        let mut bin = 0;
+        for key in keys {
+            let smallest = f64::from(f32::from_bits((key << 16) | low_bits));
+            while bin < edges.len() && edges[bin] <= smallest {
+                bin += 1;
+            }
+            start[key as usize] = bin as u16;
+        }
+    };
+    // Zero and above, up to infinity: a larger key is a larger value, and
+    // the smallest value of a key has zeros below it.
+    fill(&mut (0..=0x7F80), 0);
+    // Below zero, from the most negative: a larger key is a more negative
+    // value, and the smallest value of a key has ones below it. Minus
+    // infinity keeps bin 0.
+    fill(&mut (0x8000..=0xFF7F).rev(), 0xFFFF);
+    start
+}
 
-    // Last pass: the counts. One window of each column is held at a time.
-    let side = bins as usize;
-    let mut counts = vec![0u32; side * side];
-    let x_scale = f64::from(bins) / (x_axis.max - x_axis.min);
-    let y_scale = f64::from(bins) / (y_axis.max - y_axis.min);
-    let last = side - 1;
-    let mut shown = 0u64;
-    let mut clipped = 0u64;
-    for index in 0..x.column.window_count() {
-        let x_window = x.column.window(index)?;
-        let y_window = y.column.window(index)?;
-        let mut add = |xv: f64, yv: f64| {
-            if xv.is_finite() && yv.is_finite() {
-                // A value beyond an axis lands in the bin at that edge: the
-                // cast turns a negative position into 0, and `min` holds
-                // the top.
-                let col = (((xv - x_axis.min) * x_scale) as usize).min(last);
-                let row = (((yv - y_axis.min) * y_scale) as usize).min(last);
-                let inside =
-                    (x_axis.min..=x_axis.max).contains(&xv) && (y_axis.min..=y_axis.max).contains(&yv);
-                clipped += u64::from(!inside);
-                let cell = &mut counts[row * side + col];
-                *cell = cell.saturating_add(1);
-                shown += 1;
+impl Placer {
+    /// A placer that cuts the axis of `scale` into `bins` even steps.
+    pub fn new(scale: &Scale, bins: u32) -> Result<Placer, AppError> {
+        if !BINS_RANGE.contains(&bins) {
+            return Err(AppError::invalid(format!(
+                "A plot has {} to {} bins along an axis, not {bins}.",
+                BINS_RANGE.start(),
+                BINS_RANGE.end()
+            )));
+        }
+        let kind = match scale {
+            Scale::Linear { min, max } => PlacerKind::Linear {
+                min: *min,
+                per_value: f64::from(bins) / (max - min),
+            },
+            // Solving a scale's equation once per edge is far cheaper
+            // than solving it once per event.
+            other => {
+                let edges: Vec<f64> = (1..bins)
+                    .map(|edge| other.value_at(f64::from(edge) / f64::from(bins)))
+                    .collect();
+                PlacerKind::Edges {
+                    start: starts(&edges),
+                    edges,
+                }
             }
         };
-        match (x_window.values(), y_window.values()) {
-            (Values::F32(xs), Values::F32(ys)) => {
-                xs.iter()
-                    .zip(ys)
-                    .for_each(|(a, b)| add(f64::from(*a), f64::from(*b)));
-            }
-            (Values::F64(xs), Values::F64(ys)) => xs.iter().zip(ys).for_each(|(a, b)| add(*a, *b)),
-            (xs, ys) => xs.iter().zip(ys.iter()).for_each(|(a, b)| add(a, b)),
-        }
+        Ok(Placer {
+            bins: bins as usize,
+            kind,
+        })
     }
 
-    let peak = counts.iter().copied().max().unwrap_or(0);
-    let mut data = Vec::with_capacity(counts.len() * 4);
-    for count in &counts {
-        data.extend_from_slice(&count.to_le_bytes());
+    /// The number of bins.
+    pub fn bins(&self) -> usize {
+        self.bins
     }
-    Ok(Frame {
-        header: serde_json::json!({
-            "kind": "density",
-            "bins": [bins, bins],
-            "events": events,
-            "shown": shown,
-            "clipped": clipped,
-            "peak": peak,
-            "x": x_axis,
-            "y": y_axis,
-        }),
-        data,
+
+    /// The bin of `value`, which must not be NaN. A value beyond an end of
+    /// the axis is in the bin at that end.
+    #[inline]
+    pub fn bin(&self, value: f64) -> usize {
+        match &self.kind {
+            // The cast turns a position below the axis into 0.
+            PlacerKind::Linear { min, per_value } => {
+                (((value - min) * per_value) as usize).min(self.bins - 1)
+            }
+            PlacerKind::Edges { edges, start } => {
+                let mut bin = usize::from(start[((value as f32).to_bits() >> 16) as usize]);
+                while bin < edges.len() && edges[bin] <= value {
+                    bin += 1;
+                }
+                // Rounding to single precision can carry a value over an
+                // edge that it is below.
+                while bin > 0 && value < edges[bin - 1] {
+                    bin -= 1;
+                }
+                bin
+            }
+        }
+    }
+}
+
+/// The counts of a plot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Counts {
+    /// The count of every bin. For a grid, row by row, the row of the
+    /// lowest y first.
+    pub counts: Vec<u32>,
+    /// The events counted: the population's events that have a value on
+    /// every axis.
+    pub shown: u64,
+}
+
+impl Counts {
+    /// The largest count of a bin.
+    pub fn peak(&self) -> u32 {
+        self.counts.iter().copied().max().unwrap_or(0)
+    }
+
+    /// The counts as the data of a frame: unsigned 32-bit, little-endian.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut data = Vec::with_capacity(self.counts.len() * 4);
+        for count in &self.counts {
+            data.extend_from_slice(&count.to_le_bytes());
+        }
+        data
+    }
+}
+
+fn read_error(error: &flowgo_gate::SourceError) -> AppError {
+    AppError::new("cache", format!("The events could not be read: {error}"))
+}
+
+/// Calls `each` with the place in the block of every event of the block
+/// that is in the population. The block starts at the event `first`, which
+/// is a multiple of 64.
+#[inline]
+fn selected(mask: Option<&EventMask>, first: usize, len: usize, mut each: impl FnMut(usize)) {
+    match mask {
+        None => (0..len).for_each(each),
+        Some(mask) => {
+            let words = &mask.words()[first / 64..(first + len).div_ceil(64)];
+            for (index, word) in words.iter().enumerate() {
+                let mut bits = *word;
+                while bits != 0 {
+                    let place = index * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    if place < len {
+                        each(place);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_mask(mask: Option<&EventMask>, events: u64) -> Result<(), AppError> {
+    match mask {
+        Some(mask) if mask.len() as u64 != events => Err(AppError::internal(
+            "A population's events do not match its sample.",
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The blocks the events `range` are read in. Every block starts at a
+/// multiple of [`CHUNK_EVENTS`].
+fn blocks(range: Range<u64>) -> impl Iterator<Item = (u64, usize)> {
+    let chunk = CHUNK_EVENTS as u64;
+    (range.start / chunk..range.end.div_ceil(chunk)).map(move |block| {
+        let first = block * chunk;
+        (first, (range.end - first).min(chunk) as usize)
     })
 }
 
-/// The share of a column's events that may lie beyond each end of its axis.
-const TAIL: f64 = 0.001;
-
-/// The number of steps the extent is cut into to find the percentiles.
-const RANGE_STEPS: usize = 4096;
-
-/// The range a linear axis shows for a column: from zero, or from the lowest
-/// 0.1% of values when they are negative, to the highest 0.1%, with a little
-/// room beyond, and never past the column's own extent.
-fn shown_range(column: &Column) -> Result<(f64, f64), AppError> {
-    let (low, high) = extent(column)?;
-    if low >= high {
-        return Ok((low.min(0.0), high));
-    }
-    let scale = RANGE_STEPS as f64 / (high - low);
-    let mut steps = vec![0u64; RANGE_STEPS];
-    let mut total = 0u64;
-    let mut add = |value: f64| {
-        if value.is_finite() {
-            steps[(((value - low) * scale) as usize).min(RANGE_STEPS - 1)] += 1;
-            total += 1;
-        }
-    };
-    for window in column.windows() {
-        match window?.values() {
-            Values::F32(values) => values.iter().for_each(|v| add(f64::from(*v))),
-            Values::F64(values) => values.iter().for_each(|v| add(*v)),
-        }
-    }
-
-    // The step each tail ends in, counted from its own end.
-    let allowed = (total as f64 * TAIL) as u64;
-    let tail_end = |order: &mut dyn Iterator<Item = usize>| {
-        let mut seen = 0u64;
-        for step in order {
-            seen += steps[step];
-            if seen > allowed {
-                return step;
+/// Counts the events of a population into a grid on two parameters.
+///
+/// `mask` is the population, or `None` for every event. Memory use is the
+/// grid and one block of each parameter.
+pub fn grid<S: EventSource + ?Sized>(
+    source: &mut S,
+    x: (ParameterId, &Placer),
+    y: (ParameterId, &Placer),
+    mask: Option<&EventMask>,
+) -> Result<Counts, AppError> {
+    let events = source.event_count();
+    check_mask(mask, events)?;
+    let (columns, rows) = (x.1.bins(), y.1.bins());
+    let mut counts = vec![0u32; columns * rows];
+    let mut shown = 0u64;
+    let mut xs = vec![0.0; CHUNK_EVENTS];
+    let mut ys = vec![0.0; CHUNK_EVENTS];
+    for (first, len) in blocks(0..events) {
+        let (xs, ys) = (&mut xs[..len], &mut ys[..len]);
+        source.read(x.0, first, xs).map_err(|e| read_error(&e))?;
+        source.read(y.0, first, ys).map_err(|e| read_error(&e))?;
+        selected(mask, first as usize, len, |place| {
+            let (xv, yv) = (xs[place], ys[place]);
+            if !(xv.is_nan() || yv.is_nan()) {
+                let cell = &mut counts[y.1.bin(yv) * columns + x.1.bin(xv)];
+                *cell = cell.saturating_add(1);
+                shown += 1;
             }
-        }
-        0
-    };
-    let low_step = tail_end(&mut (0..RANGE_STEPS));
-    let high_step = tail_end(&mut (0..RANGE_STEPS).rev());
-    let width = (high - low) / RANGE_STEPS as f64;
-    let from = low + low_step as f64 * width;
-    let to = low + (high_step + 1) as f64 * width;
-
-    let room = (to - from.min(0.0)) * 0.02;
-    let start = if from >= 0.0 { 0.0 } else { (from - room).max(low) };
-    Ok((start, (to + room).min(high)))
+        });
+    }
+    Ok(Counts { counts, shown })
 }
 
-/// The smallest and largest finite value of a column, or `(0, 0)` when it
-/// has none.
-fn extent(column: &Column) -> Result<(f64, f64), AppError> {
-    let mut low = f64::INFINITY;
-    let mut high = f64::NEG_INFINITY;
-    for window in column.windows() {
-        let window = window?;
-        match window.values() {
-            Values::F32(values) => {
-                for v in values.iter().filter(|v| v.is_finite()) {
-                    low = low.min(f64::from(*v));
-                    high = high.max(f64::from(*v));
-                }
+/// Counts the events of a population into the bins of one parameter.
+pub fn histogram<S: EventSource + ?Sized>(
+    source: &mut S,
+    x: (ParameterId, &Placer),
+    mask: Option<&EventMask>,
+) -> Result<Counts, AppError> {
+    let events = source.event_count();
+    check_mask(mask, events)?;
+    let mut counts = vec![0u32; x.1.bins()];
+    let mut shown = 0u64;
+    let mut xs = vec![0.0; CHUNK_EVENTS];
+    for (first, len) in blocks(0..events) {
+        let xs = &mut xs[..len];
+        source.read(x.0, first, xs).map_err(|e| read_error(&e))?;
+        selected(mask, first as usize, len, |place| {
+            let xv = xs[place];
+            if !xv.is_nan() {
+                let cell = &mut counts[x.1.bin(xv)];
+                *cell = cell.saturating_add(1);
+                shown += 1;
             }
-            Values::F64(values) => {
-                for v in values.iter().filter(|v| v.is_finite()) {
-                    low = low.min(*v);
-                    high = high.max(*v);
-                }
-            }
-        }
+        });
     }
-    Ok(if low <= high { (low, high) } else { (0.0, 0.0) })
+    Ok(Counts { counts, shown })
 }
 
 #[cfg(test)]
 mod tests {
+    use flowgo_gate::{BiexSettings, Columns, LogSettings};
+
     use super::*;
 
     #[test]
@@ -373,44 +570,189 @@ mod tests {
         assert_eq!(tick_label(0.25, 0.05, 0.3), "0.25");
         assert_eq!(tick_label(-200.0, 100.0, 500.0), "-200");
         assert_eq!(tick_label(1e-14, 100.0, 500.0), "0");
+        assert_eq!(decade_label(0.0), "0");
+        assert_eq!(decade_label(100.0), "100");
+        assert_eq!(decade_label(10_000.0), "10K");
+        assert_eq!(decade_label(-1_000.0), "-1K");
+        assert_eq!(decade_label(1e7), "10M");
+    }
+
+    fn labels(ticks: &[Tick]) -> Vec<&str> {
+        ticks.iter().filter_map(|t| t.label.as_deref()).collect()
     }
 
     #[test]
     fn a_linear_axis_has_ticks_at_round_values() {
-        let axis = Axis::linear("FSC-A", None, 0.0, 262_143.0);
-        assert_eq!((axis.min, axis.max), (0.0, 262_143.0));
-        let first = axis.ticks.first().unwrap();
+        let ticks = linear_ticks(0.0, 262_143.0);
+        let first = ticks.first().unwrap();
         assert_eq!((first.at, first.label.as_deref()), (0.0, Some("0")));
-        let labels: Vec<&str> = axis.ticks.iter().filter_map(|t| t.label.as_deref()).collect();
-        assert_eq!(labels, ["0", "100K", "200K"]);
+        assert_eq!(labels(&ticks), ["0", "100K", "200K"]);
         // Minor ticks every 20K, the last at 260K.
-        assert_eq!(axis.ticks.len(), 14);
-        let last = axis.ticks.last().unwrap();
+        assert_eq!(ticks.len(), 14);
+        let last = ticks.last().unwrap();
         assert!((last.at - 260_000.0 / 262_143.0).abs() < 1e-12);
-        assert!(axis.ticks.windows(2).all(|w| w[0].at < w[1].at));
+        assert!(ticks.windows(2).all(|w| w[0].at < w[1].at));
 
         // An axis that starts below zero keeps its ticks on round values.
-        let axis = Axis::linear("B5-A", None, -3_500.0, 96_000.0);
-        let labels: Vec<&str> = axis.ticks.iter().filter_map(|t| t.label.as_deref()).collect();
-        assert_eq!(labels, ["0", "20K", "40K", "60K", "80K"]);
-        assert!(axis.ticks.iter().all(|t| (0.0..=1.0).contains(&t.at)));
+        let ticks = linear_ticks(-3_500.0, 96_000.0);
+        assert_eq!(labels(&ticks), ["0", "20K", "40K", "60K", "80K"]);
+        assert!(ticks.iter().all(|t| (0.0..=1.0).contains(&t.at)));
     }
 
     #[test]
-    fn an_axis_copes_with_no_spread() {
-        for (low, high) in [(0.0, 0.0), (5.0, 5.0), (-3.0, -3.0), (f64::NAN, 1.0), (2.0, 1.0)] {
-            let axis = Axis::linear("x", None, low, high);
-            assert!(axis.min < axis.max, "{low} to {high} gave {axis:?}");
-            assert!(axis.ticks.len() >= 2);
-            assert!(axis.ticks.iter().all(|t| (0.0..=1.0).contains(&t.at)));
+    fn a_log_axis_labels_its_decades() {
+        let scale = Scale::log(LogSettings {
+            offset: 1.0,
+            decades: 5.0,
+        })
+        .unwrap();
+        let ticks = decade_ticks(&scale);
+        assert_eq!(labels(&ticks), ["1", "10", "100", "1K", "10K", "100K"]);
+        // Eight minor ticks between two decades.
+        assert_eq!(ticks.len(), 6 + 5 * 8);
+        assert!(ticks.windows(2).all(|w| w[0].at < w[1].at));
+        let axis = Axis::of(3, "B1-H", Some("CD3"), &scale, true).unwrap();
+        assert_eq!(axis.curve.len(), CURVE_STEPS + 1);
+        assert!((axis.min - 1.0).abs() < 1e-9 && (axis.max - 100_000.0).abs() < 1e-6);
+        assert!(axis.curve.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn a_biexponential_axis_keeps_its_labels_apart() {
+        let scale = Scale::biex(BiexSettings {
+            pos: 4.42,
+            neg: 0.0,
+            width_basis: -10.0,
+            max_range: 262_144.0,
+        })
+        .unwrap();
+        let ticks = decade_ticks(&scale);
+        let named = labels(&ticks);
+        assert!(named.contains(&"0"), "{named:?}");
+        assert!(
+            named.contains(&"100K") && named.contains(&"10K") && named.contains(&"1K"),
+            "{named:?}"
+        );
+        let at: Vec<f64> = ticks.iter().filter(|t| t.label.is_some()).map(|t| t.at).collect();
+        assert!(at.windows(2).all(|w| w[1] - w[0] >= LABEL_GAP), "{at:?}");
+        assert!(ticks.windows(2).all(|w| w[0].at < w[1].at));
+        assert!(ticks.iter().all(|t| (0.0..=1.0).contains(&t.at)));
+    }
+
+    #[test]
+    fn a_placer_agrees_with_the_scale() {
+        let scales = [
+            Scale::linear(-100.0, 1_000.0).unwrap(),
+            Scale::log(LogSettings {
+                offset: 1.0,
+                decades: 4.0,
+            })
+            .unwrap(),
+            Scale::biex(BiexSettings {
+                pos: 4.42,
+                neg: 0.0,
+                width_basis: -10.0,
+                max_range: 262_144.0,
+            })
+            .unwrap(),
+        ];
+        for scale in &scales {
+            for bins in [16, 100, 256, 1024] {
+                let placer = Placer::new(scale, bins).unwrap();
+                for step in 0..4_000 {
+                    // Positions from a little below the axis to a little above it.
+                    let position = -0.1 + 1.2 * f64::from(step) / 4_000.0;
+                    let value = scale.value_at(position);
+                    let expected = (scale.position(value) * f64::from(bins))
+                        .floor()
+                        .clamp(0.0, f64::from(bins - 1));
+                    let got = placer.bin(value) as f64;
+                    // A value on an edge may fall either side of it.
+                    assert!(
+                        (got - expected).abs() <= 1.0,
+                        "{scale:?} {bins} {value}: {got} for {expected}"
+                    );
+                }
+                // Exactly the bin a plain search of the edges finds, for
+                // values of every size and sign.
+                if let PlacerKind::Edges { edges, .. } = &placer.kind {
+                    let mut probe = -1.0e9_f64;
+                    while probe < 1.0e9 {
+                        for value in [probe, f64::from(probe as f32), probe * 1.000_000_1] {
+                            let searched = edges.partition_point(|edge| *edge <= value);
+                            assert_eq!(placer.bin(value), searched, "{scale:?} {bins} {value}");
+                        }
+                        probe = if probe.abs() < 1e-3 {
+                            1e-3
+                        } else if probe < 0.0 {
+                            probe / 1.37
+                        } else {
+                            probe * 1.37
+                        };
+                    }
+                    for edge in edges {
+                        for value in [*edge, edge - edge.abs() * 1e-12, edge + edge.abs() * 1e-12] {
+                            let searched = edges.partition_point(|other| *other <= value);
+                            assert_eq!(placer.bin(value), searched, "{scale:?} {bins} at the edge {edge}");
+                        }
+                    }
+                }
+                assert_eq!(placer.bin(f64::NEG_INFINITY), 0);
+                assert_eq!(placer.bin(f64::INFINITY), bins as usize - 1);
+            }
         }
+        assert!(Placer::new(&scales[0], 8).is_err());
+        assert!(Placer::new(&scales[0], 2_000).is_err());
+    }
+
+    #[test]
+    fn a_grid_counts_the_population_and_nothing_else() {
+        // 200,000 events, so that the grid crosses block boundaries.
+        let events = 200_000usize;
+        let xs: Vec<f64> = (0..events).map(|i| (i % 1_000) as f64).collect();
+        let ys: Vec<f64> = (0..events)
+            .map(|i| if i == 7 { f64::NAN } else { (i / 1_000) as f64 })
+            .collect();
+        let mut source = Columns::new(vec![xs.clone(), ys.clone()]).unwrap();
+        let x = Placer::new(&Scale::linear(0.0, 1_000.0).unwrap(), 100).unwrap();
+        let y = Placer::new(&Scale::linear(0.0, 200.0).unwrap(), 50).unwrap();
+
+        let all = grid(&mut source, (0, &x), (1, &y), None).unwrap();
+        assert_eq!(all.shown, events as u64 - 1);
+        assert_eq!(all.counts.iter().map(|c| u64::from(*c)).sum::<u64>(), all.shown);
+        // Ten x values and four y values share a bin.
+        assert_eq!(all.counts[100 * 49 + 99], 40);
+        assert_eq!(all.peak(), 40);
+
+        let mut mask = EventMask::new(events);
+        for index in (0..events).filter(|i| i % 3 == 0) {
+            mask.insert(index);
+        }
+        let some = grid(&mut source, (0, &x), (1, &y), Some(&mask)).unwrap();
+        let mut expected = vec![0u32; 100 * 50];
+        for index in (0..events).filter(|i| i % 3 == 0 && *i != 7) {
+            expected[y.bin(ys[index]) * 100 + x.bin(xs[index])] += 1;
+        }
+        assert_eq!(some.counts, expected);
+        assert_eq!(some.shown, mask.count());
+
+        let row = histogram(&mut source, (0, &x), Some(&mask)).unwrap();
+        assert_eq!(row.counts.len(), 100);
+        assert_eq!(row.shown, mask.count());
+        assert_eq!(
+            histogram(&mut source, (1, &y), None).unwrap().shown,
+            events as u64 - 1
+        );
+
+        let short = EventMask::new(10);
+        assert!(grid(&mut source, (0, &x), (1, &y), Some(&short)).is_err());
     }
 
     #[test]
     fn a_frame_starts_its_data_on_a_multiple_of_eight() {
         for header in [
             serde_json::json!({}),
-            serde_json::json!({"kind": "density", "n": 12345}),
+            serde_json::json!({"kind": "grid", "n": 12345}),
         ] {
             let frame = Frame {
                 header: header.clone(),

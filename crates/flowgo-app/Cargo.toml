@@ -8,8 +8,10 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+flowgo-analysis = { path = "../flowgo-analysis" }
 flowgo-cache = { path = "../flowgo-cache" }
 flowgo-fcs = { path = "../flowgo-fcs" }
+flowgo-gate = { path = "../flowgo-gate" }
 flowgo-journal = { path = "../flowgo-journal" }
 # The interface and the engine talk in JSON, and workspace objects owned by
 # this crate are stored as JSON.
