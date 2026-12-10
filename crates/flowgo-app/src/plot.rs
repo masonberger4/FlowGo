@@ -247,7 +247,7 @@ fn decade_label(value: f64) -> String {
 }
 
 /// The nearest step of 1, 2 or 5 times a power of ten at or above `rough`.
-fn nice_step(rough: f64) -> f64 {
+pub(crate) fn nice_step(rough: f64) -> f64 {
     if !rough.is_finite() || rough <= 0.0 {
         return 1.0;
     }
@@ -539,6 +539,35 @@ pub fn histogram<S: EventSource + ?Sized>(
         });
     }
     Ok(Counts { counts, shown })
+}
+
+/// Up to about `at_most` values of one parameter among the events of a
+/// population, taken at even steps through them, for working out a range
+/// that suits them. Values that are not numbers are left out.
+pub fn values<S: EventSource + ?Sized>(
+    source: &mut S,
+    parameter: ParameterId,
+    mask: Option<&EventMask>,
+    at_most: usize,
+) -> Result<Vec<f64>, AppError> {
+    let events = source.event_count();
+    check_mask(mask, events)?;
+    let of = mask.map_or(events, EventMask::count);
+    let step = of.div_ceil(at_most.max(1) as u64).max(1);
+    let mut values = Vec::with_capacity(of.div_ceil(step) as usize);
+    let mut met = 0u64;
+    let mut xs = vec![0.0; CHUNK_EVENTS];
+    for (first, len) in blocks(0..events) {
+        let xs = &mut xs[..len];
+        source.read(parameter, first, xs).map_err(|e| read_error(&e))?;
+        selected(mask, first as usize, len, |place| {
+            if met % step == 0 && xs[place].is_finite() {
+                values.push(xs[place]);
+            }
+            met += 1;
+        });
+    }
+    Ok(values)
 }
 
 #[cfg(test)]

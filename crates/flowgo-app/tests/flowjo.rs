@@ -615,6 +615,73 @@ fn a_bisector_drawn_on_a_dot_plot_is_saved_as_flowjos_two_range_gates() {
 }
 
 #[test]
+fn scales_fitted_to_the_events_are_saved_for_flowjo_and_read_back() {
+    let dir = scratch("fitted");
+    let s = session(&dir);
+    call(&s, "workspace.create", json!({ "path": dir.join("w.flowgo") }));
+    let added = call(&s, "samples.add", json!({ "paths": [fixture(FIRST)] }));
+    let sample = added["added"][0].as_u64().unwrap();
+    let position = |session: &Session, sample: u64, name: &str| {
+        call(session, "scales.list", json!({ "sample": sample }))
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|row| row["name"] == name)
+            .unwrap()
+    };
+
+    // One scale of each kind that can be fitted, on three parameters.
+    let mut fitted: Vec<(&str, Value)> = Vec::new();
+    for (name, kind) in [("FSC-A", "linear"), ("SSC-A", "log"), ("AmCyan-A", "biex")] {
+        let parameter = position(&s, sample, name);
+        let scale = call(
+            &s,
+            "scales.fit",
+            json!({ "sample": sample, "parameter": parameter, "type": kind }),
+        );
+        call(
+            &s,
+            "scales.set",
+            json!({ "sample": sample, "parameter": parameter, "scale": scale }),
+        );
+        fitted.push((name, scale));
+    }
+    let report = call(&s, "flowjo.save", json!({ "path": dir.join("w.wsp") }));
+    assert_eq!(report["notes"], json!([]));
+
+    // Each is written as the element FlowJo has for that scale.
+    let written = read_file(dir.join("w.wsp")).unwrap();
+    let element = |name: &str| {
+        let transforms = &written.samples[0].transforms;
+        transforms
+            .iter()
+            .find(|transform| &*transform.parameter == name)
+            .unwrap()
+            .transform
+            .element
+            .clone()
+    };
+    assert_eq!(&*element("FSC-A"), "transforms:linear");
+    assert_eq!(&*element("SSC-A"), "transforms:log");
+    assert_eq!(&*element("AmCyan-A"), "transforms:biex");
+
+    // And read back, each is the scale that was fitted.
+    let other = session(&dir.join("again"));
+    let report = call(
+        &other,
+        "flowjo.import",
+        json!({ "path": dir.join("w.wsp"), "target": dir.join("again.flowgo") }),
+    );
+    let read = report["added"][0].as_u64().unwrap();
+    let listed = call(&other, "scales.list", json!({ "sample": read }));
+    for (name, scale) in &fitted {
+        let row = &listed[position(&other, read, name)];
+        assert_eq!(row["scale"], *scale, "{name}");
+        assert_eq!(row["stored"], true, "{name}");
+    }
+}
+
+#[test]
 fn a_flowjo_file_that_is_gone_means_the_workspace_is_written_whole() {
     let (dir, wsp) = plate("gone");
     let s = session(&dir);

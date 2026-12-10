@@ -1,8 +1,16 @@
 import "../plot/plot.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { decodePlot, type PlotFrame } from "../engine/frame";
-import { type AutoPreview, errorMessage, type PopulationRow, type SampleRow, type ScaleRow } from "../engine/types";
+import {
+  type AutoPreview,
+  errorMessage,
+  type PopulationRow,
+  type SampleRow,
+  type ScaleRow,
+  type ScaleSpec,
+} from "../engine/types";
 import { AutoPlate } from "../plot/AutoPlate";
+import { AxisPicker } from "../plot/AxisPicker";
 import { defaultAxes, scaleName } from "../plot/axes";
 import { GateNamer } from "../plot/GateNamer";
 import { ToolIcon } from "../plot/icons";
@@ -47,6 +55,12 @@ const TOOLS: { tool: Tool; name: string; hint: string }[] = [
   { tool: "auto", name: "Auto gate", hint: "Point at a population to see its outline, nearer its middle for a tighter one. Click to keep it." },
 ];
 
+/** What the y axis of a histogram can show. */
+const HEIGHTS: { value: HistogramY; title: string }[] = [
+  { value: "count", title: "Count" },
+  { value: "peak", title: "% of peak" },
+];
+
 /** Whether a tool draws on this kind of plot. */
 function toolFits(tool: Tool, kind: PlotKind): boolean {
   return tool === "select" || tool === "bisector" || (tool === "range") === (kind === "histogram");
@@ -89,6 +103,8 @@ function Plot({ sample }: { sample: SampleRow }) {
   const [pending, setPending] = useState<{ shape: Shape; anchor: { left: number; top: number } } | null>(null);
   // The axis whose scale editor is open: 0 for x, 1 for y.
   const [editing, setEditing] = useState<0 | 1 | null>(null);
+  // The axis whose title was clicked, and has its list of choices open.
+  const [picking, setPicking] = useState<0 | 1 | null>(null);
   // The auto gate tool's outline around what is under the pointer, with what it holds.
   const [candidate, setCandidate] = useState<{ shape: Shape; inside: number; of: number } | null>(null);
   // The point to ask about next, whether a question is on its way, and the plot the answers are for.
@@ -170,6 +186,7 @@ function Plot({ sample }: { sample: SampleRow }) {
 
   const chooseKind = (next: PlotKind) => {
     setKind(next);
+    setPicking(null);
     if (!toolFits(tool, next)) setTool("select");
     if (next === "histogram" && editing === 1) setEditing(null);
   };
@@ -268,6 +285,37 @@ function Plot({ sample }: { sample: SampleRow }) {
   };
 
   const closeEditor = useCallback(() => setEditing(null), []);
+  const closePicker = useCallback(() => setPicking(null), []);
+  const choices = useMemo(
+    () => (parameters ?? []).map((parameter) => ({ value: parameter.index, title: parameterTitle(parameter) })),
+    [parameters],
+  );
+  // What a click on an axis title opens: the parameters, or under a
+  // histogram's y axis the two ways to read its height.
+  const picker =
+    picking === null || chosen === null ? null : picking === 1 && single ? (
+      <AxisPicker
+        label="Histogram height"
+        choices={HEIGHTS}
+        chosen={histogramY}
+        onChoose={(value) => {
+          setHistogramY(value);
+          setPicking(null);
+        }}
+        onClose={closePicker}
+      />
+    ) : (
+      <AxisPicker
+        label={`${picking === 0 ? "X" : "Y"} axis parameter`}
+        choices={choices}
+        chosen={chosen[picking]}
+        onChoose={(index) => {
+          choose(picking, index);
+          setPicking(null);
+        }}
+        onClose={closePicker}
+      />
+    );
   const closePlate = useCallback(() => setPlating(false), []);
   // "The plate" is the samples recorded from the same plate with the same
   // parameters; a sample that names no plate stands for all of its panel.
@@ -305,8 +353,11 @@ function Plot({ sample }: { sample: SampleRow }) {
                       value={histogramY}
                       onChange={(event) => setHistogramY(event.target.value as HistogramY)}
                     >
-                      <option value="count">Count</option>
-                      <option value="peak">% of peak</option>
+                      {HEIGHTS.map((height) => (
+                        <option key={height.value} value={height.value}>
+                          {height.title}
+                        </option>
+                      ))}
                     </select>
                   </label>
                 );
@@ -344,6 +395,15 @@ function Plot({ sample }: { sample: SampleRow }) {
                           side={name}
                           axis={axis}
                           onApply={(scale, all) => void store.setScale(axis.index, scale, all)}
+                          shown={`${sample.id}|${view}`}
+                          onFit={(type) =>
+                            store.host.call<ScaleSpec>("scales.fit", {
+                              sample: sample.id,
+                              parameter: axis.index,
+                              type,
+                              population: view,
+                            })
+                          }
                           onClose={closeEditor}
                         />
                       )}
@@ -456,6 +516,8 @@ function Plot({ sample }: { sample: SampleRow }) {
             plotAxes === null ? undefined : store.editGates(editsOf(gate, shape, plotAxes), nudge)
           }
           onRemove={(id) => void store.removeGates([id])}
+          onAxisTitle={(axis) => setPicking(picking === axis ? null : axis)}
+          axisPopup={picking === null || picker === null ? null : { axis: picking, content: picker }}
           label={
             header === null
               ? "Plot"

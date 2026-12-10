@@ -106,6 +106,18 @@ another sample keeps `view` and `picked` by the populations' names, since
 ids are a sample's own. The shapes of gates, scales and statistics are in
 `src/engine/types.ts`, and their rules in `crates/flowgo-app/src/gating.rs`.
 
+An axis title on the plot is a button (`PlotSurface`'s `onAxisTitle`): a
+click opens `src/plot/AxisPicker.tsx`, the list of the sample's parameters,
+with a box to type part of a name into when the list is long. Under a
+histogram the y title lists count and percent of peak.
+
+The scale editor (`src/plot/ScaleEditor.tsx`) asks the engine for a scale
+fitted to the events the plot shows (`scales.fit`: a sample, a parameter, a
+kind of scale and the population) when a kind of scale is picked or "Auto
+scale" is pressed, and applies the answer with `store.setScale`, so a fit
+is one step of undo. What a fit looks for is in
+`crates/flowgo-app/src/fit.rs`.
+
 To time the engine's part of a redraw on any FCS file:
 
 ```sh

@@ -705,6 +705,125 @@ fn scales_are_set_on_one_sample_or_all_and_reset() {
 }
 
 #[test]
+fn a_scale_is_fitted_to_the_events_it_shows() {
+    let (s, _dir, sample) = workspace("fit");
+    let data = columns();
+    let (linear, biex_x, biex_y) = parameters(&s, sample);
+    let listed = |index: usize| call(&s, "scales.list", json!({ "sample": sample }))[index].clone();
+    // A parameter whose every value is above zero: side scatter.
+    let positive = (0..data.len())
+        .find(|index| listed(*index)["name"] == "SSC-A")
+        .unwrap();
+    assert!(data[positive].iter().all(|value| *value > 0.0));
+    // The share of a column's values that an axis holds between its ends.
+    let held = |header: &Value, column: &[f64]| {
+        let (min, max) = (
+            header["x"]["min"].as_f64().unwrap(),
+            header["x"]["max"].as_f64().unwrap(),
+        );
+        column.iter().filter(|v| (min..=max).contains(*v)).count() as f64 / column.len() as f64
+    };
+
+    for (parameter, kind) in [
+        (linear, "linear"),
+        (biex_x, "biex"),
+        (positive, "log"),
+        (biex_x, "linear"),
+        (linear, "biex"),
+    ] {
+        let before = listed(parameter);
+        let fitted = call(
+            &s,
+            "scales.fit",
+            json!({ "sample": sample, "parameter": parameter, "type": kind }),
+        );
+        assert_eq!(fitted["type"], kind);
+        // Fitting stores nothing: the answer is set like any other scale.
+        assert_eq!(listed(parameter), before);
+        let spec: ScaleSpec = serde_json::from_value(fitted.clone()).unwrap();
+        spec.scale().unwrap();
+
+        call(
+            &s,
+            "scales.set",
+            json!({ "sample": sample, "parameter": parameter, "scale": fitted }),
+        );
+        assert_eq!(listed(parameter)["scale"], fitted);
+        let (header, counts) = frame(&s, json!({ "sample": sample, "x": parameter, "bins": 64 }));
+        let column = &data[parameter];
+        if kind == "log" {
+            // A log axis holds the events above zero in whole decades,
+            // and not more decades than they need.
+            let above = column.iter().filter(|v| **v > 0.0).count() as f64 / column.len() as f64;
+            assert!(
+                held(&header, column) >= 0.98 * above,
+                "{fitted} holds {}",
+                held(&header, column)
+            );
+            let decades = fitted["decades"].as_f64().unwrap();
+            assert!(decades.fract() == 0.0 && decades <= 4.0, "{fitted}");
+        } else {
+            assert!(
+                held(&header, column) >= 0.997,
+                "{kind} {fitted} holds {}",
+                held(&header, column)
+            );
+            // The events use the axis: the outer tenths are not all empty.
+            let used = counts.iter().rposition(|count| *count > 0).unwrap()
+                - counts.iter().position(|count| *count > 0).unwrap();
+            assert!(used >= 48, "{kind} {fitted} uses {used} of 64 bins");
+        }
+        call(&s, "history.undo", Value::Null);
+        assert_eq!(listed(parameter), before);
+    }
+
+    // Fitted to a population, the axis is the population's.
+    let gate = middle(&data, biex_x, biex_y, 0.4, 0.6);
+    let few = call(
+        &s,
+        "gates.add",
+        json!({ "sample": sample, "name": "Few", "gate": gate }),
+    )["ids"][0]
+        .as_u64()
+        .unwrap();
+    let fit = |population: Value| {
+        call(
+            &s,
+            "scales.fit",
+            json!({ "sample": sample, "parameter": biex_x, "type": "linear", "population": population }),
+        )
+    };
+    let (all, inside) = (fit(Value::Null), fit(json!(few)));
+    let span = |scale: &Value| scale["max"].as_f64().unwrap() - scale["min"].as_f64().unwrap();
+    assert!(
+        span(&inside) < span(&all) / 2.0,
+        "{inside} inside, {all} for all events"
+    );
+    assert!(inside["max"].as_f64().unwrap() >= quantile(&data[biex_x], 0.6));
+
+    for (arguments, expected) in [
+        (
+            json!({ "sample": sample, "parameter": 999, "type": "linear" }),
+            "invalid",
+        ),
+        (
+            json!({ "sample": sample, "parameter": linear, "type": "arcsinh" }),
+            "invalid",
+        ),
+        (
+            json!({ "sample": sample, "parameter": linear, "type": "linear", "population": 987_654 }),
+            "not_found",
+        ),
+        (
+            json!({ "sample": 987_654, "parameter": 0, "type": "linear" }),
+            "not_found",
+        ),
+    ] {
+        assert_eq!(code(&s, "scales.fit", arguments.clone()), expected, "{arguments}");
+    }
+}
+
+#[test]
 fn gates_are_copied_to_other_samples_and_kept_in_the_file() {
     let dir = scratch("copy");
     let s = Session::new(SessionConfig::under(dir.join("app")));
