@@ -1,0 +1,24 @@
+[package]
+name = "flowgo-layout"
+description = "FlowGo's layout pages: plots and overlays placed on a page, drawn to PNG in a fixed amount of memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+# The page is stored as JSON in the workspace.
+serde = { version = "1", features = ["derive"] }
+# Drawing on the processor, with no window and no graphics card.
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+# Reads the outlines of the embedded font.
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+# Writes the image row by row as it is drawn.
+png = "0.18"
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true
