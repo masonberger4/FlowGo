@@ -110,6 +110,9 @@ export interface Tick {
   label?: string;
 }
 
+/** The kinds of scale the engine fits to events (`scales.fit`). */
+export type FitType = "linear" | "log" | "biex";
+
 /** An axis scale and its settings (crates/flowgo-app/src/gating.rs, `ScaleSpec`). */
 export type ScaleSpec =
   | { type: "linear"; min: number; max: number }

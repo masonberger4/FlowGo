@@ -21,6 +21,8 @@ export interface PaintOptions {
   histogramY: HistogramY;
   /** The step of probability between contours, 0.1 for every 10%. */
   contourStep?: number;
+  /** False leaves the axis titles out, for a surface that shows them as buttons. */
+  titles?: boolean;
 }
 
 export interface PlotTheme {
@@ -384,6 +386,20 @@ function crisp(value: number): number {
   return Math.round(value) + 0.5;
 }
 
+/** The title and the ticks of each axis of a plot. */
+export function plotAxes(
+  frame: PlotFrame,
+  histogramY: HistogramY,
+): { x: { title: string; ticks: Tick[] }; y: { title: string; ticks: Tick[] } } {
+  return {
+    x: { title: axisTitle(frame.header.x), ticks: frame.header.x.ticks },
+    y:
+      frame.header.kind === "grid"
+        ? { title: axisTitle(frame.header.y), ticks: frame.header.y.ticks }
+        : histogramAxis(frame as HistogramFrame, histogramY),
+  };
+}
+
 /**
  * Paints a plot with its axes. `context` must already be scaled so that one
  * unit is one CSS pixel.
@@ -397,11 +413,7 @@ export function paintPlot(
   options: PaintOptions,
 ): void {
   const rect = plotRect(width, height);
-  const x = { title: axisTitle(frame.header.x), ticks: frame.header.x.ticks };
-  const y =
-    frame.header.kind === "grid"
-      ? { title: axisTitle(frame.header.y), ticks: frame.header.y.ticks }
-      : histogramAxis(frame as HistogramFrame, options.histogramY);
+  const { x, y } = plotAxes(frame, options.histogramY);
   const right = rect.left + rect.width;
   const bottom = rect.top + rect.height;
 
@@ -469,6 +481,7 @@ export function paintPlot(
     if (tick.label !== undefined) context.fillText(tick.label, rect.left - 9, bottom - tick.at * rect.height);
   }
 
+  if (options.titles === false) return;
   // Axis titles.
   context.fillStyle = theme.inkStrong;
   context.font = `600 12px ${theme.font}`;

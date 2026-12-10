@@ -327,6 +327,18 @@ impl Sampled {
         })
     }
 
+    /// The error for a population of the sample that has no events to show.
+    fn not_shown(&self, id: u64) -> AppError {
+        let why = self.resolved.unresolved.get(&PopulationId(id)).map_or_else(
+            || "It is not in the sample's gating tree.".to_owned(),
+            |why| self.explain(why),
+        );
+        AppError::not_found(format!(
+            "That population cannot be shown on {}. {why}",
+            self.record.name
+        ))
+    }
+
     pub(crate) fn explain(&self, why: &Unresolved) -> String {
         let named = |id: PopulationId| {
             self.def
@@ -872,16 +884,7 @@ impl Session {
             None => (None, self.source(sample, &wanted)?),
         };
         let mask = match (population, &held) {
-            (Some(id), Some(held)) => Some(held.mask(PopulationId(id)).ok_or_else(|| {
-                let why = sample.resolved.unresolved.get(&PopulationId(id)).map_or_else(
-                    || "It is not in the sample's gating tree.".to_owned(),
-                    |why| sample.explain(why),
-                );
-                AppError::not_found(format!(
-                    "That population cannot be shown on {}. {why}",
-                    sample.record.name
-                ))
-            })?),
+            (Some(id), Some(held)) => Some(held.mask(PopulationId(id)).ok_or_else(|| sample.not_shown(id))?),
             _ => None,
         };
 
@@ -898,6 +901,32 @@ impl Session {
             counts,
             events: source.event_count(),
         })
+    }
+
+    /// Up to about `at_most` values of the parameter at `position` among
+    /// the events of a population of `sample`, taken at even steps through
+    /// them. Without a population they come from every event.
+    pub(crate) fn population_values(
+        &self,
+        sample: &Sampled,
+        position: usize,
+        population: Option<u64>,
+        at_most: usize,
+    ) -> Result<Vec<f64>, AppError> {
+        sample.check(position)?;
+        // All events need no gates, so none are evaluated for them.
+        let (held, mut source) = match population {
+            Some(_) => {
+                let (held, source) = self.evaluate(sample, &[position])?;
+                (Some(held), source)
+            }
+            None => (None, self.source(sample, &[position])?),
+        };
+        let mask = match (population, &held) {
+            (Some(id), Some(held)) => Some(held.mask(PopulationId(id)).ok_or_else(|| sample.not_shown(id))?),
+            _ => None,
+        };
+        plot::values(&mut source, position, mask, at_most)
     }
 
     /// The counts of a plot of one population of a sample: a grid for two

@@ -167,7 +167,8 @@ impl ScaleSpec {
     /// it has no rules for. Known to differ: in those workspaces the A8's
     /// scatter areas are linear over a range that was set for the plate
     /// (FSC-A from about -7 million to 55 million), where this gives zero
-    /// to `$PnR`.
+    /// to `$PnR`. `scales.fit` ([`crate::fit`]) gives a range that suits a
+    /// sample's own events.
     pub fn default_for(name: &str, range: f64, cytometer: Option<&str>) -> ScaleSpec {
         // FlowJo keeps the whole part of a rescaled range: 214748 on the ZE5.
         let range = if range.is_finite() && range >= 1.0 {

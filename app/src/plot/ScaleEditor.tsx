@@ -1,9 +1,13 @@
 // The editor of one axis's scale: its kind and settings, for this sample or
 // for every sample that has the parameter. The settings are the ones FlowJo
 // has for the same scale, under the names its own dialog uses.
+//
+// Picking a kind of scale is enough: the engine fits its settings to the
+// events the plot shows (`scales.fit`) and the fitted scale is applied at
+// once. The settings stay in the editor to be changed by hand.
 
 import { useEffect, useRef, useState } from "react";
-import type { Axis, ScaleSpec } from "../engine/types";
+import { type Axis, errorMessage, type FitType, type ScaleSpec } from "../engine/types";
 
 type ScaleType = ScaleSpec["type"];
 
@@ -42,14 +46,20 @@ const FIELDS: Record<ScaleType, { key: string; label: string }[]> = {
   hyperlog: [TOP, LINEAR_PART, DECADES, NEGATIVE],
 };
 
-/** The scales anyone can change an axis to. Another kind is offered only while the axis has it. */
-const OFFERED: ScaleType[] = ["linear", "log", "biex"];
+/**
+ * The scales anyone can change an axis to, which are the ones the engine
+ * fits to the events. Another kind is offered only while the axis has it.
+ */
+const OFFERED: FitType[] = ["linear", "log", "biex"];
+
+const fitted = (type: ScaleType): type is FitType => (OFFERED as ScaleType[]).includes(type);
 
 const rounded = (value: number, digits: number): number => Number(value.toFixed(digits));
 
 /**
- * Settings to start from when an axis changes to another kind of scale: the
- * same top as now, and FlowJo's usual shape below it.
+ * Settings to start from when an axis changes to another kind of scale and
+ * the engine has none fitted to the events: the same top as now, and
+ * FlowJo's usual shape below it.
  */
 export function startingScale(type: ScaleType, axis: Axis): ScaleSpec {
   if (axis.scale.type === type) return axis.scale;
@@ -83,15 +93,27 @@ export interface ScaleEditorProps {
   axis: Axis;
   /** Null goes back to FlowGo's default for the parameter. */
   onApply: (scale: ScaleSpec | null, all: boolean) => void;
+  /** The settings of a scale of this kind that suit the events the plot shows. */
+  onFit?: (type: FitType) => Promise<ScaleSpec>;
+  /** Names the events the plot shows. A fit that is on its way when they change is dropped. */
+  shown?: string;
   onClose: () => void;
 }
 
-export function ScaleEditor({ side, axis, onApply, onClose }: ScaleEditorProps) {
+export function ScaleEditor({ side, axis, onApply, onFit, shown: events, onClose }: ScaleEditorProps) {
   const [type, setType] = useState<ScaleType>(axis.scale.type);
   const [values, setValues] = useState(() => fieldsOf(axis.scale));
   const [all, setAll] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // What the engine is doing about a fit: nothing asked, working, or done.
+  const [fit, setFit] = useState<"idle" | "fitting" | "fitted">("idle");
   const root = useRef<HTMLFormElement>(null);
+  // Only the answer to the latest question is used.
+  const asked = useRef(0);
+  const forAll = useRef(all);
+  forAll.current = all;
+  const shownNow = useRef(axis);
+  shownNow.current = axis;
 
   // The settings follow the axis when it changes under the editor: an
   // applied scale, an undo, another sample.
@@ -103,6 +125,14 @@ export function ScaleEditor({ side, axis, onApply, onClose }: ScaleEditorProps) 
     setProblem(null);
   }, [current]);
 
+  // A fit belongs to the events it was made from.
+  useEffect(() => {
+    setFit("idle");
+    return () => {
+      asked.current += 1;
+    };
+  }, [events, axis.index]);
+
   useEffect(() => {
     const outside = (event: PointerEvent) => {
       const within = root.current?.parentElement;
@@ -112,14 +142,44 @@ export function ScaleEditor({ side, axis, onApply, onClose }: ScaleEditorProps) 
     return () => document.removeEventListener("pointerdown", outside);
   }, [onClose]);
 
+  /** Fits a scale of this kind to the events the plot shows, and applies it. */
+  const autoScale = (kind: ScaleType) => {
+    if (onFit === undefined || !fitted(kind)) return;
+    const mine = ++asked.current;
+    setFit("fitting");
+    onFit(kind).then(
+      (scale) => {
+        if (asked.current !== mine) return;
+        setFit("fitted");
+        setType(scale.type);
+        setValues(fieldsOf(scale));
+        // A fit that finds the scale the axis already has is not a step to undo.
+        const now = shownNow.current;
+        const same = now.stored && JSON.stringify(now.scale) === JSON.stringify(scale);
+        if (!same || forAll.current) onApply(scale, forAll.current);
+      },
+      (error: unknown) => {
+        if (asked.current !== mine) return;
+        // The settings to start from stay in the editor, to be set by hand.
+        setFit("idle");
+        setProblem(errorMessage(error));
+      },
+    );
+  };
+
   const choose = (next: ScaleType) => {
+    asked.current += 1;
+    setFit("idle");
     setType(next);
     setValues(fieldsOf(startingScale(next, axis)));
     setProblem(null);
+    autoScale(next);
   };
 
   const apply = (event: React.FormEvent) => {
     event.preventDefault();
+    asked.current += 1;
+    setFit("idle");
     const settings: Record<string, number> = {};
     for (const { key, label } of FIELDS[type]) {
       const text = (values[key] ?? "").trim();
@@ -136,7 +196,7 @@ export function ScaleEditor({ side, axis, onApply, onClose }: ScaleEditorProps) 
     onApply({ type, ...settings } as unknown as ScaleSpec, all);
   };
 
-  const offered = OFFERED.includes(axis.scale.type) ? OFFERED : [...OFFERED, axis.scale.type];
+  const offered: ScaleType[] = fitted(axis.scale.type) ? OFFERED : [...OFFERED, axis.scale.type];
   return (
     <form
       ref={root}
@@ -173,10 +233,32 @@ export function ScaleEditor({ side, axis, onApply, onClose }: ScaleEditorProps) 
             step="any"
             aria-label={label}
             value={values[key] ?? ""}
-            onChange={(event) => setValues({ ...values, [key]: event.target.value })}
+            onChange={(event) => {
+              setValues({ ...values, [key]: event.target.value });
+              if (fit === "fitted") setFit("idle");
+            }}
           />
         </label>
       ))}
+      {onFit !== undefined && fitted(type) && (
+        <div className="auto-scale">
+          <button
+            type="button"
+            className="button"
+            title="Fit this scale to the events the plot shows"
+            disabled={fit === "fitting"}
+            onClick={() => {
+              setProblem(null);
+              autoScale(type);
+            }}
+          >
+            Auto scale
+          </button>
+          <span role="status">
+            {fit === "fitting" ? "Fitting…" : fit === "fitted" ? "Fitted to the events shown." : ""}
+          </span>
+        </div>
+      )}
       <fieldset>
         <label>
           <input type="radio" name={`scale-for-${side}`} checked={!all} onChange={() => setAll(false)} />
@@ -193,7 +275,15 @@ export function ScaleEditor({ side, axis, onApply, onClose }: ScaleEditorProps) 
         </p>
       )}
       <div className="actions">
-        <button type="button" className="button quiet" onClick={() => onApply(null, all)}>
+        <button
+          type="button"
+          className="button quiet"
+          onClick={() => {
+            asked.current += 1;
+            setFit("idle");
+            onApply(null, all);
+          }}
+        >
           Default
         </button>
         <span className="spring" />

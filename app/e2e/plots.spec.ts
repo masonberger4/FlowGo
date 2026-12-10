@@ -4,9 +4,16 @@
 // host as they expect it.
 
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
 import { PARAMETERS, writeSyntheticFcs } from "./synthetic";
+
+// A public sample with eleven parameters, enough for a list that is searched.
+const FORTESSA = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../crates/flowgo-fcs/tests/data/public/fortessa_fcs3.0_float_be.fcs",
+);
 
 const scratch = process.env.FLOWGO_E2E_DIR ?? "";
 const folder = join(scratch, "plots");
@@ -181,33 +188,45 @@ test("draws dot, density and contour plots from one frame, and a histogram", asy
   await expect(page.getByTestId("probe")).toContainText(/^FSC-A [\d,]+ · [\d,]+ events? in this bin$/);
 });
 
-test("changes an axis scale for this sample or for all of them", async ({ page }) => {
-  const scaleOf = async (sample: number, name: string) =>
-    (await engine<{ name: string; scale: Record<string, number | string>; stored: boolean }[]>(page.request, "scales.list", { sample })).find(
-      (row) => row.name === name,
-    );
+type Settings = Record<string, number | string>;
 
+/** A parameter of a sample with its scale, as the engine lists it. */
+async function scaleOf(page: Page, sample: number, name: string) {
+  const rows = await engine<{ index: number; name: string; scale: Settings; stored: boolean }[]>(page.request, "scales.list", { sample });
+  return rows.find((row) => row.name === name);
+}
+
+test("changes an axis scale for this sample or for all of them", async ({ page }) => {
   await page.getByRole("button", { name: "X axis scale" }).click();
   const editor = page.getByRole("form", { name: "X axis scale" });
   await expect(editor).toBeVisible();
   await expect(editor.getByLabel("Scale", { exact: true })).toHaveValue("linear");
   await editor.getByLabel("Maximum").fill("150000");
   await editor.getByRole("button", { name: "Apply" }).click();
-  await expect.poll(async () => (await scaleOf(small, "FSC-A"))?.scale.max).toBe(150000);
+  await expect.poll(async () => (await scaleOf(page, small, "FSC-A"))?.scale.max).toBe(150000);
   await redrawn(page);
-  expect((await scaleOf(large, "FSC-A"))?.scale.max).not.toBe(150000);
+  expect((await scaleOf(page, large, "FSC-A"))?.scale.max).not.toBe(150000);
   await expect(page.getByRole("button", { name: "Undo" })).toBeEnabled();
 
-  // Another kind of scale starts from settings that fit the axis, for every sample.
+  // Picking another kind of scale is enough: it is fitted to the events
+  // and applied, on this sample.
   await editor.getByLabel("Scale", { exact: true }).selectOption("biex");
-  await expect(editor.getByLabel("Width basis")).toHaveValue("-10");
-  await editor.getByLabel("Positive decades").fill("4");
-  await editor.getByLabel("All samples").check();
-  await editor.getByRole("button", { name: "Apply" }).click();
+  await expect(editor.getByRole("status")).toHaveText("Fitted to the events shown.");
   await expect(page.locator(".plot-foot")).toContainText("FSC-A biexponential");
   await expect(page.getByRole("button", { name: "X axis scale" })).toHaveText("biexponential");
-  expect((await scaleOf(small, "FSC-A"))?.scale).toMatchObject({ type: "biex", pos: 4, width_basis: -10 });
-  expect((await scaleOf(large, "FSC-A"))?.scale).toMatchObject({ type: "biex", pos: 4 });
+  expect((await scaleOf(page, small, "FSC-A"))?.scale).toMatchObject({ type: "biex", neg: 0 });
+  expect((await scaleOf(page, large, "FSC-A"))?.scale.type).toBe("linear");
+
+  // The fitted settings are there to change by hand, for every sample.
+  await editor.getByLabel("Positive decades").fill("4");
+  await expect(editor.getByRole("status")).toHaveText("");
+  await editor.getByLabel("All samples").check();
+  await editor.getByRole("button", { name: "Apply" }).click();
+  await expect.poll(async () => (await scaleOf(page, large, "FSC-A"))?.scale.type).toBe("biex");
+  await redrawn(page);
+  const byHand = (await scaleOf(page, small, "FSC-A"))?.scale;
+  expect(byHand).toMatchObject({ type: "biex", pos: 4 });
+  expect((await scaleOf(page, large, "FSC-A"))?.scale).toEqual(byHand);
 
   // A setting that is not a number is refused before it reaches the engine.
   await editor.getByLabel("Positive decades").fill("");
@@ -217,9 +236,124 @@ test("changes an axis scale for this sample or for all of them", async ({ page }
   // Back to FlowGo's own scale for the parameter, everywhere.
   await editor.getByRole("button", { name: "Default" }).click();
   await expect(page.locator(".plot-foot")).toContainText("FSC-A linear");
-  expect((await scaleOf(large, "FSC-A"))?.scale.type).toBe("linear");
+  expect((await scaleOf(page, large, "FSC-A"))?.scale.type).toBe("linear");
   await editor.getByRole("button", { name: "Close" }).click();
   await expect(editor).toBeHidden();
+});
+
+test("fits an axis scale to the events shown, with Auto scale or by picking a kind", async ({ page }) => {
+  await chooseAxes(page, "B530-A", "SSC-A");
+  const parameter = PARAMETERS.findIndex((entry) => entry.name === "B530-A");
+  const fit = (type: string, population: number | null = null) =>
+    engine<Settings>(page.request, "scales.fit", { sample: small, parameter, type, population });
+  // Until it is fitted the axis covers the detector's range, far above the events.
+  expect(await scaleOf(page, small, "B530-A")).toMatchObject({ stored: false, scale: { type: "biex", max_range: 262144 } });
+
+  await page.getByRole("button", { name: "X axis scale" }).click();
+  const editor = page.getByRole("form", { name: "X axis scale" });
+  await editor.getByRole("button", { name: "Auto scale" }).click();
+  await expect(editor.getByRole("status")).toHaveText("Fitted to the events shown.");
+  const biex = await fit("biex");
+  expect(biex.max_range).toBeLessThan(100_000);
+  expect(biex.width_basis).toBeLessThan(-3.16);
+  await expect.poll(async () => (await scaleOf(page, small, "B530-A"))?.scale).toEqual(biex);
+  await redrawn(page);
+  await expect(editor.getByLabel("Top of scale")).toHaveValue(String(biex.max_range));
+  expect((await scaleOf(page, large, "B530-A"))?.stored).toBe(false);
+
+  // Another kind of scale is fitted as it is picked.
+  await editor.getByLabel("Scale", { exact: true }).selectOption("log");
+  await expect(page.locator(".plot-foot")).toContainText("B530-A log");
+  const log = await fit("log");
+  expect(Number.isInteger(log.decades)).toBe(true);
+  expect((await scaleOf(page, small, "B530-A"))?.scale).toEqual(log);
+  await editor.getByLabel("Scale", { exact: true }).selectOption("linear");
+  await expect(page.locator(".plot-foot")).toContainText("B530-A linear");
+  expect((await scaleOf(page, small, "B530-A"))?.scale).toEqual(await fit("linear"));
+
+  // Each fit is one step of undo.
+  for (const before of [log, biex]) {
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect.poll(async () => (await scaleOf(page, small, "B530-A"))?.scale).toEqual(before);
+  }
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(async () => (await scaleOf(page, small, "B530-A"))?.stored).toBe(false);
+  await expect(page.getByRole("button", { name: "X axis scale" })).toHaveText("biexponential");
+});
+
+test("changes what an axis shows from its title on the plot", async ({ page }) => {
+  const title = (side: "X" | "Y") => page.getByRole("button", { name: new RegExp(`^${side} axis title: `) });
+  const picker = (side: "X" | "Y") => page.getByRole("combobox", { name: `${side} axis parameter`, exact: true });
+  await expect(title("X")).toHaveText(/^FSC-A/);
+  await expect(title("Y")).toHaveText(/^SSC-A/);
+
+  // A click on the title lists the parameters, with the one shown marked.
+  await title("X").click();
+  const list = page.getByRole("listbox", { name: "X axis parameter" });
+  await expect(list.getByRole("option")).toHaveText(
+    PARAMETERS.map((entry) => (entry.label === "" ? entry.name : `${entry.name} · ${entry.label}`)),
+  );
+  await expect(list.getByRole("option", { selected: true })).toHaveText("FSC-A");
+  await list.getByRole("option", { name: "B530-A · CD3 FITC" }).click();
+  await expect(list).toBeHidden();
+  await expect(painted(page)).toHaveAttribute("data-painted", "B530-A|SSC-A");
+  await expect(title("X")).toHaveText(/^B530-A · CD3 FITC/);
+  await expect(picker("X")).toHaveValue("3");
+
+  // The keys work in the list, and the title, Escape and a click elsewhere close it.
+  await title("Y").click();
+  const other = page.getByRole("listbox", { name: "Y axis parameter" });
+  await expect(other).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(painted(page)).toHaveAttribute("data-painted", "B530-A|FSC-H");
+  await expect(picker("Y")).toHaveValue("2");
+  await title("Y").click();
+  await expect(other).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(other).toBeHidden();
+  await expect(title("Y")).toBeFocused();
+  await title("Y").click();
+  await expect(other).toBeVisible();
+  await title("Y").click();
+  await expect(other).toBeHidden();
+  await title("X").click();
+  await expect(list).toBeVisible();
+  await page.locator(".plot-title").click();
+  await expect(list).toBeHidden();
+  await expect(painted(page)).toHaveAttribute("data-painted", "B530-A|FSC-H");
+
+  // Under a histogram the y title lists the two ways to read its height.
+  await page.getByRole("radio", { name: "Histogram" }).click();
+  await expect(title("Y")).toHaveText(/^Count/);
+  await title("Y").click();
+  await page.getByRole("listbox", { name: "Histogram height" }).getByRole("option", { name: "% of peak" }).click();
+  await expect(title("Y")).toHaveText(/^% of peak/);
+  await expect(page.getByRole("combobox", { name: "Histogram height" })).toHaveValue("peak");
+});
+
+test("finds a parameter in a long list by typing part of its name", async ({ page }) => {
+  const [added] = (await engine<{ added: number[] }>(page.request, "samples.add", { paths: [FORTESSA] })).added;
+  try {
+    await page.goto("/");
+    await showSample(page, /fortessa/);
+    await page.getByRole("button", { name: /^Y axis title: / }).click();
+    const find = page.getByRole("combobox", { name: "Find Y axis parameter" });
+    const list = page.getByRole("listbox", { name: "Y axis parameter" });
+    await expect(find).toBeFocused();
+    await expect(list.getByRole("option")).toHaveCount(11);
+    await find.fill("cy5 perc");
+    await expect(list.getByRole("option")).toHaveText(["PerCP-Cy5-5-A"]);
+    await find.fill("no such");
+    await expect(list).toContainText("Nothing matches");
+    await find.fill("-h");
+    await expect(list.getByRole("option")).toHaveText(["FSC-H", "SSC-H"]);
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(painted(page)).toHaveAttribute("data-painted", "FSC-A|SSC-H");
+  } finally {
+    await engine(page.request, "samples.remove", { ids: [added] });
+  }
 });
 
 test("draws a polygon, an ellipse and a rectangle gate and asks for their names", async ({ page }) => {

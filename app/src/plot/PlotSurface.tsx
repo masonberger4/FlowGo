@@ -10,7 +10,16 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import type { PlotFrame } from "../engine/frame";
 import { buildRamp, RAMP_STOPS, type ThemeName } from "./colormap";
 import { type GateMark, type GateTheme, type OverlayView, paintGates, paintPolygonDraft } from "./gatePaint";
-import { type HistogramY, paintPlot, type PlotKind, type PlotTheme, plotRect, type Probe, probe } from "./paint";
+import {
+  type HistogramY,
+  paintPlot,
+  type PlotKind,
+  type PlotTheme,
+  plotAxes,
+  plotRect,
+  type Probe,
+  probe,
+} from "./paint";
 import {
   bounds,
   dragHandle,
@@ -56,6 +65,13 @@ export interface PlotSurfaceProps {
   /** A gate was moved or reshaped. `nudge` is true for steps with the arrow keys. */
   onEdit?: (gate: PlotGate, shape: Shape, nudge: boolean) => Promise<void> | void;
   onRemove?: (id: number) => void;
+  /**
+   * An axis title was clicked: 0 for x, 1 for y. With this the titles are
+   * buttons over the plot and not part of its picture.
+   */
+  onAxisTitle?: (axis: 0 | 1) => void;
+  /** What an axis title has opened, shown next to that title. */
+  axisPopup?: { axis: 0 | 1; content: ReactNode } | null;
   /** A name for screen readers. */
   label: string;
   /** Laid over the surface, such as the box that asks for a gate's name. */
@@ -147,6 +163,8 @@ export function PlotSurface({
   onDrawn,
   onEdit,
   onRemove,
+  onAxisTitle,
+  axisPopup,
   label,
   children,
 }: PlotSurfaceProps) {
@@ -207,6 +225,14 @@ export function PlotSurface({
     wasPending.current = pending !== null;
   }, [pending]);
 
+  // The axis titles are buttons when a click on one does something.
+  const titled = onAxisTitle !== undefined;
+  const titles = useMemo(() => {
+    if (frame === null || !titled) return null;
+    const { x, y } = plotAxes(frame, histogramY);
+    return [x.title, y.title] as const;
+  }, [frame, histogramY, titled]);
+
   // The plot itself.
   useLayoutEffect(() => {
     const canvas = base.current;
@@ -222,14 +248,14 @@ export function PlotSurface({
       delete canvas.dataset.kind;
       delete canvas.dataset.revision;
     } else {
-      paintPlot(context, size.width, size.height, frame, theme, { kind, histogramY });
+      paintPlot(context, size.width, size.height, frame, theme, { kind, histogramY, titles: !titled });
       const { header } = frame;
       canvas.dataset.painted = `${header.x.name}|${header.kind === "grid" ? header.y.name : ""}`;
       canvas.dataset.kind = header.kind === "grid" ? (kind === "histogram" ? "density" : kind) : "histogram";
       canvas.dataset.revision = String(header.revision);
     }
     canvas.dataset.paintMs = (performance.now() - started).toFixed(1);
-  }, [frame, kind, histogramY, size, themeName]);
+  }, [frame, kind, histogramY, size, themeName, titled]);
 
   // What is drawn over it.
   useLayoutEffect(() => {
@@ -504,6 +530,38 @@ export function PlotSurface({
         onDoubleClick={open}
         onKeyDown={key}
       />
+      {titles !== null &&
+        (["x", "y"] as const).map((side, index) => {
+          const axis = index as 0 | 1;
+          const open = axisPopup?.axis === axis;
+          const name = side.toUpperCase();
+          return (
+            <div
+              key={side}
+              className={`axis-title ${side}`}
+              style={
+                axis === 0
+                  ? { left: rect.left, width: rect.width, ["--room" as string]: `${rect.height}px` }
+                  : { top: rect.top, height: rect.height }
+              }
+            >
+              <button
+                type="button"
+                aria-label={`${name} axis title: ${titles[axis]}`}
+                aria-haspopup="listbox"
+                aria-expanded={open}
+                title={`Change what the ${name} axis shows`}
+                onClick={() => onAxisTitle?.(axis)}
+              >
+                <span className="clip">{titles[axis]}</span>
+                <span className="caret" aria-hidden="true">
+                  ▾
+                </span>
+              </button>
+              {open && axisPopup.content}
+            </div>
+          );
+        })}
       {children}
     </div>
   );

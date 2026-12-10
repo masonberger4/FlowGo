@@ -47,6 +47,7 @@
 //! | `layouts.batch` | [`BatchArgs`](crate::layout::BatchArgs) | [`BatchReport`](crate::layout::BatchReport) |
 //! | `scales.list` | `sample` | list of [`ScaleRow`](crate::ScaleRow) |
 //! | `scales.set` | [`SetAxisScale`](crate::analysis::SetAxisScale) | `GateReport` |
+//! | `scales.fit` | [`FitArgs`](crate::fit::FitArgs) | [`ScaleSpec`](crate::ScaleSpec) |
 //! | `plot.frame` | [`PlotArgs`](crate::analysis::PlotArgs) | [`Frame`] |
 //! | `stats.compute` | [`StatArgs`](crate::analysis::StatArgs) | [`StatReply`](crate::analysis::StatReply) |
 //! | `plate.heatmap` | [`HeatmapArgs`](crate::plate::HeatmapArgs) | [`HeatmapReply`](crate::plate::HeatmapReply) |
@@ -185,6 +186,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "layouts.batch" => json(session.batch_layout(&args(arguments)?)?),
         "scales.list" => json(session.scales(args::<SampleArgs>(arguments)?.sample)?),
         "scales.set" => json(session.set_scale(args(arguments)?)?),
+        "scales.fit" => json(session.fit_scale(&args(arguments)?)?),
         "plot.frame" => Ok(Reply::Frame(session.plot_frame(&args(arguments)?)?)),
         "stats.compute" => json(session.statistics(&args(arguments)?)?),
         "plate.heatmap" => json(session.plate_heatmap(&args(arguments)?)?),
