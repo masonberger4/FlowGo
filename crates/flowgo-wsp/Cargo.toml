@@ -11,6 +11,11 @@ repository.workspace = true
 flowgo-comp = { path = "../flowgo-comp" }
 flowgo-fcs = { path = "../flowgo-fcs" }
 flowgo-gate = { path = "../flowgo-gate" }
+flowgo-table = { path = "../flowgo-table" }
+
+[dev-dependencies]
+# Reads the .xls files FlowJo exported and the .xlsx files FlowGo writes, in the private table check.
+calamine = "0.40"
 
 [lints]
 workspace = true

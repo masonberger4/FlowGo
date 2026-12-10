@@ -56,7 +56,8 @@
 //! * [`TableDefinition`] is the table as the user set it up: columns of
 //!   [`ColumnDefinition`], each a [`StatisticKind`] of a population named
 //!   by its path, or a keyword. It is plain data, so it can be stored,
-//!   compared, undone and redone, and filled from a FlowJo workspace.
+//!   compared, undone and redone, and filled from a FlowJo workspace
+//!   (`flowgo_wsp::Table::definition`).
 //! * [`TableRun`] takes the samples one at a time, as [`SampleInput`]s. It
 //!   finds each column's population and parameter in that sample by name,
 //!   has the gating engine compute the statistics, and writes the row.
@@ -78,6 +79,9 @@
 //! which cells are numbers and which are text. That covers frequencies of
 //! the parent and geometric means, and the number format described in
 //! [`NumberStyle::FlowJo`] and the [`flowjo_number`] function.
+//!
+//! The check is `tests/private_tables.rs` of the `flowgo-wsp` crate, which
+//! reads the tables and the samples from the workspaces themselves.
 //!
 //! **Not yet checked against FlowJo**, because no export on hand shows it:
 //!
