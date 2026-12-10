@@ -14,8 +14,9 @@
 //! FLOWGO_GATE_CASES=/tmp/cases.json cargo test --release -p flowgo-gate --test private_workspaces -- --nocapture
 //! ```
 //!
-//! The test fails if any count differs from FlowJo's, or any statistic
-//! differs by more than one part in a million, the precision FlowJo stores.
+//! The test fails if any count differs from FlowJo's, if a geometric mean
+//! is not the number FlowJo wrote, digit for digit, or if any other
+//! statistic differs by more than one part in a million.
 //! Gates and statistics the engine has no rule for are listed, not failed.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used, clippy::panic)]

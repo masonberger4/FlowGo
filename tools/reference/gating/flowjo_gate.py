@@ -4,7 +4,8 @@ This is the model the Rust engine in crates/flowgo-gate was ported from, kept so
 the test vectors can be regenerated (make_test_vectors.py). It reproduces every event
 count and geometric mean FlowJo 10.10.1 stored in the sample workspaces it was checked
 on: 1,152 polygon gates and 384 geometric means on 384 samples (two BD FACSDiscover A8
-plates and two Bio-Rad ZE5 plates, 2026-12-09).
+plates and two Bio-Rad ZE5 plates, 2026-12-09). The geometric means agree with the
+text in the workspace digit for digit.
 
 The rule:
   1. Each gate axis is turned into an integer bin, 0..N, N = gateResolution (256).
@@ -19,11 +20,18 @@ The rule:
   4. Values of a cytometer with a FlowJo rescale (ZE5: 10000) are scaled in single
      precision before any of this (see flowjo_scaled).
   5. The biex channel used by the geometric mean runs from 0 to 4095.
+  6. The geometric mean is a single-precision number: the channels' sum divided by
+     the event count in single precision, mapped back through the table in double
+     precision, rounded to single precision (see biex_geometric_mean).
+  7. A single-precision statistic of 100,000 or more is kept as the decimal digits a
+     single-precision loop makes of it, which is not quite the same number
+     (see flowjo_stored).
 Only the standard library is needed.
 """
 import math
 import struct
 from bisect import bisect_right
+from decimal import Decimal, ROUND_HALF_EVEN
 
 GATE_RESOLUTION = 256      # gateResolution attribute of the gate in the .wsp
 BIEX_CHANNELS = 4096       # FlowJo's internal biexponential channel range
@@ -148,25 +156,97 @@ def biex_channel(table, x):
     return 0 if j < 0 else min(j, len(table) - 2)
 
 
+def f32(v):
+    """v rounded to single precision. Adding, subtracting, multiplying or dividing two
+    single-precision numbers in double precision and rounding the result with this
+    gives exactly what the single-precision operation gives."""
+    return struct.unpack('f', struct.pack('f', v))[0]
+
+
 def flowjo_scaled(stored, rescale):
     """A stored value in FlowJo's rescaled units. FlowJo scales in single precision:
     float32(stored) * float32(1 / rescale). Checked for the ZE5 rescale of 10000."""
     if rescale == 1.0:
         return stored
-    f32 = lambda v: struct.unpack('f', struct.pack('f', v))[0]
     return f32(f32(stored) * f32(1.0 / rescale))      # the product of two float32 is exact in a double
 
 
 def biex_geometric_mean(values, table):
-    """FlowJo's "Geometric Mean" of a parameter shown on a biex scale: the mean of the
-    events' integer channels, mapped back to a data value by linear interpolation
-    in the table. It is NOT exp(mean(ln x)). Checked on 384 stored statistics
-    (agreement to float32 precision). Not checked for linear or log parameters."""
+    """FlowJo's "Geometric Mean" of a parameter shown on a biex scale. It is NOT
+    exp(mean(ln x)). FlowJo adds up the events' integer channels, divides the sum by
+    the event count in single precision, maps that mean channel back to a data value
+    by linear interpolation in the table in double precision, and rounds the result
+    to single precision. What it then keeps is flowjo_stored of that number.
+
+    Checked on 384 stored statistics: all 384 agree with the workspace text digit for
+    digit (flowjo_stored_text). Dividing in double precision instead misses 275 of
+    them by up to 8 single-precision steps. Not checked for linear or log parameters,
+    or for a sum or a count above 2**24 = 16,777,216, where single precision stops
+    holding every whole number (the largest sum checked is about 25 million)."""
     if not values:
         return float('nan')
-    c = sum(biex_channel(table, v) for v in values) / len(values)
+    c = f32(f32(sum(biex_channel(table, v) for v in values)) / f32(len(values)))
     j = min(int(math.floor(c)), len(table) - 2)
-    return table[j] + (c - j) * (table[j + 1] - table[j])
+    return flowjo_stored(f32(table[j] + (c - j) * (table[j + 1] - table[j])))
+
+
+_STORED_DIGITS = 16        # significant digits FlowJo keeps from 100,000 up
+
+
+def _decimal_digits(value):
+    """For a single-precision value of 100,000 or more: the 16 decimal digits FlowJo
+    makes of it, as a whole number, and the power of ten of the last one."""
+    e = 5
+    while e < 38 and value >= f32(float('1e%d' % (e + 1))):
+        e += 1
+    m = f32(value / f32(float('1e%d' % e)))            # the mantissa, 1 <= m < 10, in single precision
+    digits = 0
+    for _ in range(_STORED_DIGITS):
+        d = int(m)
+        digits = digits * 10 + d
+        m = f32((m - d) * 10.0)                        # single precision: this is where digits go astray
+    if m > 5.0 or (m == 5.0 and digits % 2):           # round on what is left, ties to even
+        digits += 1
+    return digits, e - (_STORED_DIGITS - 1)
+
+
+def flowjo_stored(value):
+    """The number FlowJo 10.10.1 keeps for a single-precision statistic `value`.
+
+    Below 100,000 it is the value itself. From 100,000 up, FlowJo's workspace holds
+    16 significant decimal digits that are not the value's own: they are what comes
+    out of dividing by the power of ten in single precision and then taking digits
+    off one at a time, again in single precision (d = int(m); m = (m - d) * 10).
+    232107.5 is stored as 232107.4962615967, and FlowJo's table export shows that
+    statistic as 232107, not 232108. Returns the double nearest those digits.
+
+    Checked on the 48 stored geometric means from 100,000 to 904,453, all of which
+    it reproduces. Not checked: 1,000,000 and above (taken to divide by the value's
+    own power of ten), negative values (taken to mirror), the rounding of a tie in
+    the last digit, and any statistic other than the geometric mean."""
+    a = abs(value)
+    if not 1e5 <= a < math.inf:
+        return value
+    digits, exponent = _decimal_digits(a)
+    return math.copysign(float('%de%d' % (digits, exponent)), value)
+
+
+def flowjo_stored_text(value):
+    """The text FlowJo 10.10.1 writes in a .wsp for a single-precision statistic.
+    Below 100,000: the value to 9 decimals, ties to even, without trailing zeros.
+    From 100,000 up: the 16 digits of flowjo_stored. `value` is the single-precision
+    number, not the result of flowjo_stored."""
+    a = abs(value)
+    if a < 1e5:
+        text = format(Decimal(a).quantize(Decimal('1e-9'), rounding=ROUND_HALF_EVEN), 'f')
+    else:
+        digits, exponent = _decimal_digits(a)
+        text = str(digits) + '0' * max(exponent, 0)
+        if exponent < 0:
+            text = text[:exponent] + '.' + text[exponent:]
+    if '.' in text:
+        text = text.rstrip('0').rstrip('.')
+    return ('-' if value < 0 else '') + text
 
 
 # ------------------------------------------------------------- integer polygon
