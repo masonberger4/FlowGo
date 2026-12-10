@@ -166,7 +166,7 @@ export class Store {
    */
   private async loadTree(): Promise<void> {
     const asked = ++this.treeAsked;
-    const { focus, tree: before, view, picked } = this.state;
+    const { focus } = this.state;
     if (focus === null) {
       this.set({ tree: null, view: null, picked: null });
       return;
@@ -182,6 +182,9 @@ export class Store {
       return;
     }
     if (asked !== this.treeAsked) return;
+    // Read now, not before the tree was asked for: a population shown or
+    // picked while the answer was on its way is the one to keep.
+    const { tree: before, view, picked } = this.state;
     const keep = (id: number | null) => {
       if (id === null || before === null) return null;
       // A sample keeps its ids, so a renamed population stays shown and picked.
