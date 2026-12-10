@@ -204,6 +204,15 @@ export function PlotInspector({ layouts, plot }: { layouts: LayoutStore; plot: P
                   onCommit={(text) => setLayer(index, { label: text.trim() === "" ? null : text.trim() }, "Change layer legend text")}
                 />
               </div>
+              <label className="layout-layer-control" title="A control keeps its own sample when the layout is repeated over a group.">
+                <input
+                  type="checkbox"
+                  aria-label={`Layer ${index + 1} is a control`}
+                  checked={layer.control === true}
+                  onChange={(event) => setLayer(index, { control: event.target.checked }, event.target.checked ? "Make layer a control" : "Make layer follow the batch")}
+                />
+                <span>Control (same in every page of a batch)</span>
+              </label>
             </li>
           );
         })}
