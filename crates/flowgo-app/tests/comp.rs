@@ -616,3 +616,150 @@ fn matrices_are_given_to_samples_taken_away_and_deleted_with_undo() {
         2
     );
 }
+
+/// A frame's header and its counts.
+fn frame(session: &Session, arguments: Value) -> (Value, Vec<u32>) {
+    match dispatch(session, "plot.frame", arguments) {
+        Ok(Reply::Frame(frame)) => {
+            let counts = frame
+                .data
+                .chunks_exact(4)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+                .collect();
+            (frame.header, counts)
+        }
+        other => panic!("plot.frame gave {other:?}"),
+    }
+}
+
+#[test]
+fn plots_gates_and_statistics_read_the_matrix_of_a_sample() {
+    let c = controls("derived");
+    let own = NAMES.len();
+    let scales = |sample: u64| {
+        call(&c.session, "scales.list", json!({ "sample": sample }))
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    // Without a matrix a sample has the parameters of its file and no more.
+    assert_eq!(scales(c.fitc).len(), own);
+    assert_eq!(
+        code(
+            &c.session,
+            "plot.frame",
+            json!({ "sample": c.fitc, "x": own, "y": 0 })
+        ),
+        "invalid"
+    );
+
+    let preview = call(
+        &c.session,
+        "comp.run",
+        json!({ "controls": c.uses(), "method": "compensation" }),
+    );
+    let applied = call(
+        &c.session,
+        "comp.apply",
+        json!({
+            "matrix": preview["matrix"],
+            "samples": [c.fitc, c.pe],
+            "setup": { "controls": c.uses(), "autofluorescence": false },
+        }),
+    );
+    assert_eq!(applied["assigned"], json!([c.fitc, c.pe]));
+
+    // The compensated parameters follow the file's own, named as FlowJo
+    // names them, labelled with their stain and shown like their detector.
+    let rows = scales(c.fitc);
+    assert_eq!(rows.len(), own + 3);
+    for (at, (name, label, detector)) in [
+        ("Comp-B1-A", "FITC", 2),
+        ("Comp-B2-A", "PE", 3),
+        ("Comp-B5-A", "APC", 6),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = &rows[own + at];
+        assert_eq!(row["index"], own + at, "{row}");
+        assert_eq!(row["name"], name);
+        assert_eq!(row["label"], label);
+        assert_eq!(row["stored"], false);
+        assert_eq!(row["scale"], rows[detector]["scale"], "{row}");
+    }
+    // A sample without the matrix is as it was.
+    assert_eq!(scales(c.apc).len(), own);
+
+    // In the FITC control the PE detector is lit by FITC alone, and
+    // compensation takes that away.
+    let (raw_pe, comp_fitc, comp_pe) = (3, own, own + 1);
+    let means = call(
+        &c.session,
+        "stats.compute",
+        json!({ "sample": c.fitc, "requests": [
+            { "stat": "mean", "parameter": raw_pe },
+            { "stat": "mean", "parameter": comp_pe },
+            { "stat": "mean", "parameter": comp_fitc },
+        ] }),
+    );
+    let means = floats(&means["values"]);
+    assert!(means[0] > 1_500.0, "{means:?}");
+    assert!(means[1].abs() < means[0] / 4.0, "{means:?}");
+    assert!(means[2] > 4_000.0, "{means:?}");
+
+    // A plot of two compensated parameters holds every event.
+    let (header, counts) = frame(
+        &c.session,
+        json!({ "sample": c.fitc, "x": comp_fitc, "y": comp_pe, "bins": 64 }),
+    );
+    assert_eq!(header["x"]["index"], comp_fitc);
+    assert_eq!(header["x"]["name"], "Comp-B1-A");
+    assert_eq!(header["x"]["label"], "FITC");
+    assert_eq!(header["y"]["name"], "Comp-B2-A");
+    assert_eq!(header["y"]["label"], "PE");
+    assert_eq!(counts.iter().map(|c| u64::from(*c)).sum::<u64>(), EVENTS as u64);
+
+    // The same gate on the detector and on the compensated parameter: the
+    // FITC cells are in the first and not in the second.
+    let gate = |name: &str, parameter: usize| {
+        let report = call(
+            &c.session,
+            "gates.add",
+            json!({ "sample": c.fitc, "name": name, "gate": {
+                "type": "range", "x": parameter, "range": { "min": 1_000.0 }
+            } }),
+        );
+        report["ids"][0].as_u64().unwrap()
+    };
+    let (lit, clean) = (gate("Lit", raw_pe), gate("PE+", comp_pe));
+    let row = |id: u64| {
+        call(&c.session, "gates.tree", json!({ "sample": c.fitc }))["populations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert!(row(lit)["count"].as_u64().unwrap() > 1_800, "{}", row(lit));
+    assert_eq!(row(clean)["parameters"], json!(["Comp-B2-A"]));
+    assert!(row(clean)["count"].as_u64().unwrap() < 60, "{}", row(clean));
+    let counted = row(clean)["count"].clone();
+
+    // Without the matrix the compensated parameters are gone, and a gate on
+    // one of them has no count until the matrix is back.
+    call(
+        &c.session,
+        "comp.assign",
+        json!({ "matrix": null, "samples": [c.fitc] }),
+    );
+    assert_eq!(scales(c.fitc).len(), own);
+    let bare = row(clean);
+    assert_eq!(bare["count"], Value::Null, "{bare}");
+    assert!(bare["problem"].as_str().unwrap().contains("Comp-B2-A"), "{bare}");
+    assert!(row(lit)["count"].as_u64().unwrap() > 1_800);
+    call(&c.session, "history.undo", json!({}));
+    assert_eq!(scales(c.fitc).len(), own + 3);
+    assert_eq!(row(clean)["count"], counted);
+}
