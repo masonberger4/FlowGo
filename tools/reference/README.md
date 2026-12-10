@@ -106,3 +106,25 @@ FLOWGO_GATE_CASES=/tmp/cases.json \
 A case file holds gate coordinates, counts and sample names from private
 data. `wsp_cases.py` refuses to write it inside the repository. The test
 prints totals, and a line for each number that differs from FlowJo's.
+
+## Checking automatic compensation
+
+```sh
+.venv/bin/python tools/reference/autocomp_reference.py --synthetic /tmp/controls --slopes
+.venv/bin/python tools/reference/autocomp_reference.py --control "Unstained=/path/a.fcs" --control "PE=/path/b.fcs"
+```
+
+`flowgo_comp::auto` finds, in single-stain and unstained controls nobody
+gated, the unstained control, each stain's detector and the stained and
+unstained events, and builds the matrix from their medians. The script does
+the same with FlowIO and numpy and compares every number with FlowGo's (the
+`auto_digest` example of `crates/flowgo-comp`): roles, detectors, event
+counts, thresholds, medians and the matrix, within 1e-9. The method is
+shared, the code is not.
+
+`--synthetic` writes four made-up control files with known signatures first,
+so the error against the truth is reported too. `--slopes` adds two solvers
+that share nothing with the medians, a Theil-Sen fit (scipy) and a Huber
+regression (scikit-learn) of every detector against the stain's detector; it
+needs `pip install scipy scikit-learn`. The output names controls as given on
+the command line and detectors only.
