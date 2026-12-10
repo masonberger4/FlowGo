@@ -107,6 +107,50 @@ A case file holds gate coordinates, counts and sample names from private
 data. `wsp_cases.py` refuses to write it inside the repository. The test
 prints totals, and a line for each number that differs from FlowJo's.
 
+## Axis transform reference
+
+`transforms/make_transform_vectors.py` writes
+`crates/flowgo-gate/tests/data/transform_vectors.json`, the reference values
+for the logarithmic, arcsinh, Logicle and Hyperlog scales. It uses two
+references that share no code with FlowGo or with each other:
+
+| Reference | Role |
+|---|---|
+| [mpmath](https://mpmath.org) | Evaluates the Gating-ML 2.0 definitions with 40 digits and finds each position by bisection. The Rust tests compare to these values. |
+| [FlowUtils](https://github.com/whitews/FlowUtils) 1.2.2 | The C code inside FlowKit, taken from Moore and Parks' published Logicle and Hyperlog code. The script stops if it and mpmath differ by more than 1e-10. |
+
+```sh
+.venv/bin/python tools/reference/transforms/make_transform_vectors.py \
+  crates/flowgo-gate/tests/data/transform_vectors.json
+```
+
+`transforms/wsp_transforms.py` copies every transform element of FlowJo
+workspaces into a private case file for `tests/private_transforms.rs`, which
+checks that each is read, written back as the same text, and usable as a gate
+axis. It needs only the standard library.
+
+These check FlowGo's arithmetic and its reading of FlowJo's elements. They do
+not check what FlowJo computes on a log, arcsinh, Logicle or Hyperlog axis.
+That needs a workspace FlowJo itself wrote with gates on such axes.
+
+## Table exports
+
+`tables/table_cases.py` pairs a table FlowJo exported to Excel with the
+table's definition in its workspace, and with the gates, stored statistics
+and FCS file of every sample of the table's group, in the group's order. The
+private check `crates/flowgo-table/tests/private_exports.rs` builds the same
+table and compares it with FlowJo's file cell by cell. Needs `lxml`, and
+`xlrd` for `.xls` exports or `openpyxl` for `.xlsx`.
+
+```sh
+python3 -I tools/reference/tables/table_cases.py /tmp/tables.json \
+  --table /path/to/workspace.wsp "Table name" /path/to/export.xls --manifest /path/to/manifest.csv
+FLOWGO_TABLE_CASES=/tmp/tables.json \
+  cargo test --release -p flowgo-table --test private_exports -- --nocapture
+```
+
+The case file holds private lab data and is refused inside the repository.
+
 ## Checking automatic compensation
 
 ```sh
