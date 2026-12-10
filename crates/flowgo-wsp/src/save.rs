@@ -893,7 +893,7 @@ fn all_samples(workspace: &Workspace) -> Group {
 /// into its workspaces. Sections kept as elements
 /// ([`Workspace::sections`]) are written from the elements, in their order;
 /// a workspace with none gets the sections FlowJo starts a new workspace
-/// with. A workspace with no group gets FlowJo's "All Samples".
+/// with. A workspace without FlowJo's "All Samples" group gets it, first.
 pub fn write_new<W: Write>(
     workspace: &Workspace,
     mut keywords: impl FnMut(&Sample) -> Vec<(String, String)>,
@@ -908,12 +908,14 @@ pub fn write_new<W: Write>(
         write::tag(&mut text, "Workspace", &workspace.attributes, false);
     }
 
-    let made;
-    let groups = if workspace.groups.is_empty() {
-        made = [all_samples(workspace)];
-        &made[..]
-    } else {
+    // FlowJo expects its "All Samples" group, first.
+    let mut made = Vec::new();
+    let groups = if workspace.groups.iter().any(|group| group.name == "All Samples") {
         &workspace.groups[..]
+    } else {
+        made.push(all_samples(workspace));
+        made.extend(workspace.groups.iter().cloned());
+        &made[..]
     };
     let mut order: Vec<&str> = workspace.sections.iter().map(|s| s.name.as_str()).collect();
     if order.is_empty() {

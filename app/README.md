@@ -162,7 +162,9 @@ Named groups like FlowJo's, above the sample list (`src/ui/groups/`, `src/state/
 - A group holds the gates that were applied to it, so a sample that joins a live group later gets them in the same step that adds the sample.
 - "One group per value" makes a live group for each value the samples have for a keyword.
 
-Not built yet: reading groups from and writing them to FlowJo workspaces, "Synchronize Gates" (the flag is stored), rules on keywords the sample list does not keep, and editing a group's rules after it is made (the engine's `groups.update` can).
+- FlowJo workspaces: "Open FlowJo workspace" brings in every group of the file but "All Samples", with its colour, rules, members and its own gates, and "Save for FlowJo" writes groups made, changed or removed in FlowGo; a group nobody touched goes back exactly as FlowJo wrote it (`crates/flowgo-app/src/flowjo/groups.rs`). Only the rule comparison "Contains" was seen in a FlowJo file; the names written for the others are not verified.
+
+Not built yet: "Synchronize Gates" (the flag is stored), rules on keywords the sample list does not keep, and editing a group's rules after it is made (the engine's `groups.update` can).
 
 ## Layouts
 

@@ -364,6 +364,8 @@ export interface FlowJoImportReport {
   populations: number;
   scales: number;
   matrices: number;
+  /** The groups that were imported. */
+  groups: number;
   left_out: string[];
   left_out_total: number;
   state: WorkspaceState;

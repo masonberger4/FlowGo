@@ -15,8 +15,10 @@
 //! * Axis scales that were changed.
 //! * A matrix that was changed or newly applied, and one that was taken off.
 //! * Samples added in FlowGo and samples removed in FlowGo.
+//! * Groups: made, changed and removed in FlowGo, with their own gates
+//!   (see the `groups` module beside this one).
 //! * Not yet: statistics added in FlowGo (the workspace file does not hold
-//!   any), and groups made in FlowGo.
+//!   any).
 //!
 //! FlowJo has not opened a file written here. See `flowgo_wsp`.
 
@@ -37,11 +39,13 @@ use flowgo_wsp::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::groups::{GROUP_LINK_KIND, GroupLink, GroupsNow};
 use super::import::bound;
 use super::locate::path_uri;
 use super::{LINK_KIND, ORIGIN_KIND, OriginRecord, SampleLink, unreadable};
 use crate::error::{AppError, file_name};
 use crate::gating::ScaleSpec;
+use crate::groups::{GroupRecord, stored as stored_groups, tree_key};
 use crate::sample::{PanelRecord, SampleRecord};
 use crate::session::{Open, Session};
 
@@ -83,6 +87,9 @@ struct Snapshot {
     matrices: BTreeMap<u64, (MatrixId, SpilloverMatrix)>,
     origins: BTreeMap<u64, OriginRecord>,
     links: BTreeMap<u64, SampleLink>,
+    groups: BTreeMap<u64, GroupRecord>,
+    group_links: BTreeMap<u64, GroupLink>,
+    group_trees: BTreeMap<u64, TreeDef>,
 }
 
 impl Snapshot {
@@ -112,7 +119,21 @@ impl Snapshot {
                 links.insert(id, link);
             }
         })?;
+        let groups = stored_groups(open)?;
+        let mut group_links = BTreeMap::new();
+        open.file.for_each(GROUP_LINK_KIND, |id, bytes| {
+            if let (Ok(id), Ok(link)) = (id.parse::<u64>(), serde_json::from_slice::<GroupLink>(bytes)) {
+                group_links.insert(id, link);
+            }
+        })?;
+        let group_trees = groups
+            .keys()
+            .filter_map(|id| Some((*id, open.model.tree(&tree_key(*id))?.clone())))
+            .collect();
         Ok(Snapshot {
+            groups,
+            group_links,
+            group_trees,
             samples: open.samples.clone(),
             panels: open.panels.clone(),
             trees,
@@ -772,18 +793,17 @@ impl Session {
                             group.sample_ids.retain(|id| !removed.contains(id));
                         }
                     }
+                    let mut wsp_of: BTreeMap<u64, String> = BTreeMap::new();
                     let mut next = next_id(&original);
                     for id in snapshot.samples.keys() {
-                        if snapshot
-                            .links
-                            .get(id)
-                            .is_some_and(|link| link.origin == origin_id)
-                        {
+                        if let Some(link) = snapshot.links.get(id).filter(|link| link.origin == origin_id) {
+                            wsp_of.insert(*id, link.sample.clone());
                             continue;
                         }
                         let wsp_id = next.to_string();
                         if let Some(sample) = writer.fresh(*id, wsp_id.clone(), &mut edited.matrices) {
                             next += 1;
+                            wsp_of.insert(*id, wsp_id.clone());
                             edited.samples.push(sample);
                             if let Some(all) =
                                 edited.groups.iter_mut().find(|group| group.name == "All Samples")
@@ -792,6 +812,20 @@ impl Session {
                             }
                         }
                     }
+                    GroupsNow {
+                        groups: &snapshot.groups,
+                        links: &snapshot.group_links,
+                        trees: &snapshot.group_trees,
+                        samples: &snapshot.samples,
+                        wsp_of: &wsp_of,
+                    }
+                    .carry(
+                        origin_id,
+                        &original,
+                        &mut edited,
+                        &mut writer.binder,
+                        &mut writer.notes,
+                    );
                     let mut source = File::open(source).map_err(|e| not_written(&path, &e))?;
                     let files = &writer.new_files;
                     let keywords = |sample: &Sample| {
@@ -807,12 +841,22 @@ impl Session {
                 }
                 None => {
                     let mut workspace = Workspace::default();
+                    let mut wsp_of: BTreeMap<u64, String> = BTreeMap::new();
                     for (number, id) in snapshot.samples.keys().enumerate() {
                         let wsp_id = (number + 1).to_string();
-                        if let Some(sample) = writer.fresh(*id, wsp_id, &mut workspace.matrices) {
+                        if let Some(sample) = writer.fresh(*id, wsp_id.clone(), &mut workspace.matrices) {
+                            wsp_of.insert(*id, wsp_id);
                             workspace.samples.push(sample);
                         }
                     }
+                    workspace.groups = GroupsNow {
+                        groups: &snapshot.groups,
+                        links: &snapshot.group_links,
+                        trees: &snapshot.group_trees,
+                        samples: &snapshot.samples,
+                        wsp_of: &wsp_of,
+                    }
+                    .all(&mut writer.notes);
                     let files = &writer.new_files;
                     let keywords = |sample: &Sample| {
                         files

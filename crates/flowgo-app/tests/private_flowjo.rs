@@ -135,5 +135,73 @@ fn a_real_workspace_imports_with_flowjos_counts_and_saves_unchanged() {
         saved["notes"].as_array().unwrap().len(),
     );
     assert!(same, "an unchanged import saves as the file FlowJo wrote");
+
+    // Groups: each FlowJo group but "All Samples" is a FlowGo group with
+    // the members that were imported and FlowJo's number of gates.
+    let original = flowgo_wsp::read_file(&wsp).unwrap();
+    let wsp_ids: std::collections::HashSet<&str> = report["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|link| link["wsp"].as_str())
+        .collect();
+    let groups = call(&session, "groups.list", json!({}));
+    let groups = groups.as_array().unwrap();
+    let theirs: Vec<&flowgo_wsp::Group> = original
+        .groups
+        .iter()
+        .filter(|group| group.name != "All Samples")
+        .collect();
+    assert_eq!(groups.len(), theirs.len(), "every FlowJo group is imported");
+    let (mut members, mut gates) = (0, 0);
+    for group in &theirs {
+        let ours = groups
+            .iter()
+            .find(|ours| ours["name"] == group.name.as_str())
+            .expect("the group is in FlowGo under FlowJo's name");
+        let imported = group
+            .sample_ids
+            .iter()
+            .filter(|id| wsp_ids.contains(id.as_str()))
+            .count();
+        assert_eq!(ours["members"].as_array().unwrap().len(), imported);
+        assert_eq!(ours["gates"], group.populations.len());
+        members += imported;
+        gates += group.populations.len();
+    }
+    println!(
+        "{} groups imported with {members} memberships and {gates} group gates, as in FlowJo's file",
+        theirs.len()
+    );
+
+    // A group made in FlowGo is added, and nothing else of the groups moves.
+    let some: Vec<&Value> = report["added"].as_array().unwrap().iter().take(3).collect();
+    call(
+        &session,
+        "groups.create",
+        json!({ "name": "FlowGo private check", "live": false, "samples": some }),
+    );
+    let saved = call(
+        &session,
+        "flowjo.save",
+        json!({ "path": dir.join("grouped.wsp") }),
+    );
+    let back = flowgo_wsp::read_file(dir.join("grouped.wsp")).unwrap();
+    assert_eq!(back.groups.len(), original.groups.len() + 1);
+    for (before, after) in original.groups.iter().zip(&back.groups) {
+        assert_eq!(before.name, after.name);
+        assert_eq!(before.settings, after.settings);
+        assert_eq!(before.sample_ids, after.sample_ids);
+        assert_eq!(before.criteria, after.criteria);
+        assert_eq!(before.populations.len(), after.populations.len());
+    }
+    assert_eq!(back.groups.last().unwrap().sample_ids.len(), some.len());
+    let grew = fs::metadata(dir.join("grouped.wsp")).unwrap().len() as i64
+        - fs::metadata(&wsp).unwrap().len() as i64;
+    println!(
+        "a group made in FlowGo saved: {} elements changed, {} notes, file grew by {grew} bytes",
+        saved["changed"],
+        saved["notes"].as_array().unwrap().len(),
+    );
     let _ = fs::remove_dir_all(&dir);
 }

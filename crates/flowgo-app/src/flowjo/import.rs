@@ -13,10 +13,12 @@ use flowgo_journal::{Command, CommandError, Edit, Effect};
 use flowgo_wsp::{Binder, Binding, GateShape, Link, PopulationKind, Sample, Workspace, read_file, relink};
 use serde::{Deserialize, Serialize};
 
+use super::groups::{ImportGroup, import_groups, put_groups};
 use super::locate::{candidates, each_file, identities};
 use super::{LINK_KIND, ORIGIN_KIND, OriginRecord, SampleLink, stem, unreadable};
 use crate::error::{AppError, file_name};
-use crate::sample::{Inspected, PANEL_KIND, SAMPLE_KIND, inspect};
+use crate::groups::GROUP_KIND;
+use crate::sample::{Inspected, PANEL_KIND, SAMPLE_KIND, SampleRecord, inspect};
 use crate::session::{Session, Skipped, WorkspaceState, run};
 
 /// The most notes about left-out populations a report carries. A plate of
@@ -166,6 +168,8 @@ pub struct ImportReport {
     pub scales: usize,
     /// The matrices that were imported.
     pub matrices: usize,
+    /// The groups that were imported.
+    pub groups: usize,
     /// The populations FlowGo cannot evaluate yet, one line each, up to a
     /// limit.
     pub left_out: Vec<String>,
@@ -279,12 +283,13 @@ struct ImportSample {
 }
 
 /// Adds the samples of a FlowJo workspace with their gates, scales and
-/// matrices, as one step of undo.
+/// matrices, and its groups, as one step of undo.
 #[derive(Debug)]
 struct ImportWorkspace {
     origin: OriginRecord,
     matrices: Vec<SpilloverMatrix>,
     samples: Vec<ImportSample>,
+    groups: Vec<ImportGroup>,
 }
 
 impl Command for ImportWorkspace {
@@ -304,6 +309,7 @@ impl Command for ImportWorkspace {
             &serde_json::to_vec(&self.origin)?,
         )?;
         let mut matrices: BTreeMap<usize, MatrixId> = BTreeMap::new();
+        let mut sample_of: HashMap<&str, (u64, &SampleRecord)> = HashMap::new();
         for sample in &self.samples {
             if !edit.contains(PANEL_KIND, &sample.item.sample.panel)? {
                 edit.put(PANEL_KIND, &sample.item.sample.panel, &sample.item.panel_bytes)?;
@@ -342,7 +348,9 @@ impl Command for ImportWorkspace {
                 matrix: assigned,
             };
             edit.put(LINK_KIND, &tree, &serde_json::to_vec(&link)?)?;
+            sample_of.insert(sample.wsp_id.as_str(), (id, &sample.item.sample));
         }
+        put_groups(edit, origin, &self.groups, &sample_of)?;
         Ok(())
     }
 }
@@ -682,12 +690,21 @@ impl Session {
             populations: 0,
             scales: 0,
             matrices: 0,
+            groups: 0,
             left_out,
             left_out_total,
             state: open.state()?,
         };
         if samples.is_empty() {
             return Ok(report);
+        }
+        let usable: HashSet<&str> = samples.iter().map(|sample| sample.wsp_id.as_str()).collect();
+        let (groups, notes) = import_groups(workspace, &usable, &mut binder);
+        report.left_out_total += notes.len();
+        for note in notes {
+            if report.left_out.len() < NOTE_LIMIT {
+                report.left_out.push(note);
+            }
         }
         let command = ImportWorkspace {
             origin: OriginRecord {
@@ -698,6 +715,7 @@ impl Session {
             },
             matrices: workspace.matrices.iter().map(|m| m.matrix.clone()).collect(),
             samples,
+            groups,
         };
         if let Some(step) = run(open, |file| file.execute(&command))? {
             for change in step.changes.iter().filter(|c| c.effect == Effect::Created) {
@@ -706,6 +724,7 @@ impl Session {
                     POPULATION_KIND => report.populations += 1,
                     SCALE_KIND => report.scales += 1,
                     MATRIX_KIND => report.matrices += 1,
+                    GROUP_KIND => report.groups += 1,
                     _ => {}
                 }
             }

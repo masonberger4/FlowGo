@@ -17,9 +17,12 @@
 //! * [`LINK_KIND`], one per imported sample under the sample's id: which
 //!   sample of that workspace it is, and which population of it each
 //!   imported population is.
+//! * [`GROUP_LINK_KIND`], one per imported group under the group's id:
+//!   which group of that workspace it is, and the group as it was
+//!   imported.
 //!
 //! With them a save can start from the file FlowJo wrote and replace only
-//! what was changed in FlowGo, so layouts, tables, groups, plot settings and
+//! what was changed in FlowGo, so layouts, tables, untouched groups, plot settings and
 //! the samples whose FCS files were not found go back to FlowJo exactly as
 //! it wrote them. Without them (a workspace made in FlowGo, or one whose
 //! FlowJo file is gone) the workspace is written whole.
@@ -27,6 +30,7 @@
 //! The FlowJo file itself is never written to.
 
 mod export;
+mod groups;
 mod import;
 mod locate;
 
@@ -37,6 +41,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AppError, file_name};
 
 pub use export::{FlowJoSaveReport, SaveArgs};
+pub use groups::{GROUP_LINK_KIND, GroupLink};
 pub use import::{
     ImportArgs, ImportReport, InspectArgs, WspGroupRow, WspPopulationRow, WspPreview, WspSampleRow,
 };
