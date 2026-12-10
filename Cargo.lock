@@ -955,6 +955,7 @@ dependencies = [
  "flowgo-fcs",
  "flowgo-gate",
  "flowgo-journal",
+ "flowgo-layout",
  "flowgo-wsp",
  "serde",
  "serde_json",

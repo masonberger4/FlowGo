@@ -38,6 +38,12 @@
 //! | `groups.remove_samples` | `GroupSamples` | `GroupReport` |
 //! | `groups.by_keyword` | `keyword` | `GroupReport` |
 //! | `groups.apply` | [`ApplyGroup`](crate::groups::ApplyGroup) | `GateReport` |
+//! | `layouts.list` | | list of [`LayoutRow`](crate::layout::LayoutRow) |
+//! | `layouts.create` | [`CreateLayout`](crate::layout::CreateLayout) | [`LayoutReport`](crate::layout::LayoutReport) |
+//! | `layouts.update` | [`UpdateLayout`](crate::layout::UpdateLayout) | `LayoutReport` |
+//! | `layouts.remove` | `id` | `LayoutReport` |
+//! | `layouts.render` | [`RenderArgs`](crate::layout::RenderArgs) | [`Frame`] holding a PNG |
+//! | `layouts.export` | [`ExportArgs`](crate::layout::ExportArgs) | [`ExportReport`](crate::layout::ExportReport) |
 //! | `scales.list` | `sample` | list of [`ScaleRow`](crate::ScaleRow) |
 //! | `scales.set` | [`SetAxisScale`](crate::analysis::SetAxisScale) | `GateReport` |
 //! | `plot.frame` | [`PlotArgs`](crate::analysis::PlotArgs) | [`Frame`] |
@@ -168,6 +174,12 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "groups.remove_samples" => json(session.remove_from_group(&args(arguments)?)?),
         "groups.by_keyword" => json(session.groups_by_keyword(&args(arguments)?)?),
         "groups.apply" => json(session.apply_group(&args(arguments)?)?),
+        "layouts.list" => json(session.layouts()?),
+        "layouts.create" => json(session.create_layout(args(arguments)?)?),
+        "layouts.update" => json(session.update_layout(args(arguments)?)?),
+        "layouts.remove" => json(session.remove_layout(&args(arguments)?)?),
+        "layouts.render" => Ok(Reply::Frame(session.render_layout(&args(arguments)?)?)),
+        "layouts.export" => json(session.export_layout(&args(arguments)?)?),
         "scales.list" => json(session.scales(args::<SampleArgs>(arguments)?.sample)?),
         "scales.set" => json(session.set_scale(args(arguments)?)?),
         "plot.frame" => Ok(Reply::Frame(session.plot_frame(&args(arguments)?)?)),

@@ -25,7 +25,7 @@ use crate::gating::{
     GateReport, GateSpec, PopulationRow, ScaleRow, ScaleSpec, StatSpec, TreeReply, reshaped, rule_kind,
     rule_operands,
 };
-use crate::plot::{self, Axis, Frame, Placer};
+use crate::plot::{self, Axis, Counts, Frame, Placer};
 use crate::sample::{PanelRecord, SampleRecord};
 use crate::session::{Open, Session, run};
 
@@ -160,6 +160,20 @@ pub struct StatReply {
     /// The value of each request, in order. Nothing where a statistic has
     /// no value, such as the median of no events.
     pub values: Vec<Option<f64>>,
+}
+
+/// The counts of one plot and its axes.
+pub(crate) struct Counted {
+    /// The x axis.
+    pub(crate) x: Axis,
+    /// The y axis of a grid. A histogram has none.
+    pub(crate) y: Option<Axis>,
+    /// The bins along each axis.
+    pub(crate) bins: u32,
+    /// The counts.
+    pub(crate) counts: Counts,
+    /// The sample's events.
+    pub(crate) events: u64,
 }
 
 /// What the engine needs of one sample to gate and plot it, copied out of
@@ -820,15 +834,18 @@ impl Session {
         execute(open, commands, format!("Change the scale of {name}"), merge_key)
     }
 
-    /// The counts of a plot of one population of a sample: a grid for two
-    /// parameters, a row of bins for one.
-    ///
-    /// Each axis is on the parameter's scale, stored or default, and the
-    /// frame's header carries the axes ready to draw.
-    pub fn plot_frame(&self, arguments: &PlotArgs) -> Result<Frame, AppError> {
-        let sample = self.sampled(arguments.sample)?;
+    /// Counts a population of `sample` into the bins of a plot: a histogram
+    /// of the parameter at `x_at`, or a grid when `y_at` names a second one.
+    pub(crate) fn plot_counts(
+        &self,
+        sample: &Sampled,
+        x_at: usize,
+        y_at: Option<usize>,
+        population: Option<u64>,
+        bins: Option<u32>,
+    ) -> Result<Counted, AppError> {
         let axis = |position: usize, bins: u32| -> Result<(Axis, Placer), AppError> {
-            let (scale, stored) = self.scale_at(&sample, position)?;
+            let (scale, stored) = self.scale_at(sample, position)?;
             Ok((
                 Axis::of(
                     position,
@@ -840,25 +857,21 @@ impl Session {
                 Placer::new(&scale, bins)?,
             ))
         };
-        let bins = arguments.bins.unwrap_or(if arguments.y.is_some() {
-            GRID_BINS
-        } else {
-            HISTOGRAM_BINS
-        });
-        let (x_axis, x_placer) = axis(arguments.x, bins)?;
-        let y = arguments.y.map(|y| axis(y, bins)).transpose()?;
+        let bins = bins.unwrap_or(if y_at.is_some() { GRID_BINS } else { HISTOGRAM_BINS });
+        let (x_axis, x_placer) = axis(x_at, bins)?;
+        let y = y_at.map(|y| axis(y, bins)).transpose()?;
 
-        let mut wanted = vec![arguments.x];
-        wanted.extend(arguments.y.filter(|y| *y != arguments.x));
+        let mut wanted = vec![x_at];
+        wanted.extend(y_at.filter(|y| *y != x_at));
         // All events need no gates, so none are evaluated for them.
-        let (held, mut source) = match arguments.population {
+        let (held, mut source) = match population {
             Some(_) => {
-                let (held, source) = self.evaluate(&sample, &wanted)?;
+                let (held, source) = self.evaluate(sample, &wanted)?;
                 (Some(held), source)
             }
-            None => (None, self.source(&sample, &wanted)?),
+            None => (None, self.source(sample, &wanted)?),
         };
-        let mask = match (arguments.population, &held) {
+        let mask = match (population, &held) {
             (Some(id), Some(held)) => Some(held.mask(PopulationId(id)).ok_or_else(|| {
                 let why = sample.resolved.unresolved.get(&PopulationId(id)).map_or_else(
                     || "It is not in the sample's gating tree.".to_owned(),
@@ -872,27 +885,59 @@ impl Session {
             _ => None,
         };
 
+        let counts = match (&y, y_at) {
+            (Some((_, y_placer)), Some(y_at)) => {
+                plot::grid(&mut source, (x_at, &x_placer), (y_at, y_placer), mask)?
+            }
+            _ => plot::histogram(&mut source, (x_at, &x_placer), mask)?,
+        };
+        Ok(Counted {
+            x: x_axis,
+            y: y.map(|(axis, _)| axis),
+            bins,
+            counts,
+            events: source.event_count(),
+        })
+    }
+
+    /// The counts of a plot of one population of a sample: a grid for two
+    /// parameters, a row of bins for one.
+    ///
+    /// Each axis is on the parameter's scale, stored or default, and the
+    /// frame's header carries the axes ready to draw.
+    pub fn plot_frame(&self, arguments: &PlotArgs) -> Result<Frame, AppError> {
+        let sample = self.sampled(arguments.sample)?;
+        let Counted {
+            x: x_axis,
+            y,
+            bins,
+            counts,
+            events,
+        } = self.plot_counts(
+            &sample,
+            arguments.x,
+            arguments.y,
+            arguments.population,
+            arguments.bins,
+        )?;
+
         let mut header = serde_json::json!({
             "sample": sample.id,
             "population": arguments.population,
             "revision": sample.revision,
-            "events": source.event_count(),
+            "events": events,
         });
-        let counts = match (&y, arguments.y) {
-            (Some((y_axis, y_placer)), Some(y)) => {
-                let counts = plot::grid(&mut source, (arguments.x, &x_placer), (y, y_placer), mask)?;
+        match &y {
+            Some(y_axis) => {
                 header["kind"] = "grid".into();
                 header["bins"] = serde_json::json!([bins, bins]);
                 header["y"] = serde_json::to_value(y_axis)?;
-                counts
             }
-            _ => {
-                let counts = plot::histogram(&mut source, (arguments.x, &x_placer), mask)?;
+            None => {
                 header["kind"] = "histogram".into();
                 header["bins"] = serde_json::json!([bins]);
-                counts
             }
-        };
+        }
         header["x"] = serde_json::to_value(&x_axis)?;
         header["shown"] = counts.shown.into();
         header["peak"] = counts.peak().into();
