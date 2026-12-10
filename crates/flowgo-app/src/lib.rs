@@ -23,6 +23,7 @@
 //! * [`plot`]: plot frames, the counts of a plot with its axes ready to draw.
 //! * [`gating`]: gates, axis scales and statistics in the form the interface
 //!   sends and receives, and [`analysis`]: the session's commands for them.
+//! * [`flowjo`]: opening a FlowJo workspace and saving one for FlowJo.
 //!
 //! # Adding a feature
 //!
@@ -33,6 +34,7 @@
 pub mod analysis;
 pub mod api;
 mod error;
+pub mod flowjo;
 pub mod gating;
 pub mod plot;
 pub mod sample;
