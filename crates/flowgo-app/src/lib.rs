@@ -24,6 +24,7 @@
 //! * [`gating`]: gates, axis scales and statistics in the form the interface
 //!   sends and receives, and [`analysis`]: the session's commands for them.
 //! * [`flowjo`]: opening a FlowJo workspace and saving one for FlowJo.
+//! * [`comp`]: a compensation or unmixing matrix from control samples.
 //!
 //! # Adding a feature
 //!
@@ -33,6 +34,7 @@
 
 pub mod analysis;
 pub mod api;
+pub mod comp;
 mod error;
 pub mod flowjo;
 pub mod gating;

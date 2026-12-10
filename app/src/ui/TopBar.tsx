@@ -1,5 +1,6 @@
 import { useFlowJo } from "../state/flowjo";
 import { useAppState, useStore } from "../state/store";
+import { CompButton } from "./comp/CompButton";
 import { FileIcon, FolderIcon, Mark, PlusIcon, RedoIcon, UndoIcon } from "./icons";
 import { Menu } from "./Menu";
 
@@ -48,6 +49,7 @@ export function TopBar() {
         </button>
       </div>
       <div className="topbar-space" />
+      <CompButton />
       {workspace.open && (
         <Menu
           primary

@@ -152,6 +152,32 @@ panels' styles are in `src/styles/panels.css`, which the panels import
 themselves; it loads before `app.css`, so it wins by selector, not by
 order.
 
+## Compensation and unmixing
+
+The compensation screen (`src/ui/comp/`, state in `src/state/comp.ts`,
+styles in `src/styles/comp.css`) is reached from the top bar. The person
+picks the control samples and says what each one is for: unstained, a
+single stain with its name, or left to FlowGo. `comp.run` builds the matrix
+from them and stores nothing: it answers with every control as the engine
+read it, the signatures and the matrix, which the screen draws as lines
+over the detectors (`SpectrumChart.tsx`) and as a table (`MatrixTable.tsx`).
+For a spectral instrument the engine can also find the autofluorescence of
+the unstained controls and add it to the matrix as rows of its own.
+
+`comp.apply` stores the matrix that is shown and gives it to the chosen
+samples, as one step of undo. Stored matrices are listed with `comp.list`
+and can be shown, given to more samples, taken off them or deleted
+(`comp.get`, `comp.assign`, `comp.remove`), each one step. The screen's
+store hands the workspace state of each of these to the main store
+(`Store.adopt`), so undo and redo stay in one place, and it reads the
+stored matrices again whenever the workspace's revision changes. The
+commands' rules are in `crates/flowgo-app/src/comp.rs`.
+
+The chart gives each stain one of eight colours, in a fixed order that
+keeps neighbours apart for people who see colours differently
+(`--comp-series-1` to `-8` in `comp.css`, for both themes). A ninth stain
+and autofluorescence are grey and told apart by the legend and by hovering.
+
 ## Design
 
 FlowGo's look is its own. Colours, type and radii are tokens in
