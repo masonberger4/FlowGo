@@ -1054,8 +1054,7 @@ fn layouts_come_in_with_a_flowjo_workspace_and_go_back_out() {
     assert_eq!(
         saved["notes"],
         json!([
-            "Layout Made here: 1 text is not written, because how FlowJo keeps text on a layout is not known \
-             yet."
+            "Layout Made here: 1 text is not written, because FlowGo does not write FlowJo's text boxes yet."
         ])
     );
     let before = read_file(&wsp).unwrap();
