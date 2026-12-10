@@ -837,7 +837,12 @@ fn groups_come_in_with_a_flowjo_workspace_and_go_back_out() {
     call(
         &s,
         "groups.update",
-        json!({ "group": controls, "name": "Reference" }),
+        json!({ "group": controls, "name": "Reference", "synchronized": true }),
+    );
+    call(
+        &s,
+        "groups.update",
+        json!({ "group": treated, "synchronized": false }),
     );
     call(
         &s,
@@ -854,11 +859,13 @@ fn groups_come_in_with_a_flowjo_workspace_and_go_back_out() {
     assert_eq!(treated_back.manually_included, ["1", "2"]);
     assert_eq!(treated_back.populations.len(), 1);
     assert_eq!(setting(treated_back, "foreground"), "#0000D0");
+    assert_eq!(setting(treated_back, "synchronized"), "0");
     let reference = back.group("Reference").unwrap();
     assert_eq!(reference.sample_ids, ["2"]);
     assert_eq!(reference.criteria.len(), 1);
     assert_eq!(reference.criteria[0].function, "Contains");
     assert_eq!(setting(reference, "role"), "ws.group.dlog.compensation");
+    assert_eq!(setting(reference, "synchronized"), "1");
     let made = back.group("Made here").unwrap();
     assert_eq!(made.sample_ids, ["1"]);
     assert_eq!(made.manually_included, ["1"]);
@@ -877,7 +884,7 @@ fn groups_come_in_with_a_flowjo_workspace_and_go_back_out() {
     assert_eq!(names, ["All Samples", "Reference", "Made here"]);
 
     // Undo takes the groups back with the import.
-    for _ in 0..5 {
+    for _ in 0..6 {
         call(&s, "history.undo", json!({}));
     }
     assert_eq!(call(&s, "groups.list", json!({})), json!([]));

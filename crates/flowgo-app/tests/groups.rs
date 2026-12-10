@@ -238,3 +238,170 @@ fn groups_are_made_from_the_values_of_a_keyword() {
         "invalid"
     );
 }
+
+/// The populations of a sample as (name, parent name, gate) rows.
+fn tree(session: &Session, sample: u64) -> Vec<(String, Option<String>, Value)> {
+    let reply = call(session, "gates.tree", json!({ "sample": sample }));
+    let rows = reply["populations"].as_array().unwrap().clone();
+    let name_of = |id: &Value| {
+        rows.iter()
+            .find(|row| row["id"] == *id)
+            .map(|row| row["name"].as_str().unwrap().to_owned())
+    };
+    let mut out: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["name"].as_str().unwrap().to_owned(),
+                name_of(&row["parent"]),
+                row["gate"].clone(),
+            )
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+fn square(size: f64) -> Value {
+    json!({ "type": "polygon", "x": 0, "y": 1,
+            "vertices": [[0.0, 0.0], [size, 0.0], [size, size], [0.0, size]] })
+}
+
+#[test]
+fn a_synchronized_group_changes_a_gate_on_every_member() {
+    let dir = scratch("sync");
+    let s = Session::new(SessionConfig::under(dir.join("app")));
+    call(&s, "workspace.create", json!({ "path": dir.join("w.flowgo") }));
+    let added = call(
+        &s,
+        "samples.add",
+        json!({ "paths": [fixture(), variant(&dir, "b.fcs", 1), variant(&dir, "c.fcs", 2),
+                          variant(&dir, "d.fcs", 4)] }),
+    );
+    let [a, b, c, outside] = [0, 1, 2, 3].map(|i| added["added"][i].as_u64().unwrap());
+    let made = call(
+        &s,
+        "groups.create",
+        json!({ "name": "Sync", "live": false, "samples": [a, b, c] }),
+    );
+    let sync = made["ids"][0].as_u64().unwrap();
+    assert_eq!(group(&s, sync)["synchronized"], false);
+
+    // Not synchronized yet: a gate stays on its sample.
+    call(
+        &s,
+        "gates.add",
+        json!({ "sample": c, "name": "Own", "gate": square(10.0) }),
+    );
+    assert_eq!(gates(&s, a), 0);
+
+    call(
+        &s,
+        "groups.update",
+        json!({ "group": sync, "synchronized": true }),
+    );
+    assert_eq!(group(&s, sync)["synchronized"], true);
+
+    // A gate drawn on one member goes to every member and the group.
+    call(
+        &s,
+        "gates.add",
+        json!({ "sample": a, "name": "Cells", "gate": square(1e5) }),
+    );
+    let cells = |sample| {
+        tree(&s, sample)
+            .into_iter()
+            .find(|row| row.0 == "Cells")
+            .map(|row| row.2)
+    };
+    assert_eq!(cells(b), Some(square(1e5)));
+    assert_eq!(cells(c), Some(square(1e5)));
+    assert_eq!(cells(outside), None);
+    assert_eq!(group(&s, sync)["gates"], 1);
+    // A member's own gate, which the group never had, stays.
+    assert_eq!(gates(&s, c), 2);
+
+    // An edit on another member moves the gate everywhere, keeping its id.
+    let id_on_a = |s: &Session| {
+        call(s, "gates.tree", json!({ "sample": a }))["populations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Cells")
+            .map(|row| row["id"].as_u64().unwrap())
+    };
+    let before = id_on_a(&s);
+    let b_cells = call(&s, "gates.tree", json!({ "sample": b }))["populations"][0]["id"].clone();
+    call(
+        &s,
+        "gates.edit",
+        json!({ "sample": b, "edits": [{ "id": b_cells, "gate": square(5e4) }] }),
+    );
+    assert_eq!(cells(a), Some(square(5e4)));
+    assert_eq!(cells(c), Some(square(5e4)));
+    assert_eq!(id_on_a(&s), before);
+
+    // A gate below it, then a rename on a third member, carry to all.
+    let a_cells = before.unwrap();
+    call(
+        &s,
+        "gates.add",
+        json!({ "sample": a, "name": "Small", "parent": a_cells, "gate": square(100.0) }),
+    );
+    let c_cells = call(&s, "gates.tree", json!({ "sample": c }))["populations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Cells")
+        .unwrap()["id"]
+        .clone();
+    let renamed = call(
+        &s,
+        "gates.rename",
+        json!({ "sample": c, "id": c_cells, "name": "Live" }),
+    );
+    assert_eq!(renamed["label"], "Rename gate to Live");
+    for sample in [a, b, c] {
+        let rows = tree(&s, sample);
+        assert!(rows.iter().any(|row| row.0 == "Live"), "{rows:?}");
+        assert!(!rows.iter().any(|row| row.0 == "Cells"), "{rows:?}");
+        assert!(
+            rows.iter()
+                .any(|row| row.0 == "Small" && row.1.as_deref() == Some("Live")),
+            "{rows:?}"
+        );
+    }
+    assert_eq!(gates(&s, c), 3);
+
+    // Removing it on one member removes it, and what hangs on it, on all;
+    // one undo brings it back everywhere.
+    let a_live = call(&s, "gates.tree", json!({ "sample": a }))["populations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Live")
+        .unwrap()["id"]
+        .clone();
+    call(&s, "gates.remove", json!({ "sample": a, "ids": [a_live] }));
+    assert_eq!(gates(&s, a), 0);
+    assert_eq!(gates(&s, b), 0);
+    assert_eq!(gates(&s, c), 1);
+    assert_eq!(group(&s, sync)["gates"], 0);
+    call(&s, "history.undo", json!({}));
+    assert_eq!(gates(&s, b), 2);
+    assert_eq!(gates(&s, c), 3);
+
+    // Turned off, edits stay on their sample again.
+    call(
+        &s,
+        "groups.update",
+        json!({ "group": sync, "synchronized": false }),
+    );
+    call(
+        &s,
+        "gates.add",
+        json!({ "sample": a, "name": "Alone", "gate": square(10.0) }),
+    );
+    assert_eq!(gates(&s, a), 3);
+    assert_eq!(gates(&s, b), 2);
+}

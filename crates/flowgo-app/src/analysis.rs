@@ -25,6 +25,7 @@ use crate::gating::{
     GateReport, GateSpec, PopulationRow, ScaleRow, ScaleSpec, StatSpec, TreeReply, reshaped, rule_kind,
     rule_operands,
 };
+use crate::groups::sync_commands;
 use crate::plot::{self, Axis, Counts, Frame, Placer};
 use crate::sample::{PanelRecord, SampleRecord};
 use crate::session::{Open, Session, run};
@@ -673,6 +674,7 @@ impl Session {
                 format!("Add gate {name}")
             }
         };
+        commands.extend(sync_commands(open, arguments.sample)?);
         execute(open, commands, label, None)
     }
 
@@ -709,6 +711,7 @@ impl Session {
         }
         self.store_scales(&sample, &positions, &mut scales)?;
         scales.append(&mut rules);
+        scales.extend(sync_commands(open, arguments.sample)?);
         let label = if ids.len() == 1 {
             "Change gate"
         } else {
@@ -733,7 +736,9 @@ impl Session {
             id: PopulationId(arguments.id),
             name: name.to_owned(),
         };
-        execute(open, vec![Box::new(command)], String::new(), None)
+        let mut commands: Vec<Box<dyn Command + Send>> = vec![Box::new(command)];
+        commands.extend(sync_commands(open, arguments.sample)?);
+        execute(open, commands, format!("Rename gate to {name}"), None)
     }
 
     /// Removes populations of a sample, each with everything gated from
@@ -780,6 +785,10 @@ impl Session {
             })
             .collect();
         let label = format!("Remove {} gates", commands.len());
+        let mut commands = commands;
+        if !commands.is_empty() {
+            commands.extend(sync_commands(open, arguments.sample)?);
+        }
         execute(open, commands, label, None)
     }
 
@@ -882,6 +891,9 @@ impl Session {
                 scale,
                 nudge: arguments.nudge && samples.len() == 1,
             }));
+        }
+        if !arguments.all {
+            commands.extend(sync_commands(open, arguments.sample)?);
         }
         let merge_key = arguments.nudge.then(|| format!("scales.set|{name}|all"));
         execute(open, commands, format!("Change the scale of {name}"), merge_key)
