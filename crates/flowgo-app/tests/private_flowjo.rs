@@ -104,7 +104,11 @@ fn a_real_workspace_imports_with_flowjos_counts_and_saves_unchanged() {
             .map(|(count, _)| *count)
             .collect();
         let flowgo = tree["populations"].as_array().unwrap();
-        assert_eq!(flowgo.len(), flowjo.len(), "every imported population is in the tree");
+        assert_eq!(
+            flowgo.len(),
+            flowjo.len(),
+            "every imported population is in the tree"
+        );
         for (row, wanted) in flowgo.iter().zip(flowjo) {
             match (row["count"].as_u64(), wanted) {
                 (Some(count), Some(wanted)) => {
