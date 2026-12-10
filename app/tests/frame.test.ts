@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeDensity, decodeFrame } from "../src/engine/frame";
+import { decodeFrame, decodePlot } from "../src/engine/frame";
 
 /** Builds a frame the way the engine does (crates/flowgo-app/src/plot.rs). */
 function encode(header: unknown, data: Uint8Array): ArrayBuffer {
@@ -13,7 +13,17 @@ function encode(header: unknown, data: Uint8Array): ArrayBuffer {
   return bytes.buffer;
 }
 
-const axis = { name: "FSC-A", scale: "linear", min: 0, max: 100, ticks: [] };
+const axis = {
+  index: 0,
+  name: "FSC-A",
+  scale: { type: "linear", min: 0, max: 100 },
+  stored: false,
+  min: 0,
+  max: 100,
+  ticks: [],
+  curve: [0, 100],
+};
+const plot = { sample: 1, population: null, revision: 3, events: 4, shown: 4, peak: 4000000000, x: axis };
 
 describe("frames", () => {
   it("decodes a header of any length and the data after it", () => {
@@ -24,12 +34,14 @@ describe("frames", () => {
     }
   });
 
-  it("reads a density grid as little-endian counts", () => {
+  it("reads a grid and a histogram as little-endian counts", () => {
     const counts = new Uint32Array([0, 1, 70000, 4000000000]);
-    const header = { kind: "density", bins: [2, 2], events: 4, shown: 4, clipped: 0, peak: 4000000000, x: axis, y: axis };
-    const frame = decodeDensity(encode(header, new Uint8Array(counts.buffer)));
-    expect([...frame.counts]).toEqual([...counts]);
-    expect(frame.header.x.name).toBe("FSC-A");
+    const grid = decodePlot(encode({ ...plot, kind: "grid", bins: [2, 2], y: axis }, new Uint8Array(counts.buffer)));
+    expect([...grid.counts]).toEqual([...counts]);
+    expect(grid.header.x.name).toBe("FSC-A");
+    const row = decodePlot(encode({ ...plot, kind: "histogram", bins: [4] }, new Uint8Array(counts.buffer)));
+    expect(row.header.kind).toBe("histogram");
+    expect([...row.counts]).toEqual([...counts]);
   });
 
   it("refuses bytes that are not a frame", () => {
@@ -39,9 +51,13 @@ describe("frames", () => {
     expect(() => decodeFrame(cut)).toThrow(/inside its header/);
   });
 
-  it("refuses a grid that does not match its header", () => {
-    const header = { kind: "density", bins: [2, 2], events: 0, shown: 0, clipped: 0, peak: 0, x: axis, y: axis };
-    expect(() => decodeDensity(encode(header, new Uint8Array(12)))).toThrow(/does not match/);
-    expect(() => decodeDensity(encode({ kind: "histogram" }, new Uint8Array(0)))).toThrow(/density/);
+  it("refuses counts that do not match their header", () => {
+    expect(() => decodePlot(encode({ ...plot, kind: "grid", bins: [2, 2], y: axis }, new Uint8Array(12)))).toThrow(
+      /do not match/,
+    );
+    expect(() => decodePlot(encode({ ...plot, kind: "histogram", bins: [4] }, new Uint8Array(12)))).toThrow(
+      /do not match/,
+    );
+    expect(() => decodePlot(encode({ kind: "table" }, new Uint8Array(0)))).toThrow(/Expected a plot/);
   });
 });

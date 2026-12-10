@@ -5,7 +5,7 @@
 // depend on a graphics card.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { DensityFrame } from "../engine/frame";
+import type { GridFrame } from "../engine/frame";
 import { buildRamp, RAMP_STOPS, type ThemeName } from "./colormap";
 import { paintDensity, type PlotRect, type PlotTheme, plotRect, type Probe, probe } from "./paint";
 
@@ -17,7 +17,7 @@ export interface OverlayView {
 }
 
 export interface PlotSurfaceProps {
-  frame: DensityFrame | null;
+  frame: GridFrame | null;
   /** Called with what is under the pointer, or null when it leaves. */
   onProbe?: (probe: Probe | null) => void;
   /** Draws over the plot. Called after every paint, with the canvas cleared. */
