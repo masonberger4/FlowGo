@@ -929,6 +929,7 @@ dependencies = [
  "flowgo-comp",
  "flowgo-fcs",
  "flowgo-gate",
+ "flowgo-journal",
  "serde_json",
 ]
 
@@ -997,6 +998,10 @@ dependencies = [
  "flowgo-fcs",
  "serde_json",
 ]
+
+[[package]]
+name = "flowgo-image"
+version = "0.1.0"
 
 [[package]]
 name = "flowgo-journal"
