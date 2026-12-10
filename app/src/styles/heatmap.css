@@ -1,0 +1,245 @@
+/* The plate heat map: a grid of wells and what it shows. */
+
+.heat-button.on {
+  background: var(--accent-soft);
+  border-color: var(--select-line);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.heat-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 14px;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+}
+
+.heat-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  min-width: 0;
+}
+
+.heat-head h1 {
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.heat-space {
+  flex: 1;
+}
+
+.heat-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.heat-screen select {
+  height: 28px;
+  max-width: 240px;
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+
+.heat-note {
+  margin: 40px auto;
+  max-width: 460px;
+  color: var(--text-soft);
+  text-align: center;
+}
+
+.heat-note.error {
+  color: var(--danger);
+}
+
+.heat-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+  min-width: 0;
+}
+
+.heat-plate {
+  flex: 1;
+  display: grid;
+  gap: 5px;
+  /* Eight rows of twelve wells, kept inside the window's height. */
+  max-width: min(980px, calc((100vh - 200px) * 1.45));
+  min-width: 420px;
+  padding: 12px 14px 14px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+  background: var(--panel);
+  transition: opacity 120ms;
+}
+
+.heat-plate[aria-busy="true"] {
+  opacity: 0.6;
+}
+
+.heat-plate.small {
+  gap: 2px;
+}
+
+.heat-axis {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.heat-well {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 1;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  font: inherit;
+  cursor: pointer;
+}
+
+.heat-plate.small .heat-well {
+  border-radius: 3px;
+}
+
+.heat-well.empty {
+  border: 1px dashed var(--line);
+  cursor: default;
+}
+
+/* A sample without a value: seen, but plainly not on the colour scale. */
+.heat-well.blank {
+  border: 1px solid var(--line-strong);
+  background: var(--panel-soft);
+  color: var(--text-faint);
+}
+
+.heat-well.dark-text {
+  color: #0b2530;
+}
+
+.heat-well.light-text {
+  color: #f4fbfc;
+}
+
+.heat-well:hover,
+.heat-well:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.heat-well.picked {
+  outline: 2px solid var(--text);
+  outline-offset: 1px;
+}
+
+.heat-value {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* A mark on a well that more than one sample names. */
+.heat-more {
+  position: absolute;
+  top: 8%;
+  right: 8%;
+  width: 7px;
+  height: 7px;
+  border: 1px solid var(--panel);
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.heat-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 230px;
+}
+
+.heat-side h2 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.heat-side h3 {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.heat-where,
+.heat-hint {
+  color: var(--text-soft);
+}
+
+.heat-ramp {
+  height: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.heat-ends {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 3px;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.heat-picked {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  min-width: 0;
+}
+
+.heat-picked p {
+  max-width: 100%;
+}
+
+.heat-number {
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.heat-problem,
+.heat-warning {
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.heat-warning {
+  padding-left: 8px;
+  border-left: 2px solid var(--warn);
+}

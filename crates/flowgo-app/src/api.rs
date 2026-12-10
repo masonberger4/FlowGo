@@ -48,6 +48,7 @@
 //! | `scales.set` | [`SetAxisScale`](crate::analysis::SetAxisScale) | `GateReport` |
 //! | `plot.frame` | [`PlotArgs`](crate::analysis::PlotArgs) | [`Frame`] |
 //! | `stats.compute` | [`StatArgs`](crate::analysis::StatArgs) | [`StatReply`](crate::analysis::StatReply) |
+//! | `plate.heatmap` | [`HeatmapArgs`](crate::plate::HeatmapArgs) | [`HeatmapReply`](crate::plate::HeatmapReply) |
 //! | `flowjo.inspect` | [`InspectArgs`](crate::flowjo::InspectArgs) | [`WspPreview`](crate::flowjo::WspPreview) |
 //! | `flowjo.import` | [`ImportArgs`](crate::flowjo::ImportArgs) | [`ImportReport`](crate::flowjo::ImportReport) |
 //! | `flowjo.save` | [`SaveArgs`](crate::flowjo::SaveArgs) | [`FlowJoSaveReport`](crate::flowjo::FlowJoSaveReport) |
@@ -184,6 +185,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "scales.set" => json(session.set_scale(args(arguments)?)?),
         "plot.frame" => Ok(Reply::Frame(session.plot_frame(&args(arguments)?)?)),
         "stats.compute" => json(session.statistics(&args(arguments)?)?),
+        "plate.heatmap" => json(session.plate_heatmap(&args(arguments)?)?),
         "flowjo.inspect" => json(session.flowjo_inspect(&args(arguments)?)?),
         "flowjo.import" => json(session.flowjo_import(&args(arguments)?)?),
         "flowjo.save" => json(session.flowjo_save(&args(arguments)?)?),
