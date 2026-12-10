@@ -929,6 +929,7 @@ dependencies = [
  "flowgo-comp",
  "flowgo-fcs",
  "flowgo-gate",
+ "flowgo-journal",
  "serde_json",
 ]
 
@@ -936,8 +937,10 @@ dependencies = [
 name = "flowgo-app"
 version = "0.1.0"
 dependencies = [
+ "flowgo-analysis",
  "flowgo-cache",
  "flowgo-fcs",
+ "flowgo-gate",
  "flowgo-journal",
  "serde",
  "serde_json",

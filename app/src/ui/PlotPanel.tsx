@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { decodeDensity, type DensityFrame } from "../engine/frame";
+import { decodePlot, type GridFrame } from "../engine/frame";
 import { errorMessage, type Panel, type PanelParameter, type SampleRow } from "../engine/types";
-import { defaultAxes } from "../plot/axes";
+import { defaultAxes, scaleName } from "../plot/axes";
 import type { Probe } from "../plot/paint";
 import { PlotSurface } from "../plot/PlotSurface";
 import { useAppState, useStore } from "../state/store";
@@ -12,8 +12,7 @@ function parameterTitle(parameter: PanelParameter): string {
     : parameter.name;
 }
 
-function readable(value: number | null): string {
-  if (value === null) return "";
+function readable(value: number): string {
   const size = Math.abs(value);
   return value.toLocaleString("en-US", { maximumFractionDigits: size >= 100 ? 0 : size >= 1 ? 1 : 3 });
 }
@@ -21,11 +20,12 @@ function readable(value: number | null): string {
 type Loaded =
   | { state: "idle" }
   | { state: "loading" }
-  | { state: "ready"; frame: DensityFrame }
+  | { state: "ready"; frame: GridFrame }
   | { state: "failed"; message: string };
 
 function Plot({ sample }: { sample: SampleRow }) {
   const store = useStore();
+  const { workspace, view } = useAppState();
   const [panel, setPanel] = useState<{ id: string; value: Panel } | null>(null);
   // The axes are remembered per panel, so stepping through a plate keeps them.
   const [axes, setAxes] = useState<Record<string, [number, number]>>({});
@@ -65,9 +65,10 @@ function Plot({ sample }: { sample: SampleRow }) {
     let stale = false;
     setLoaded((current) => (current.state === "ready" ? current : { state: "loading" }));
     store.host
-      .frame("plot.density", { sample: sample.id, x, y, bins: 256 })
+      .frame("plot.frame", { sample: sample.id, x, y, population: view })
       .then((bytes) => {
-        if (!stale) setLoaded({ state: "ready", frame: decodeDensity(bytes) });
+        const frame = decodePlot(bytes);
+        if (!stale && frame.header.kind === "grid") setLoaded({ state: "ready", frame: frame as GridFrame });
       })
       .catch((error: unknown) => {
         if (!stale) setLoaded({ state: "failed", message: errorMessage(error) });
@@ -76,7 +77,8 @@ function Plot({ sample }: { sample: SampleRow }) {
     return () => {
       stale = true;
     };
-  }, [store, sample.id, sample.missing, sample.name, sample.path, x, y]);
+    // The revision is here so that an undone or changed scale or gate is drawn.
+  }, [store, sample.id, sample.missing, sample.name, sample.path, x, y, view, workspace.revision]);
 
   const choose = (axis: 0 | 1, index: number) => {
     if (chosen === null) return;
@@ -133,10 +135,8 @@ function Plot({ sample }: { sample: SampleRow }) {
           </span>
         ) : frame !== null ? (
           <span>
-            Density on linear axes.{" "}
-            {frame.header.clipped === 0
-              ? `All ${frame.header.shown.toLocaleString("en-US")} events are inside the axes.`
-              : `${frame.header.clipped.toLocaleString("en-US")} of ${frame.header.shown.toLocaleString("en-US")} events lie beyond the axes and are drawn on the edges.`}
+            {frame.header.shown.toLocaleString("en-US")} {frame.header.shown === 1 ? "event" : "events"} ·{" "}
+            {frame.header.x.name} {scaleName(frame.header.x)} · {frame.header.y.name} {scaleName(frame.header.y)}
           </span>
         ) : (
           <span />

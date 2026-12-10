@@ -75,16 +75,37 @@ whole workspace. A check of the workspace for Windows from Linux
 (`cargo check --target x86_64-pc-windows-msvc`) needs
 `--exclude flowgo-desktop`.
 
-## The plot surface
+## Plots, gates and scales
 
-`src/plot/PlotSurface.tsx` takes a frame from the engine and paints it on a
-2D canvas. It does not use WebGL, so it draws the same on a machine with no
-usable graphics card; the browser tests run with the GPU switched off. The
-frame carries the axes with their ticks already placed and labelled
-(`crates/flowgo-app/src/plot.rs`), so a new axis scale in the engine needs no
-change here. A second canvas lies over the plot for what is drawn on top of
-it: the crosshair now, and gates through the `overlay` callback, which gets
-a function from plot positions to pixels.
+A plot is asked for with `plot.frame`: a sample, one or two parameters and
+a population. The engine answers with counts in even steps of each axis as
+it is drawn (a grid for two parameters, a row of bins for one) and with the
+axes ready to draw: ticks placed and labelled, and the axis's curve, the
+data value at 1,025 evenly spaced positions. `src/plot/axes.ts` turns a
+position into a data value and back along that curve (`valueAt`,
+`positionOf`), which is all the interface needs to place a gate, so a new
+axis scale in the engine needs no change here.
+
+`src/plot/PlotSurface.tsx` paints a frame on a 2D canvas. It does not use
+WebGL, so it draws the same on a machine with no usable graphics card; the
+browser tests run with the GPU switched off. A second canvas lies over the
+plot for what is drawn on top of it: the crosshair now, and gates through
+the `overlay` callback, which gets a function from plot positions to pixels.
+
+The store (`src/state/store.ts`) holds the gating tree of the sample in
+focus (`tree`, from `gates.tree`), the population the plot shows (`view`)
+and the one that is picked (`picked`), and has one action per edit:
+`addGate`, `editGates`, `renameGate`, `removeGates`, `copyGates` and
+`setScale`. Each is one engine command and one step of undo. Stepping to
+another sample keeps `view` and `picked` by the populations' names, since
+ids are a sample's own. The shapes of gates, scales and statistics are in
+`src/engine/types.ts`, and their rules in `crates/flowgo-app/src/gating.rs`.
+
+To time the engine's part of a redraw on any FCS file:
+
+```sh
+cargo run --release -p flowgo-app --example plotbench -- some.fcs   # from the repository root
+```
 
 ## Design
 

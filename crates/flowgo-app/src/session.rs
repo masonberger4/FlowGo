@@ -6,15 +6,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use flowgo_cache::{BudgetStats, CacheConfig, EventCache, MemoryBudget, SourceId};
-use flowgo_fcs::FcsFile;
+use flowgo_analysis::{Evaluations, Model};
+use flowgo_cache::{BudgetStats, CacheConfig, EventCache, MemoryBudget};
+use flowgo_gate::Scale;
 use flowgo_journal::{Effect, JournalError, Step, WorkspaceFile};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, file_name};
-use crate::plot::{self, AxisSource, Frame};
 use crate::sample::{
     AddSamples, Inspected, PANEL_KIND, PanelRecord, RemoveSamples, SAMPLE_KIND, SampleRecord, expand, inspect,
 };
@@ -27,6 +27,10 @@ const RECENT_LIMIT: usize = 12;
 
 /// The most threads that open FCS files at once while samples are added.
 const INSPECT_THREADS: usize = 8;
+
+/// How long a new evaluation of a sample's gates waits for memory that
+/// other work is using.
+const EVALUATION_WAIT: Duration = Duration::from_secs(10);
 
 /// Where a session keeps its files and how much memory it may use.
 #[derive(Debug, Clone)]
@@ -202,19 +206,23 @@ pub struct AppInfo {
     pub state: WorkspaceState,
 }
 
-/// The open workspace file with the engine's copy of its samples.
-struct Open {
-    file: WorkspaceFile,
-    samples: BTreeMap<u64, SampleRecord>,
-    panels: HashMap<String, Arc<PanelRecord>>,
+/// The open workspace file with the engine's copy of its samples, gates,
+/// scales and matrices.
+pub(crate) struct Open {
+    pub(crate) file: WorkspaceFile,
+    pub(crate) samples: BTreeMap<u64, SampleRecord>,
+    pub(crate) panels: HashMap<String, Arc<PanelRecord>>,
+    pub(crate) model: Model,
 }
 
 impl Open {
     fn load(file: WorkspaceFile) -> Result<Open, AppError> {
+        let model = Model::load(&file)?;
         let mut open = Open {
             file,
             samples: BTreeMap::new(),
             panels: HashMap::new(),
+            model,
         };
         open.reload()?;
         Ok(open)
@@ -252,6 +260,7 @@ impl Open {
         }
         self.samples = samples;
         self.panels = panels;
+        self.model = Model::load(&self.file)?;
         Ok(())
     }
 
@@ -274,10 +283,11 @@ impl Open {
                         None => self.panels.remove(&change.id),
                     };
                 }
-                // Objects of other features are theirs to follow.
+                // Gates, scales and matrices are the model's to follow.
                 _ => {}
             }
         }
+        self.model.apply(&self.file, step)?;
         Ok(())
     }
 
@@ -301,7 +311,7 @@ impl Open {
         }
     }
 
-    fn state(&self) -> Result<WorkspaceState, AppError> {
+    pub(crate) fn state(&self) -> Result<WorkspaceState, AppError> {
         let path = self.file.path();
         Ok(WorkspaceState {
             open: true,
@@ -350,6 +360,11 @@ pub struct Session {
     budget: MemoryBudget,
     open: Mutex<Option<Open>>,
     cache: Mutex<Option<EventCache>>,
+    /// The latest evaluation of each sample's gates, by the sample's id.
+    pub(crate) evaluations: Evaluations,
+    /// The default scales built so far, by their settings. Building a
+    /// biexponential scale fills a table, and a plate shares a few.
+    pub(crate) default_scales: Mutex<HashMap<String, Scale>>,
 }
 
 impl Session {
@@ -357,23 +372,26 @@ impl Session {
     /// it is needed.
     pub fn new(config: SessionConfig) -> Session {
         let budget = MemoryBudget::new(config.memory_limit);
+        let evaluations = Evaluations::new(&budget, EVALUATION_WAIT);
         Session {
             config,
             budget,
             open: Mutex::new(None),
             cache: Mutex::new(None),
+            evaluations,
+            default_scales: Mutex::new(HashMap::new()),
         }
     }
 
     /// A panic while the lock is held leaves the engine's copy of the
     /// samples at worst behind the file, and never the file half written,
     /// so a poisoned lock is still safe to use.
-    fn lock(&self) -> MutexGuard<'_, Option<Open>> {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Option<Open>> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The event cache, opened on first use.
-    fn cache(&self) -> Result<EventCache, AppError> {
+    pub(crate) fn cache(&self) -> Result<EventCache, AppError> {
         let mut slot = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(cache) = slot.as_ref() {
             return Ok(cache.clone());
@@ -444,6 +462,8 @@ impl Session {
         let open = Open::load(WorkspaceFile::open(path)?)?;
         let state = open.state()?;
         let previous = self.lock().replace(open);
+        // Sample ids start again in every workspace.
+        self.evaluations.clear();
         if let Some(previous) = previous {
             // Every edit is already on disk; closing only folds the
             // write-ahead file in, which the next open would do as well.
@@ -457,6 +477,7 @@ impl Session {
     /// written when it was made.
     pub fn close_workspace(&self) -> Result<WorkspaceState, AppError> {
         if let Some(open) = self.lock().take() {
+            self.evaluations.clear();
             open.file.close()?;
         }
         Ok(closed_state())
@@ -614,71 +635,6 @@ impl Session {
             .collect())
     }
 
-    /// A density plot of two parameters of a sample, as a grid of counts.
-    ///
-    /// The two columns are read through the event cache, which copies them
-    /// from the FCS file the first time and stays inside the memory budget.
-    pub fn density(&self, sample: u64, x: usize, y: usize, bins: u32) -> Result<Frame, AppError> {
-        // The lock is held only to look the sample up, not while events are
-        // read, so the rest of the app stays responsive during a large file.
-        let (record, panel) = {
-            let guard = self.lock();
-            let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
-            let record = open
-                .samples
-                .get(&sample)
-                .cloned()
-                .ok_or_else(|| AppError::not_found(format!("The workspace has no sample {sample}.")))?;
-            let panel = open.panels.get(&record.panel).cloned();
-            (record, panel)
-        };
-        let panel = panel.ok_or_else(|| AppError::not_found("The sample's parameter list is missing."))?;
-        let parameter = |index: usize| {
-            panel
-                .parameters
-                .get(index)
-                .ok_or_else(|| AppError::invalid(format!("{} has no parameter {}.", record.name, index + 1)))
-        };
-        let (x_param, y_param) = (parameter(x)?, parameter(y)?);
-
-        let path = Path::new(&record.path);
-        if !path.is_file() {
-            return Err(AppError::not_found(format!(
-                "{} is no longer at {}.",
-                record.name, record.path
-            )));
-        }
-        let file = FcsFile::open(path).map_err(|e| AppError::fcs(path, &e))?;
-        if file.parameters().len() != panel.parameters.len() {
-            return Err(AppError::new(
-                "changed",
-                format!("{} has changed since it was added to the workspace.", record.name),
-            ));
-        }
-        // Computed from the file as it is now, so the cache can never hand
-        // back the columns of an older version of the file.
-        let source = SourceId::of(&file)?;
-        let columns = self.cache()?.columns(&file, source, &[x, y])?;
-        let [x_column, y_column] = columns.as_slice() else {
-            return Err(AppError::internal(
-                "The event cache returned the wrong number of columns.",
-            ));
-        };
-        plot::density(
-            &AxisSource {
-                column: x_column,
-                name: &x_param.name,
-                label: x_param.label.as_deref(),
-            },
-            &AxisSource {
-                column: y_column,
-                name: &y_param.name,
-                label: y_param.label.as_deref(),
-            },
-            bins,
-        )
-    }
-
     /// The workspaces opened before, newest first.
     pub fn recent(&self) -> Vec<Recent> {
         let mut list = self.read_recent();
@@ -753,7 +709,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// When the file was changed through another handle (a second FlowGo window
 /// on the same workspace), everything is loaded again and the call is
 /// reported as not done, so the person can look before repeating it.
-fn run<F>(open: &mut Open, call: F) -> Result<Option<Step>, AppError>
+pub(crate) fn run<F>(open: &mut Open, call: F) -> Result<Option<Step>, AppError>
 where
     F: FnOnce(&mut WorkspaceFile) -> Result<Option<Step>, JournalError>,
 {

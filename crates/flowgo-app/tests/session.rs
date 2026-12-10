@@ -271,89 +271,6 @@ fn opening_something_else_fails_and_keeps_the_open_workspace() {
 }
 
 #[test]
-fn a_density_frame_counts_every_event_once() {
-    let dir = scratch("density");
-    let s = session(&dir);
-    call(&s, "workspace.create", json!({ "path": dir.join("w.flowgo") }));
-    let name = "fortessa_fcs3.0_float_be.fcs";
-    let report = call(&s, "samples.add", json!({ "paths": [fixture(name)] }));
-    let id = report["added"][0].as_u64().unwrap();
-
-    let bins = 64usize;
-    let reply = dispatch(
-        &s,
-        "plot.density",
-        json!({ "sample": id, "x": 0, "y": 1, "bins": bins }),
-    )
-    .unwrap();
-    let Reply::Frame(frame) = reply else {
-        panic!("not a frame")
-    };
-    let file = FcsFile::open(fixture(name)).unwrap();
-    let xs: Vec<f64> = file.read_column(0).unwrap();
-    let ys: Vec<f64> = file.read_column(1).unwrap();
-
-    let header = &frame.header;
-    assert_eq!(header["kind"], "density");
-    assert_eq!(header["bins"], json!([bins, bins]));
-    assert_eq!(header["events"], xs.len());
-    assert_eq!(header["x"]["name"], file.parameters()[0].name);
-    assert_eq!(header["y"]["name"], file.parameters()[1].name);
-    assert_eq!(header["x"]["scale"], "linear");
-
-    // The same grid, counted here from the file itself.
-    let axis = |a: &Value| (a["min"].as_f64().unwrap(), a["max"].as_f64().unwrap());
-    let (x_min, x_max) = axis(&header["x"]);
-    let (y_min, y_max) = axis(&header["y"]);
-    let mut expected = vec![0u32; bins * bins];
-    let mut outside = 0u64;
-    for (x, y) in xs.iter().zip(&ys) {
-        // An event beyond an axis is counted in the bin at that edge.
-        outside += u64::from(!((x_min..=x_max).contains(x) && (y_min..=y_max).contains(y)));
-        let col = (((x - x_min) / (x_max - x_min) * bins as f64) as usize).min(bins - 1);
-        let row = (((y - y_min) / (y_max - y_min) * bins as f64) as usize).min(bins - 1);
-        expected[row * bins + col] += 1;
-    }
-    let counts: Vec<u32> = frame
-        .data
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-        .collect();
-    assert_eq!(counts, expected);
-    assert_eq!(header["shown"], xs.len());
-    assert_eq!(header["clipped"], outside);
-    // The axes leave out at most the extreme 0.1% at each end of each one.
-    assert!(
-        outside as f64 <= xs.len() as f64 * 0.004,
-        "{outside} of {}",
-        xs.len()
-    );
-    assert_eq!(header["peak"], *expected.iter().max().unwrap());
-
-    // The plot went through the cache, inside the budget.
-    let memory = call(&s, "memory.stats", Value::Null);
-    assert!(memory["peak"].as_u64().unwrap() > 0);
-    assert!(memory["peak"].as_u64().unwrap() <= memory["limit"].as_u64().unwrap());
-
-    assert_eq!(
-        code(&s, "plot.density", json!({ "sample": id, "x": 0, "y": 999 })),
-        "invalid"
-    );
-    assert_eq!(
-        code(
-            &s,
-            "plot.density",
-            json!({ "sample": id, "x": 0, "y": 1, "bins": 4 })
-        ),
-        "invalid"
-    );
-    assert_eq!(
-        code(&s, "plot.density", json!({ "sample": id + 100, "x": 0, "y": 1 })),
-        "not_found"
-    );
-}
-
-#[test]
 fn a_sample_whose_file_is_gone_is_flagged_and_stays_in_the_workspace() {
     let dir = scratch("missing");
     let s = session(&dir);
@@ -367,7 +284,7 @@ fn a_sample_whose_file_is_gone_is_flagged_and_stays_in_the_workspace() {
     let rows = call(&s, "samples.list", Value::Null);
     assert_eq!(rows[0]["missing"], true);
     assert_eq!(
-        code(&s, "plot.density", json!({ "sample": id, "x": 0, "y": 1 })),
+        code(&s, "plot.frame", json!({ "sample": id, "x": 0, "y": 1 })),
         "not_found"
     );
 }
