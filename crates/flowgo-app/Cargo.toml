@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 flowgo-analysis = { path = "../flowgo-analysis" }
 flowgo-cache = { path = "../flowgo-cache" }
+flowgo-comp = { path = "../flowgo-comp" }
 flowgo-fcs = { path = "../flowgo-fcs" }
 flowgo-gate = { path = "../flowgo-gate" }
 flowgo-journal = { path = "../flowgo-journal" }

@@ -939,6 +939,7 @@ version = "0.1.0"
 dependencies = [
  "flowgo-analysis",
  "flowgo-cache",
+ "flowgo-comp",
  "flowgo-fcs",
  "flowgo-gate",
  "flowgo-journal",

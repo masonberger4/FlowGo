@@ -23,6 +23,7 @@
 //! * [`plot`]: plot frames, the counts of a plot with its axes ready to draw.
 //! * [`gating`]: gates, axis scales and statistics in the form the interface
 //!   sends and receives, and [`analysis`]: the session's commands for them.
+//! * [`comp`]: a compensation or unmixing matrix from control samples.
 //!
 //! # Adding a feature
 //!
@@ -32,6 +33,7 @@
 
 pub mod analysis;
 pub mod api;
+pub mod comp;
 mod error;
 pub mod gating;
 pub mod plot;
