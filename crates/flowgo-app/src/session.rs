@@ -8,13 +8,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use flowgo_analysis::{Evaluations, Model};
+use flowgo_analysis::{Batch, Evaluations, Model};
 use flowgo_cache::{BudgetStats, CacheConfig, EventCache, MemoryBudget};
 use flowgo_gate::Scale;
-use flowgo_journal::{Effect, JournalError, Step, WorkspaceFile};
+use flowgo_journal::{Command, Effect, JournalError, Step, WorkspaceFile};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, file_name};
+use crate::groups::{GROUP_KIND, JoinLiveGroups};
 use crate::sample::{
     AddSamples, Inspected, PANEL_KIND, PanelRecord, RemoveSamples, SAMPLE_KIND, SampleRecord, expand, inspect,
 };
@@ -559,7 +560,19 @@ impl Session {
 
         let mut added = Vec::new();
         if !items.is_empty() {
-            let step = run(open, |file| file.execute(&AddSamples { items }))?;
+            // With groups in the workspace, the new samples get the gates
+            // of the live groups they fit in the same step of undo.
+            let step = if open.file.count(GROUP_KIND)? == 0 {
+                run(open, |file| file.execute(&AddSamples { items }))?
+            } else {
+                let sources = items.iter().map(|item| item.sample.source.clone()).collect();
+                let add = AddSamples { items };
+                let batch = Batch::new(
+                    add.label(),
+                    vec![Box::new(add), Box::new(JoinLiveGroups { sources })],
+                );
+                run(open, |file| file.execute(&batch))?
+            };
             if let Some(step) = step {
                 added = step
                     .changes

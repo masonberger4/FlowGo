@@ -375,6 +375,19 @@ export class Store {
   }
 
   /**
+   * Runs one command that changes the workspace and follows the state it
+   * reports, for a feature that keeps a store of its own. Resolves to null
+   * when the command was refused.
+   */
+  command<T extends { state: WorkspaceState }>(command: string, args: Record<string, unknown>): Promise<T | null> {
+    let report: T | null = null;
+    return this.run(null, async () => {
+      report = await this.host.call<T>(command, args);
+      await this.follow(report.state);
+    }).then(() => report);
+  }
+
+  /**
    * Adds a gate to the sample in focus, on the population the plot shows.
    * Resolves to the ids of the new populations: four for a quadrant, none
    * when the gate was refused.
