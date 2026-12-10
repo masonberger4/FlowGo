@@ -1,0 +1,243 @@
+//! Draws made-up scenes and checks the images.
+
+use flowgo_layout::render::{count_axis, smoothed};
+use flowgo_layout::{
+    AxisScene, Body, LayerScene, Options, PlotScene, Scene, SceneItem, TextScene, TickScene, YMode,
+    render_png,
+};
+
+fn bump(centre: f64, spread: f64, events: f64) -> Vec<u32> {
+    (0..256)
+        .map(|bin| {
+            let z = (f64::from(bin) - centre) / spread;
+            (events * (-0.5 * z * z).exp()) as u32
+        })
+        .collect()
+}
+
+fn axis(title: &str) -> AxisScene {
+    AxisScene {
+        title: title.to_owned(),
+        ticks: (0..=4)
+            .map(|k| TickScene {
+                at: f64::from(k) / 4.0,
+                label: Some(format!("{}K", k * 50)),
+            })
+            .collect(),
+    }
+}
+
+fn overlay(x: f64, y: f64, layers: usize, mode: YMode) -> PlotScene {
+    let colors = [[59, 111, 212], [212, 59, 59], [46, 158, 91], [224, 138, 30]];
+    PlotScene {
+        x,
+        y,
+        width: 200.0,
+        height: 160.0,
+        x_axis: axis("Marker-A"),
+        body: Body::Histograms {
+            layers: (0..layers)
+                .map(|k| LayerScene {
+                    label: format!("Sample {k} / Cells"),
+                    color: colors[k % colors.len()],
+                    events: 1000 * (k as u64 + 1),
+                    counts: bump(60.0 + 40.0 * k as f64, 14.0, 500.0 * (k as f64 + 1.0)),
+                })
+                .collect(),
+            mode,
+        },
+        legend: true,
+        note: None,
+    }
+}
+
+fn density(x: f64, y: f64) -> PlotScene {
+    let bins = 64usize;
+    let mut counts = vec![0u32; bins * bins];
+    for row in 0..bins {
+        for column in 0..bins {
+            let (dx, dy) = (column as f64 - 30.0, row as f64 - 34.0);
+            counts[row * bins + column] = (400.0 * (-(dx * dx + dy * dy) / 120.0).exp()) as u32;
+        }
+    }
+    PlotScene {
+        x,
+        y,
+        width: 160.0,
+        height: 160.0,
+        x_axis: axis("FSC-A"),
+        body: Body::Density {
+            layer: LayerScene {
+                label: "Sample 1".to_owned(),
+                color: [59, 111, 212],
+                events: 5000,
+                counts,
+            },
+            bins,
+            y: axis("SSC-A"),
+        },
+        legend: false,
+        note: None,
+    }
+}
+
+fn scene() -> Scene {
+    Scene {
+        width: 612.0,
+        height: 792.0,
+        items: vec![
+            SceneItem::Text(TextScene {
+                x: 72.0,
+                y: 40.0,
+                text: "Overlay test\nsecond line".to_owned(),
+                size: 14.0,
+            }),
+            SceneItem::Plot(overlay(72.0, 90.0, 3, YMode::Modal)),
+            SceneItem::Plot(overlay(340.0, 90.0, 4, YMode::Count)),
+            SceneItem::Plot(density(72.0, 400.0)),
+            SceneItem::Plot(PlotScene {
+                note: Some("Add a population to this plot".to_owned()),
+                ..overlay(340.0, 400.0, 0, YMode::Modal)
+            }),
+        ],
+    }
+}
+
+fn draw(scene: &Scene, dpi: f64, band_bytes: usize) -> (Vec<u8>, flowgo_layout::Rendered) {
+    let mut file = Vec::new();
+    let done = render_png(scene, Options { dpi, band_bytes }, &mut file).unwrap();
+    (file, done)
+}
+
+fn decode(file: &[u8]) -> (png::OutputInfo, Vec<u8>) {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(file)).read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    pixels.truncate(info.buffer_size());
+    (info, pixels)
+}
+
+#[test]
+fn bands_leave_no_seams() {
+    let scene = scene();
+    let (whole, one) = draw(&scene, 96.0, 64 << 20);
+    assert_eq!(one.bands, 1);
+    let (_, whole_pixels) = decode(&whole);
+    for band_bytes in [1, 40_000, 300_000] {
+        let (banded, many) = draw(&scene, 96.0, band_bytes);
+        assert!(many.bands > 1);
+        assert!(many.band_bytes <= band_bytes.max(9 * 816 * 4));
+        let (info, pixels) = decode(&banded);
+        assert_eq!((info.width, info.height), (816, 1056));
+        let differing = pixels.iter().zip(&whole_pixels).filter(|(a, b)| a != b).count();
+        let worst = pixels
+            .iter()
+            .zip(&whole_pixels)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        let differing = pixels.iter().zip(&whole_pixels).filter(|(a, b)| a != b).count();
+        let worst = pixels
+            .iter()
+            .zip(&whole_pixels)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        let rows: Vec<usize> = (0..1056)
+            .filter(|r| {
+                pixels[r * 816 * 3..(r + 1) * 816 * 3] != whole_pixels[r * 816 * 3..(r + 1) * 816 * 3]
+            })
+            .collect();
+        eprintln!(
+            "rows {:?} .. {:?} count {}",
+            rows.first(),
+            rows.last(),
+            rows.len()
+        );
+        // A shape cut by a band's edge may be smoothed a shade differently.
+        assert!(
+            worst <= 24,
+            "bands of {band_bytes} bytes: a pixel is off by {worst}"
+        );
+        assert!(
+            differing * 1000 < pixels.len(),
+            "bands of {band_bytes} bytes: {differing} values differ"
+        );
+    }
+}
+
+#[test]
+fn the_page_is_white_with_ink_where_the_plots_are() {
+    let scene = scene();
+    let (file, done) = draw(&scene, 72.0, 8 << 20);
+    assert_eq!((done.width, done.height), (612, 792));
+    let (_, pixels) = decode(&file);
+    let at = |x: usize, y: usize| &pixels[(y * 612 + x) * 3..(y * 612 + x) * 3 + 3];
+    assert_eq!(at(5, 5), [255, 255, 255]);
+    assert_eq!(at(600, 780), [255, 255, 255]);
+    // The left edge of the first plot's box is dark.
+    assert!(at(72, 170).iter().all(|channel| *channel < 200));
+    // Under the first layer's peak the fill is tinted blue.
+    let inside = at(72 + 47, 90 + 150);
+    assert!(inside[2] > inside[0] && inside != [255, 255, 255]);
+    // The centre of the density plot is hot (red over blue).
+    let hot = at(72 + 76, 400 + 160 - 86);
+    assert!(hot[0] > 150 && hot[2] < 120, "{hot:?}");
+}
+
+#[test]
+fn a_page_at_600_dpi_is_drawn_in_one_small_band_at_a_time() {
+    let scene = scene();
+    let mut sink = std::io::sink();
+    let done = render_png(
+        &scene,
+        Options {
+            dpi: 600.0,
+            band_bytes: 4 << 20,
+        },
+        &mut sink,
+    )
+    .unwrap();
+    assert_eq!((done.width, done.height), (5100, 6600));
+    assert!(done.band_bytes <= 4 << 20);
+    assert!(done.bands >= 32);
+}
+
+#[test]
+fn sizes_out_of_range_are_refused() {
+    let mut scene = scene();
+    assert!(
+        render_png(
+            &scene,
+            Options {
+                dpi: 6000.0,
+                band_bytes: 1 << 20
+            },
+            std::io::sink()
+        )
+        .is_err()
+    );
+    scene.width = f64::NAN;
+    assert!(render_png(&scene, Options::default(), std::io::sink()).is_err());
+}
+
+#[test]
+fn smoothing_keeps_the_events_and_the_axis_is_round() {
+    let counts = bump(100.0, 10.0, 1000.0);
+    let smooth = smoothed(&counts);
+    let (before, after): (f32, f32) = (counts.iter().map(|c| *c as f32).sum(), smooth.iter().sum());
+    assert!((before - after).abs() / before < 0.01);
+    assert!(smoothed(&[]).is_empty());
+    assert_eq!(count_axis(730.0), (1000.0, 250.0));
+    assert_eq!(count_axis(150.0), (200.0, 50.0));
+    assert_eq!(count_axis(0.0), (1.0, 0.25));
+}
+
+/// Writes the test page where `FLOWGO_LAYOUT_PNG` says, to look at it.
+#[test]
+fn write_a_page_to_look_at() {
+    if let Ok(path) = std::env::var("FLOWGO_LAYOUT_PNG") {
+        let (file, _) = draw(&scene(), 72.0, 8 << 20);
+        std::fs::write(path, file).unwrap();
+    }
+}

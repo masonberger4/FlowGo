@@ -1,0 +1,610 @@
+//! Draws a scene to a PNG file, in a fixed amount of memory.
+//!
+//! The page is drawn in horizontal bands from the top down. A band is a
+//! strip of pixels of at most [`Options::band_bytes`]; every item that
+//! touches the band is drawn into it, the band's rows go to the PNG encoder,
+//! and the same strip is used again for the next band. The memory a
+//! drawing takes is one band and the scene, whatever the resolution.
+
+use std::io::Write;
+
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+
+use crate::model::YMode;
+use crate::scene::{AxisScene, Body, LayerScene, PlotScene, Scene, SceneItem, TextScene};
+use crate::text::Font;
+
+/// The longest side of an image, in pixels.
+pub const MAX_PIXELS: u32 = 30_000;
+
+/// How the page is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Options {
+    /// Dots per inch. 72 draws one pixel per point.
+    pub dpi: f64,
+    /// The most memory one band of pixels may take, in bytes.
+    pub band_bytes: usize,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options {
+            dpi: 300.0,
+            band_bytes: 8 << 20,
+        }
+    }
+}
+
+/// Why a page could not be drawn.
+#[derive(Debug)]
+pub enum RenderError {
+    /// The image would be larger than [`MAX_PIXELS`] on a side, or has no
+    /// size.
+    Size(String),
+    /// The file could not be written.
+    Io(std::io::Error),
+    /// The PNG encoder failed.
+    Encode(String),
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RenderError::Size(why) | RenderError::Encode(why) => f.write_str(why),
+            RenderError::Io(error) => write!(f, "The image could not be written: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+impl From<std::io::Error> for RenderError {
+    fn from(error: std::io::Error) -> RenderError {
+        RenderError::Io(error)
+    }
+}
+
+impl From<png::EncodingError> for RenderError {
+    fn from(error: png::EncodingError) -> RenderError {
+        match error {
+            png::EncodingError::IoError(error) => RenderError::Io(error),
+            other => RenderError::Encode(format!("The image could not be encoded: {other}")),
+        }
+    }
+}
+
+/// What was drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rendered {
+    /// The image's width in pixels.
+    pub width: u32,
+    /// The image's height in pixels.
+    pub height: u32,
+    /// The bands the page was drawn in.
+    pub bands: u32,
+    /// The memory of one band of pixels, in bytes.
+    pub band_bytes: usize,
+}
+
+/// Rows drawn above and below each band and thrown away. Shapes cut by the
+/// edge of the strip are smoothed a little differently there, and the spare
+/// rows keep that out of the image, so bands leave no seams.
+const SPARE_ROWS: u32 = 4;
+
+const BLACK: [u8; 3] = [0, 0, 0];
+const GREY: [u8; 3] = [110, 110, 110];
+const TICK_TEXT: f32 = 7.0;
+const TITLE_TEXT: f32 = 8.0;
+const LEGEND_ROW: f32 = 11.0;
+
+fn paint(color: [u8; 3], alpha: u8) -> Paint<'static> {
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(color[0], color[1], color[2], alpha);
+    paint.anti_alias = true;
+    paint
+}
+
+/// One band being drawn: the pixels, and the transform from page points to
+/// the band's pixels.
+struct Band<'a> {
+    pixels: &'a mut Pixmap,
+    to_pixels: Transform,
+    font: Option<&'a Font>,
+    /// Pixels per point, and the band's first row of the image.
+    scale: f32,
+    first_row: f32,
+    /// The band's top and bottom edges in points, for skipping items.
+    top: f32,
+    bottom: f32,
+}
+
+impl Band<'_> {
+    fn misses(&self, top: f32, bottom: f32) -> bool {
+        bottom < self.top || top > self.bottom
+    }
+
+    fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, color: [u8; 3], alpha: u8) {
+        if let Some(rect) = Rect::from_xywh(x, y, width, height) {
+            self.pixels
+                .fill_rect(rect, &paint(color, alpha), self.to_pixels, None);
+        }
+    }
+
+    fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: [u8; 3]) {
+        let mut path = PathBuilder::new();
+        path.move_to(from.0, from.1);
+        path.line_to(to.0, to.1);
+        if let Some(path) = path.finish() {
+            let stroke = Stroke {
+                width,
+                ..Stroke::default()
+            };
+            self.pixels
+                .stroke_path(&path, &paint(color, 255), &stroke, self.to_pixels, None);
+        }
+    }
+
+    /// Draws one line of text. `anchor` is 0 to start at `x`, 0.5 to centre
+    /// on it and 1 to end at it; `y` is the baseline. `turned` draws the
+    /// text upwards, for the title of a y axis.
+    // Every argument is a plain number of one drawing call.
+    #[allow(clippy::too_many_arguments)]
+    fn text(&mut self, text: &str, x: f32, y: f32, size: f32, anchor: f32, turned: bool, color: [u8; 3]) {
+        let Some(font) = self.font else { return };
+        let Some(path) = font.outline(text, size) else {
+            return;
+        };
+        let shift = -font.width(text, size) * anchor;
+        let place = if turned {
+            Transform::from_translate(shift, 0.0)
+                .post_rotate(-90.0)
+                .post_translate(x, y)
+        } else {
+            Transform::from_translate(x + shift, y)
+        };
+        self.pixels.fill_path(
+            &path,
+            &paint(color, 255),
+            FillRule::Winding,
+            place.post_concat(self.to_pixels),
+            None,
+        );
+    }
+
+    /// Text cut short with "..." so that it fits in `room`.
+    fn fitted(&self, text: &str, size: f32, room: f32) -> String {
+        let Some(font) = self.font else {
+            return text.to_owned();
+        };
+        if font.width(text, size) <= room {
+            return text.to_owned();
+        }
+        let mut kept: Vec<char> = text.chars().collect();
+        while !kept.is_empty() {
+            kept.pop();
+            let candidate: String = kept.iter().collect::<String>() + "...";
+            if font.width(&candidate, size) <= room {
+                return candidate;
+            }
+        }
+        String::new()
+    }
+}
+
+/// Smooths the counts of a histogram a little, as FlowJo's histograms are:
+/// each bin becomes a weighted mean of itself and two neighbours each side.
+pub fn smoothed(counts: &[u32]) -> Vec<f32> {
+    const WEIGHTS: [f32; 5] = [1.0, 4.0, 6.0, 4.0, 1.0];
+    (0..counts.len())
+        .map(|bin| {
+            let (mut sum, mut weight) = (0.0f32, 0.0f32);
+            for (offset, w) in WEIGHTS.iter().enumerate() {
+                if let Some(count) = (bin + offset).checked_sub(2).and_then(|at| counts.get(at)) {
+                    sum += *count as f32 * w;
+                    weight += w;
+                }
+            }
+            if weight > 0.0 { sum / weight } else { 0.0 }
+        })
+        .collect()
+}
+
+/// A round number at or above `peak` for the top of a count axis, and the
+/// step between its labels.
+pub fn count_axis(peak: f32) -> (f32, f32) {
+    let peak = if peak.is_finite() && peak > 0.0 { peak } else { 1.0 };
+    let power = 10f32.powf(peak.log10().floor());
+    let lead = peak / power;
+    let (top, step) = if lead <= 1.0 {
+        (1.0, 0.25)
+    } else if lead <= 2.0 {
+        (2.0, 0.5)
+    } else if lead <= 5.0 {
+        (5.0, 1.0)
+    } else {
+        (10.0, 2.5)
+    };
+    (top * power, step * power)
+}
+
+fn count_label(value: f32) -> String {
+    if value >= 1_000_000.0 {
+        format!("{}M", trimmed(value / 1_000_000.0))
+    } else if value >= 10_000.0 {
+        format!("{}K", trimmed(value / 1000.0))
+    } else {
+        trimmed(value)
+    }
+}
+
+fn trimmed(value: f32) -> String {
+    let text = format!("{value:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// A colour for a density from 0 to 1: blue through green and yellow to red.
+fn heat(level: f32) -> [u8; 3] {
+    const STOPS: [[f32; 3]; 5] = [
+        [40.0, 60.0, 200.0],
+        [30.0, 190.0, 220.0],
+        [60.0, 200.0, 80.0],
+        [245.0, 220.0, 50.0],
+        [225.0, 45.0, 40.0],
+    ];
+    let place = level.clamp(0.0, 1.0) * (STOPS.len() - 1) as f32;
+    let low = (place.floor() as usize).min(STOPS.len() - 2);
+    let share = place - low as f32;
+    let mut color = [0u8; 3];
+    for (channel, out) in color.iter_mut().enumerate() {
+        *out = (STOPS[low][channel] + (STOPS[low + 1][channel] - STOPS[low][channel]) * share).round() as u8;
+    }
+    color
+}
+
+fn legend_height(plot: &PlotScene) -> f32 {
+    if plot.legend {
+        6.0 + LEGEND_ROW * plot.layers().len() as f32
+    } else {
+        0.0
+    }
+}
+
+/// How far a plot's ticks, titles and legend reach below its box, in points.
+pub fn below_box(plot: &PlotScene) -> f64 {
+    f64::from(30.0 + legend_height(plot))
+}
+
+fn draw_histograms(band: &mut Band<'_>, plot: &PlotScene, layers: &[LayerScene], mode: YMode) -> AxisScene {
+    let (x, y, width, height) = (
+        plot.x as f32,
+        plot.y as f32,
+        plot.width as f32,
+        plot.height as f32,
+    );
+    let curves: Vec<Vec<f32>> = layers.iter().map(|layer| smoothed(&layer.counts)).collect();
+    let peaks: Vec<f32> = curves
+        .iter()
+        .map(|curve| curve.iter().copied().fold(0.0, f32::max))
+        .collect();
+    let (top, step) = match mode {
+        YMode::Count => count_axis(peaks.iter().copied().fold(0.0, f32::max)),
+        YMode::Modal => (100.0, 20.0),
+    };
+    for ((layer, curve), peak) in layers.iter().zip(&curves).zip(&peaks) {
+        if curve.is_empty() || *peak <= 0.0 {
+            continue;
+        }
+        // The top of the tallest curve stays a little under the box's edge.
+        let full = match mode {
+            YMode::Count => top,
+            YMode::Modal => *peak / 0.97,
+        };
+        let bins = curve.len() as f32;
+        let point = |bin: usize, value: f32| {
+            (
+                x + (bin as f32 + 0.5) / bins * width,
+                y + height - (value / full).clamp(0.0, 1.0) * height,
+            )
+        };
+        let mut line = PathBuilder::new();
+        let mut area = PathBuilder::new();
+        area.move_to(x, y + height);
+        area.line_to(x, point(0, curve[0]).1);
+        line.move_to(x, point(0, curve[0]).1);
+        for (bin, value) in curve.iter().enumerate() {
+            let (px, py) = point(bin, *value);
+            line.line_to(px, py);
+            area.line_to(px, py);
+        }
+        let last = point(curve.len() - 1, curve[curve.len() - 1]).1;
+        line.line_to(x + width, last);
+        area.line_to(x + width, last);
+        area.line_to(x + width, y + height);
+        area.close();
+        if let Some(area) = area.finish() {
+            band.pixels.fill_path(
+                &area,
+                &paint(layer.color, 102),
+                FillRule::Winding,
+                band.to_pixels,
+                None,
+            );
+        }
+        if let Some(line) = line.finish() {
+            let stroke = Stroke {
+                width: 1.0,
+                line_join: tiny_skia::LineJoin::Round,
+                ..Stroke::default()
+            };
+            band.pixels
+                .stroke_path(&line, &paint(layer.color, 255), &stroke, band.to_pixels, None);
+        }
+    }
+    let mut ticks = Vec::new();
+    let mut value = 0.0f32;
+    while value <= top * 1.0001 {
+        ticks.push(crate::scene::TickScene {
+            at: f64::from(value / top),
+            label: Some(count_label(value)),
+        });
+        value += step;
+    }
+    AxisScene {
+        title: match mode {
+            YMode::Count => "Count".to_owned(),
+            YMode::Modal => "Normalized To Mode".to_owned(),
+        },
+        ticks,
+    }
+}
+
+fn draw_density(band: &mut Band<'_>, plot: &PlotScene, layer: &LayerScene, bins: usize) {
+    if bins == 0 || layer.counts.len() != bins * bins {
+        return;
+    }
+    let peak = layer.counts.iter().copied().max().unwrap_or(0);
+    if peak == 0 {
+        return;
+    }
+    let scale = (peak as f32 + 1.0).ln();
+    let mut fill = Paint {
+        anti_alias: false,
+        ..Paint::default()
+    };
+    // Cells are placed on whole pixels of the page, so that neighbours
+    // share an edge exactly: no seams, and the same in every band.
+    let (x, width) = (plot.x as f32 * band.scale, plot.width as f32 * band.scale);
+    let (bottom, height) = (
+        (plot.y + plot.height) as f32 * band.scale,
+        plot.height as f32 * band.scale,
+    );
+    let column_edge = |column: usize| (x + column as f32 / bins as f32 * width).round();
+    let row_edge = |row: usize| (bottom - row as f32 / bins as f32 * height).round();
+    let (first, last) = (band.first_row, band.first_row + band.pixels.height() as f32);
+    for row in 0..bins {
+        let (top, base) = (row_edge(row + 1), row_edge(row));
+        if base <= first || top >= last || base <= top {
+            continue;
+        }
+        for column in 0..bins {
+            let count = layer.counts[row * bins + column];
+            let (left, right) = (column_edge(column), column_edge(column + 1));
+            if count == 0 || right <= left {
+                continue;
+            }
+            let color = heat((count as f32 + 1.0).ln() / scale);
+            fill.set_color_rgba8(color[0], color[1], color[2], 255);
+            if let Some(rect) = Rect::from_ltrb(left, top - first, right, base - first) {
+                band.pixels.fill_rect(rect, &fill, Transform::identity(), None);
+            }
+        }
+    }
+}
+
+fn draw_plot(band: &mut Band<'_>, plot: &PlotScene) {
+    let (x, y, width, height) = (
+        plot.x as f32,
+        plot.y as f32,
+        plot.width as f32,
+        plot.height as f32,
+    );
+    if band.misses(y - 12.0, y + height + below_box(plot) as f32) {
+        return;
+    }
+    band.rect(x, y, width, height, [255, 255, 255], 255);
+    let y_axis = match &plot.body {
+        Body::Histograms { layers, mode } => draw_histograms(band, plot, layers, *mode),
+        Body::Density { layer, bins, y } => {
+            draw_density(band, plot, layer, *bins);
+            y.clone()
+        }
+    };
+    if let Some(note) = &plot.note {
+        let note = band.fitted(note, TITLE_TEXT, width - 8.0);
+        band.text(
+            &note,
+            x + width / 2.0,
+            y + height / 2.0,
+            TITLE_TEXT,
+            0.5,
+            false,
+            GREY,
+        );
+    }
+
+    // The box, over the data so that its edge stays crisp.
+    let (right, bottom) = (x + width, y + height);
+    for (from, to) in [
+        ((x, y), (right, y)),
+        ((right, y), (right, bottom)),
+        ((right, bottom), (x, bottom)),
+        ((x, bottom), (x, y)),
+    ] {
+        band.line(from, to, 0.75, BLACK);
+    }
+
+    let ascent = band.font.map_or(TICK_TEXT * 0.7, |font| font.ascent(TICK_TEXT));
+    for tick in &plot.x_axis.ticks {
+        let at = x + tick.at.clamp(0.0, 1.0) as f32 * width;
+        let reach = if tick.label.is_some() { 4.0 } else { 2.0 };
+        band.line((at, bottom), (at, bottom + reach), 0.5, BLACK);
+        if let Some(label) = &tick.label {
+            band.text(label, at, bottom + 6.0 + ascent, TICK_TEXT, 0.5, false, BLACK);
+        }
+    }
+    let title = band.fitted(&plot.x_axis.title, TITLE_TEXT, width + 40.0);
+    band.text(
+        &title,
+        x + width / 2.0,
+        bottom + 25.0,
+        TITLE_TEXT,
+        0.5,
+        false,
+        BLACK,
+    );
+
+    let mut widest = 0.0f32;
+    for tick in &y_axis.ticks {
+        let at = bottom - tick.at.clamp(0.0, 1.0) as f32 * height;
+        let reach = if tick.label.is_some() { 4.0 } else { 2.0 };
+        band.line((x - reach, at), (x, at), 0.5, BLACK);
+        if let Some(label) = &tick.label {
+            band.text(label, x - 6.0, at + ascent / 2.0, TICK_TEXT, 1.0, false, BLACK);
+            widest = widest.max(band.font.map_or(0.0, |font| font.width(label, TICK_TEXT)));
+        }
+    }
+    let title = band.fitted(&y_axis.title, TITLE_TEXT, height + 40.0);
+    band.text(
+        &title,
+        x - 10.0 - widest,
+        y + height / 2.0,
+        TITLE_TEXT,
+        0.5,
+        true,
+        BLACK,
+    );
+
+    if plot.legend {
+        let mut row = bottom + 30.0 + 6.0;
+        for layer in plot.layers() {
+            band.rect(x, row, 8.0, 8.0, layer.color, 102);
+            for (from, to) in [
+                ((x, row), (x + 8.0, row)),
+                ((x + 8.0, row), (x + 8.0, row + 8.0)),
+                ((x + 8.0, row + 8.0), (x, row + 8.0)),
+                ((x, row + 8.0), (x, row)),
+            ] {
+                band.line(from, to, 0.75, layer.color);
+            }
+            let count = layer.events.to_string();
+            let count_width = band.font.map_or(0.0, |font| font.width(&count, TICK_TEXT));
+            let label = band.fitted(&layer.label, TICK_TEXT, width - 12.0 - count_width - 6.0);
+            band.text(&label, x + 12.0, row + 7.0, TICK_TEXT, 0.0, false, BLACK);
+            band.text(&count, right, row + 7.0, TICK_TEXT, 1.0, false, BLACK);
+            row += LEGEND_ROW;
+        }
+    }
+}
+
+fn draw_text(band: &mut Band<'_>, item: &TextScene) {
+    let size = item.size as f32;
+    let lines = item.text.lines().count().max(1) as f32;
+    let (x, y) = (item.x as f32, item.y as f32);
+    if band.misses(y - size, y + size * 1.25 * lines + size) {
+        return;
+    }
+    let ascent = band.font.map_or(size * 0.7, |font| font.ascent(size));
+    for (index, line) in item.text.lines().enumerate() {
+        band.text(
+            line,
+            x,
+            y + ascent + index as f32 * size * 1.25,
+            size,
+            0.0,
+            false,
+            BLACK,
+        );
+    }
+}
+
+/// Draws `scene` to `out` as a PNG.
+///
+/// The image is the page at [`Options::dpi`] on white. Memory use is one
+/// band of at most [`Options::band_bytes`] (and never less than nine rows
+/// of pixels), plus the scene.
+pub fn render_png<W: Write>(scene: &Scene, options: Options, out: W) -> Result<Rendered, RenderError> {
+    let per_point = options.dpi / 72.0;
+    let size = |points: f64| -> Result<u32, RenderError> {
+        let pixels = (points * per_point).round();
+        if pixels.is_finite() && pixels >= 1.0 && pixels <= f64::from(MAX_PIXELS) {
+            Ok(pixels as u32)
+        } else {
+            Err(RenderError::Size(format!(
+                "The image would be {pixels:.0} pixels on a side. FlowGo draws images of 1 to {MAX_PIXELS} pixels; choose fewer dots per inch."
+            )))
+        }
+    };
+    let (width, height) = (size(scene.width)?, size(scene.height)?);
+    let row_bytes = width as usize * 4;
+    let band_rows = (options.band_bytes / row_bytes)
+        .saturating_sub(2 * SPARE_ROWS as usize)
+        .clamp(1, height as usize) as u32;
+    let mut pixels = Pixmap::new(width, band_rows + 2 * SPARE_ROWS)
+        .ok_or_else(|| RenderError::Size("The image has no size.".to_owned()))?;
+    let font = Font::embedded();
+
+    let mut encoder = png::Encoder::new(out, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let per_metre = (options.dpi / 0.0254).round() as u32;
+    encoder.set_pixel_dims(Some(png::PixelDimensions {
+        xppu: per_metre,
+        yppu: per_metre,
+        unit: png::Unit::Meter,
+    }));
+    let mut writer = encoder.write_header()?;
+    let mut stream = writer.stream_writer()?;
+
+    let scale = per_point as f32;
+    let mut rgb = vec![0u8; width as usize * band_rows as usize * 3];
+    let mut bands = 0u32;
+    let mut first_row = 0u32;
+    while first_row < height {
+        let rows = band_rows.min(height - first_row);
+        pixels.fill(Color::WHITE);
+        let mut band = Band {
+            pixels: &mut pixels,
+            to_pixels: Transform::from_scale(scale, scale)
+                .post_translate(0.0, (SPARE_ROWS as f32) - first_row as f32),
+            font: font.as_ref(),
+            scale,
+            first_row: first_row as f32 - SPARE_ROWS as f32,
+            top: (first_row as f32 - SPARE_ROWS as f32) / scale,
+            bottom: (first_row + rows + SPARE_ROWS) as f32 / scale,
+        };
+        for item in &scene.items {
+            match item {
+                SceneItem::Plot(plot) => draw_plot(&mut band, plot),
+                SceneItem::Text(text) => draw_text(&mut band, text),
+            }
+        }
+        // The page is white and opaque, so the colours are stored as drawn.
+        let skip = SPARE_ROWS as usize * row_bytes;
+        let drawn = &pixels.data()[skip..skip + rows as usize * row_bytes];
+        let packed = &mut rgb[..rows as usize * width as usize * 3];
+        for (from, to) in drawn.chunks_exact(4).zip(packed.chunks_exact_mut(3)) {
+            to.copy_from_slice(&from[..3]);
+        }
+        stream.write_all(packed)?;
+        first_row += rows;
+        bands += 1;
+    }
+    stream.finish()?;
+    writer.finish()?;
+    Ok(Rendered {
+        width,
+        height,
+        bands,
+        band_bytes: (band_rows + 2 * SPARE_ROWS) as usize * row_bytes,
+    })
+}
