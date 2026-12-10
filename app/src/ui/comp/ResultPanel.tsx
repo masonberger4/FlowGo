@@ -4,7 +4,7 @@ import { useAppState } from "../../state/store";
 import { WarningIcon } from "../icons";
 import { TrashIcon } from "./icons";
 import { MatrixTable } from "./MatrixTable";
-import { describeMatrix, matrixSpectra, previewSpectra, rowTints } from "./series";
+import { describeMatrix, matrixSpectra, percent, previewSpectra, rowTints } from "./series";
 import { SpectrumChart } from "./SpectrumChart";
 
 const count = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
@@ -128,7 +128,7 @@ function Preview({ comp, state }: { comp: CompStore; state: CompState }) {
         <p className="comp-glow-line">
           Autofluorescence: {count(glow.signatures.length, "signature", "signatures")} found in{" "}
           {count(glow.events, "unstained event", "unstained events")}
-          {glow.explained !== null && `, describing ${Math.round(glow.explained * 100)}% of their light`}. Each is
+          {glow.explained !== null && `, describing ${percent(glow.explained)}% of their light`}. Each is
           unmixed as a signal of its own, so it no longer adds to the stains.
         </p>
       )}
@@ -172,7 +172,7 @@ function Stored({ comp, state, stored }: { comp: CompStore; state: CompState; st
           title={chosen.length === 0 ? "Select samples in the sample list first" : undefined}
           onClick={() => void comp.assign(stored.id, chosen)}
         >
-          Apply to the {count(chosen.length, "selected sample", "selected samples")}
+          {chosen.length === 0 ? "Apply to the selected samples" : `Apply to the ${count(chosen.length, "selected sample", "selected samples")}`}
         </button>
         <button
           type="button"

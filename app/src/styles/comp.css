@@ -104,8 +104,8 @@
   overflow-y: auto;
 }
 
-.comp-side input:not([type="checkbox"]),
-.comp-side select,
+.comp-control-fields input,
+.comp-control-fields select,
 .comp-apply input,
 .comp-apply select {
   height: 28px;
@@ -117,8 +117,8 @@
   user-select: text;
 }
 
-.comp-side input:focus-visible,
-.comp-side select:focus-visible,
+.comp-control-fields input:focus-visible,
+.comp-control-fields select:focus-visible,
 .comp-apply input:focus-visible,
 .comp-apply select:focus-visible {
   outline: 0;
