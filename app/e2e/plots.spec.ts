@@ -386,6 +386,55 @@ test("draws a range gate on a histogram and changes its ends", async ({ page }) 
   expect(wider?.count).toBeGreaterThan(made?.count ?? 0);
 });
 
+test("offers a sample's compensated parameters on the axes, and gates on them", async ({ page }) => {
+  const x = page.getByLabel("X axis parameter");
+  const y = page.getByLabel("Y axis parameter");
+  await expect(x.locator("option")).toHaveCount(PARAMETERS.length);
+
+  // A matrix for the small sample only: its results are parameters after the file's own.
+  const stains = PARAMETERS.filter((parameter) => parameter.label !== "");
+  const detectors = stains.map((parameter) => parameter.name);
+  await engine(page.request, "comp.apply", {
+    matrix: {
+      name: "Browser test matrix",
+      spectral: false,
+      detectors,
+      outputs: stains.map((parameter) => ({ detector: parameter.name, label: parameter.label })),
+      values: [1, 0.08, 0, 0.05, 1, 0, 0, 0.02, 1],
+    },
+    samples: [small],
+  });
+  // The matrix was given behind the interface's back, so it is told to look again.
+  await page.reload();
+  await showSample(page, /Synthetic 20K/);
+  await expect(x.locator("option")).toHaveCount(PARAMETERS.length + stains.length);
+  const valueOf = async (name: string) => (await x.locator("option", { hasText: name }).first().getAttribute("value")) ?? "";
+  await x.selectOption(await valueOf("Comp-B530-A"));
+  await y.selectOption(await valueOf("Comp-R670-A"));
+  await expect(painted(page)).toHaveAttribute("data-painted", "Comp-B530-A|Comp-R670-A");
+  await page.mouse.move(4, 4);
+  await expect(page.locator(".plot-foot")).toContainText(/^20,000 events · Comp-B530-A biexponential/);
+  expect((await dataColours(page)).pixels).toBeGreaterThan(1000);
+
+  // A gate drawn there is on the compensated parameters, and it counts.
+  const at = await plotPoint(page);
+  await page.getByRole("radio", { name: "Rectangle gate" }).click();
+  await drag(page, at(0.55, 0.55), at(0.95, 0.95));
+  await expect(page.getByLabel("Gate name")).toHaveValue("Comp-B530-A, Comp-R670-A subset");
+  await nameGate(page, "CD3+ CD4+");
+  const gate = (await tree(page)).find((population) => population.name === "CD3+ CD4+");
+  expect(gate?.kind).toBe("rectangle");
+  expect(gate?.count).toBeGreaterThan(1000);
+
+  // A sample without the matrix does not have them: its plot goes back to the usual axes.
+  await showSample(page, /Synthetic 1M/);
+  await expect(x.locator("option")).toHaveCount(PARAMETERS.length);
+  await expect(painted(page)).toHaveAttribute("data-painted", "FSC-A|SSC-A");
+  // And the choice is remembered for the samples that do.
+  await showSample(page, /Synthetic 20K/);
+  await expect(painted(page)).toHaveAttribute("data-painted", "Comp-B530-A|Comp-R670-A");
+});
+
 test("redraws a million events well inside a tenth of a second", async ({ page }, info) => {
   await showSample(page, /Synthetic 1M/);
   await expect(page.locator(".plot-foot")).toContainText("1,000,000 events");

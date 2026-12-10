@@ -251,14 +251,26 @@
   width: 190px;
 }
 
-/* What the tool in hand does, at the end of the line under the plot. */
+/* The line under the plot stays one line high whatever it says, so that
+   picking a tool or pointing at the plot never moves the plot. */
+.plot-foot {
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.plot-foot > span:first-child {
+  flex: none;
+}
+
+/* What the tool in hand does, at the end of that line. */
 .plot-hint {
+  flex: 0 1 auto;
+  min-width: 0;
   margin-left: auto;
   padding-left: 16px;
   color: var(--text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .axis-pick > .axis-pick {

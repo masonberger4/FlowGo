@@ -51,9 +51,9 @@ const rounded = (value: number, digits: number): number => Number(value.toFixed(
  * Settings to start from when an axis changes to another kind of scale: the
  * same top as now, and FlowJo's usual shape below it.
  */
-export function startingScale(type: ScaleType, axis: Axis, range: number): ScaleSpec {
+export function startingScale(type: ScaleType, axis: Axis): ScaleSpec {
   if (axis.scale.type === type) return axis.scale;
-  const top = axis.max > 0 ? axis.max : range > 0 ? range : 262144;
+  const top = axis.max > 0 ? axis.max : 262144;
   switch (type) {
     case "linear":
       return { type, min: 0, max: top };
@@ -81,14 +81,12 @@ export interface ScaleEditorProps {
   /** "X" or "Y". */
   side: string;
   axis: Axis;
-  /** The parameter's range in the file, for a top to start from. */
-  range: number;
   /** Null goes back to FlowGo's default for the parameter. */
   onApply: (scale: ScaleSpec | null, all: boolean) => void;
   onClose: () => void;
 }
 
-export function ScaleEditor({ side, axis, range, onApply, onClose }: ScaleEditorProps) {
+export function ScaleEditor({ side, axis, onApply, onClose }: ScaleEditorProps) {
   const [type, setType] = useState<ScaleType>(axis.scale.type);
   const [values, setValues] = useState(() => fieldsOf(axis.scale));
   const [all, setAll] = useState(false);
@@ -116,7 +114,7 @@ export function ScaleEditor({ side, axis, range, onApply, onClose }: ScaleEditor
 
   const choose = (next: ScaleType) => {
     setType(next);
-    setValues(fieldsOf(startingScale(next, axis, range)));
+    setValues(fieldsOf(startingScale(next, axis)));
     setProblem(null);
   };
 

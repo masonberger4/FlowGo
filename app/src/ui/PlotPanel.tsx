@@ -1,7 +1,7 @@
 import "../plot/plot.css";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { decodePlot, type PlotFrame } from "../engine/frame";
-import { errorMessage, type Panel, type PanelParameter, type PopulationRow, type SampleRow } from "../engine/types";
+import { errorMessage, type PopulationRow, type SampleRow, type ScaleRow } from "../engine/types";
 import { defaultAxes, scaleName } from "../plot/axes";
 import { GateNamer } from "../plot/GateNamer";
 import { ToolIcon } from "../plot/icons";
@@ -12,7 +12,7 @@ import { editsOf, freshName, type PlotAxes, type PlotGate, plotGates, type Shape
 import { useAppState, useStore } from "../state/store";
 import { childrenOf } from "../state/tree";
 
-function parameterTitle(parameter: PanelParameter): string {
+function parameterTitle(parameter: { name: string; label?: string }): string {
   return parameter.label && parameter.label !== parameter.name
     ? `${parameter.name} · ${parameter.label}`
     : parameter.name;
@@ -67,9 +67,12 @@ type Loaded =
 function Plot({ sample }: { sample: SampleRow }) {
   const store = useStore();
   const { workspace, view, picked, tree } = useAppState();
-  const [panel, setPanel] = useState<{ id: string; value: Panel } | null>(null);
-  // The axes are remembered per panel, so stepping through a plate keeps them.
-  const [axes, setAxes] = useState<Record<string, [number, number]>>({});
+  // What can go on an axis: the file's parameters, then the compensated or
+  // unmixed ones of the sample's matrix. The list is the sample's own.
+  const [listed, setListed] = useState<{ sample: number; rows: ScaleRow[] } | null>(null);
+  // The axes are remembered per panel and by name, so stepping through a
+  // plate keeps them wherever the next sample has parameters of those names.
+  const [axes, setAxes] = useState<Record<string, [string, string]>>({});
   const [loaded, setLoaded] = useState<Loaded>({ state: "idle" });
   const [probe, setProbe] = useState<Probe | null>(null);
   const [kind, setKind] = useState<PlotKind>("density");
@@ -81,12 +84,11 @@ function Plot({ sample }: { sample: SampleRow }) {
   const [editing, setEditing] = useState<0 | 1 | null>(null);
 
   useEffect(() => {
-    if (panel?.id === sample.panel) return;
     let stale = false;
     store.host
-      .call<Panel>("panel.get", { id: sample.panel })
-      .then((value) => {
-        if (!stale) setPanel({ id: sample.panel, value });
+      .call<ScaleRow[]>("scales.list", { sample: sample.id })
+      .then((rows) => {
+        if (!stale) setListed({ sample: sample.id, rows });
       })
       .catch((error: unknown) => {
         if (!stale) setLoaded({ state: "failed", message: errorMessage(error) });
@@ -94,15 +96,23 @@ function Plot({ sample }: { sample: SampleRow }) {
     return () => {
       stale = true;
     };
-  }, [store, sample.panel, panel?.id]);
+    // The revision is here because a matrix given to the sample adds parameters.
+  }, [store, sample.id, workspace.revision]);
 
-  const parameters = panel?.id === sample.panel ? panel.value.parameters : null;
-  const chosen = useMemo(
-    () => (parameters === null ? null : (axes[sample.panel] ?? defaultAxes(parameters))),
-    [parameters, axes, sample.panel],
-  );
-  const x = chosen?.[0];
-  const y = chosen?.[1];
+  // Until the sample's own list arrives, the last one stands in the pickers,
+  // but nothing is asked of the engine with it.
+  const parameters = listed?.rows ?? null;
+  const known = listed !== null && listed.sample === sample.id;
+  const chosen = useMemo<[number, number] | null>(() => {
+    if (parameters === null || parameters.length === 0) return null;
+    const usual = defaultAxes(parameters);
+    const remembered = axes[sample.panel];
+    const at = (axis: 0 | 1): number =>
+      parameters.find((row) => row.name === remembered?.[axis])?.index ?? parameters[usual[axis]]?.index ?? 0;
+    return [at(0), at(1)];
+  }, [parameters, axes, sample.panel]);
+  const x = known ? chosen?.[0] : undefined;
+  const y = known ? chosen?.[1] : undefined;
   // Dot, density and contour are drawn from one grid; a histogram is its own request.
   const single = kind === "histogram";
 
@@ -135,8 +145,9 @@ function Plot({ sample }: { sample: SampleRow }) {
   useEffect(() => setPending(null), [sample.id, x, y, single, view]);
 
   const choose = (axis: 0 | 1, index: number) => {
-    if (chosen === null) return;
-    const next: [number, number] = axis === 0 ? [index, chosen[1]] : [chosen[0], index];
+    if (chosen === null || parameters === null) return;
+    const name = (at: number) => parameters.find((row) => row.index === at)?.name ?? "";
+    const next: [string, string] = axis === 0 ? [name(index), name(chosen[1])] : [name(chosen[0]), name(index)];
     setAxes((current) => ({ ...current, [sample.panel]: next }));
   };
 
@@ -229,8 +240,8 @@ function Plot({ sample }: { sample: SampleRow }) {
                       value={chosen[side]}
                       onChange={(event) => choose(side, Number(event.target.value))}
                     >
-                      {parameters.map((parameter, at) => (
-                        <option key={parameter.name} value={at}>
+                      {parameters.map((parameter) => (
+                        <option key={parameter.index} value={parameter.index}>
                           {parameterTitle(parameter)}
                         </option>
                       ))}
@@ -252,7 +263,6 @@ function Plot({ sample }: { sample: SampleRow }) {
                         <ScaleEditor
                           side={name}
                           axis={axis}
-                          range={parameters[axis.index]?.range ?? 0}
                           onApply={(scale, all) => void store.setScale(axis.index, scale, all)}
                           onClose={closeEditor}
                         />
