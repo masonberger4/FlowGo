@@ -1,0 +1,85 @@
+//! The Tauri window and its one command.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use flowgo_app::{AppError, Reply, Session, SessionConfig, WORKSPACE_EXTENSION, dispatch};
+use tauri::Manager;
+use tauri::ipc::Response;
+
+/// Runs one engine command for the interface.
+///
+/// The work is done off the window's thread, so the window keeps
+/// responding while a large file is read. JSON replies arrive in the
+/// interface as values and frames as an `ArrayBuffer`.
+#[tauri::command]
+async fn engine(
+    session: tauri::State<'_, Arc<Session>>,
+    command: String,
+    args: serde_json::Value,
+) -> Result<Response, AppError> {
+    let session = Arc::clone(&session);
+    let reply = tauri::async_runtime::spawn_blocking(move || dispatch(&session, &command, args))
+        .await
+        .map_err(|e| AppError::internal(format!("The engine did not finish the command: {e}")))??;
+    Ok(match reply {
+        Reply::Json(value) => Response::new(value.to_string()),
+        Reply::Frame(frame) => Response::new(frame.to_bytes()),
+    })
+}
+
+/// The workspace FlowGo was started with, as when a workspace file is
+/// double-clicked.
+fn launch_workspace() -> Option<PathBuf> {
+    std::env::args_os().skip(1).map(PathBuf::from).find(|path| {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(WORKSPACE_EXTENSION))
+    })
+}
+
+/// Records faults in a log file beside FlowGo's settings. The app has no
+/// console on Windows, so without this a fault would leave no trace.
+fn log_faults(dir: &Path) {
+    let log = dir.join("faults.log");
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log) {
+            let _ = writeln!(file, "FlowGo {}: {info}", env!("CARGO_PKG_VERSION"));
+        }
+        before(info);
+    }));
+}
+
+/// Opens the window and runs until it is closed.
+pub fn run() -> ExitCode {
+    let result = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // Settings, the fault log and the event cache live in the
+            // user's local app data, which is on a local drive.
+            let dir = app.path().app_local_data_dir()?;
+            fs::create_dir_all(&dir)?;
+            log_faults(&dir);
+
+            let session = Session::new(SessionConfig::under(&dir));
+            if let Some(path) = launch_workspace() {
+                // A workspace that does not open leaves the start screen,
+                // where it can be tried again and the reason is shown.
+                let _ = session.open_workspace(&path);
+            }
+            app.manage(Arc::new(session));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![engine])
+        .run(tauri::generate_context!());
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("FlowGo could not start: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
