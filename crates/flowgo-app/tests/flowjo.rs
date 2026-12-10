@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use flowgo_app::{Reply, Session, SessionConfig, dispatch};
 use flowgo_fcs::FcsFile;
 use flowgo_wsp::{
-    AxisTransform, GateDef, GateDimension, GateShape, NodeSpans, ParameterName, PopulationKind,
-    PopulationNode, Sample, Span, TransformDef, Workspace, read_file, write_new,
+    AxisTransform, Criterion, GateDef, GateDimension, GateShape, Group, NodeSpans, ParameterName,
+    PopulationKind, PopulationNode, Sample, Span, TransformDef, Workspace, read_file, write_new,
 };
 use serde_json::{Value, json};
 
@@ -591,4 +591,238 @@ fn a_flowjo_file_that_is_gone_means_the_workspace_is_written_whole() {
         written.samples[0].populations[2].kind,
         PopulationKind::Not(vec!["Cells/Low".into()])
     );
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+fn setting<'a>(group: &'a Group, key: &str) -> &'a str {
+    group
+        .settings
+        .iter()
+        .find(|(name, _)| name == key)
+        .map_or("", |(_, value)| value.as_str())
+}
+
+/// A plate like [`plate`] whose workspace also has two groups: "Treated"
+/// with the first sample put in by hand and a gate of its own, and
+/// "Controls" with a rule and the second sample.
+fn grouped_plate(name: &str) -> (PathBuf, PathBuf) {
+    let dir = scratch(name);
+    let data = dir.join("fcs");
+    fs::create_dir_all(&data).unwrap();
+    let mut workspace = Workspace::default();
+    let mut keywords = BTreeMap::new();
+    for (number, file) in [FIRST, SECOND].into_iter().enumerate() {
+        fs::copy(fixture(file), data.join(file)).unwrap();
+        let (sample, copied) = flowjo_sample(&(number + 1).to_string(), &data.join(file));
+        keywords.insert(sample.id.clone(), copied);
+        workspace.samples.push(sample);
+    }
+    workspace.groups.push(Group {
+        name: "Treated".into(),
+        settings: pairs(&[
+            ("name", "Treated"),
+            ("live", "1"),
+            ("role", "ws.group.dlog.undefined"),
+            ("key", ""),
+            ("synchronized", "1"),
+            ("foreground", "#0000D0"),
+            ("fontStyle", "plain"),
+        ]),
+        sample_ids: vec!["1".into()],
+        manually_included: vec!["1".into()],
+        populations: vec![workspace.samples[0].populations[0].clone()],
+        ..Group::default()
+    });
+    workspace.groups.push(Group {
+        name: "Controls".into(),
+        settings: pairs(&[
+            ("name", "Controls"),
+            ("live", "1"),
+            ("role", "ws.group.dlog.compensation"),
+            ("key", ""),
+            ("synchronized", "0"),
+            ("foreground", "#bc1900"),
+            ("fontStyle", "bold"),
+        ]),
+        criteria: vec![Criterion {
+            connector: "And".into(),
+            keyword: "$FIL".into(),
+            function: "Contains".into(),
+            value: "cytek".into(),
+        }],
+        sample_ids: vec!["2".into()],
+        ..Group::default()
+    });
+    let wsp = dir.join("Grouped plate.wsp");
+    let mut out = Vec::new();
+    write_new(&workspace, |sample| keywords[&sample.id].clone(), &mut out).unwrap();
+    fs::write(&wsp, out).unwrap();
+    (dir, wsp)
+}
+
+fn group_named<'a>(groups: &'a Value, name: &str) -> &'a Value {
+    groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["name"] == name)
+        .unwrap_or_else(|| panic!("no group {name}"))
+}
+
+#[test]
+fn groups_come_in_with_a_flowjo_workspace_and_go_back_out() {
+    let (dir, wsp) = grouped_plate("groups");
+    let s = session(&dir);
+    let report = call(
+        &s,
+        "flowjo.import",
+        json!({ "path": wsp, "target": dir.join("w.flowgo") }),
+    );
+    assert_eq!(report["groups"], 2);
+    let sample_of = |wsp_id: &str| {
+        report["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|link| link["wsp"] == wsp_id)
+            .unwrap()["sample"]
+            .as_u64()
+            .unwrap()
+    };
+    let (first, second) = (sample_of("1"), sample_of("2"));
+
+    // "All Samples" is FlowJo's own; the two others are FlowGo groups now.
+    let groups = call(&s, "groups.list", json!({}));
+    assert_eq!(groups.as_array().unwrap().len(), 2);
+    let treated = group_named(&groups, "Treated");
+    assert_eq!(treated["members"], json!([first]));
+    assert_eq!(treated["gates"], 1);
+    assert_eq!(treated["colour"], "#0000d0");
+    assert_eq!(treated["synchronized"], true);
+    let controls = group_named(&groups, "Controls");
+    assert_eq!(controls["members"], json!([second]));
+    assert_eq!(controls["criteria"][0]["keyword"], "$FIL");
+    assert_eq!(controls["criteria"][0]["test"], "contains");
+    let (treated, controls) = (treated["id"].as_u64().unwrap(), controls["id"].as_u64().unwrap());
+
+    // Untouched groups go back exactly as FlowJo wrote them.
+    call(&s, "flowjo.save", json!({ "path": dir.join("same.wsp") }));
+    assert_eq!(fs::read(dir.join("same.wsp")).unwrap(), fs::read(&wsp).unwrap());
+
+    call(
+        &s,
+        "groups.add_samples",
+        json!({ "group": treated, "samples": [second] }),
+    );
+    call(
+        &s,
+        "groups.update",
+        json!({ "group": controls, "name": "Reference" }),
+    );
+    call(
+        &s,
+        "groups.create",
+        json!({ "name": "Made here", "live": false, "samples": [first], "colour": "#00aa00" }),
+    );
+    let saved = call(&s, "flowjo.save", json!({ "path": dir.join("edited.wsp") }));
+    assert_eq!(saved["notes"], json!([]));
+    let back = read_file(dir.join("edited.wsp")).unwrap();
+    let names: Vec<&str> = back.groups.iter().map(|group| group.name.as_str()).collect();
+    assert_eq!(names, ["All Samples", "Treated", "Reference", "Made here"]);
+    let treated_back = back.group("Treated").unwrap();
+    assert_eq!(treated_back.sample_ids, ["1", "2"]);
+    assert_eq!(treated_back.manually_included, ["1", "2"]);
+    assert_eq!(treated_back.populations.len(), 1);
+    assert_eq!(setting(treated_back, "foreground"), "#0000D0");
+    let reference = back.group("Reference").unwrap();
+    assert_eq!(reference.sample_ids, ["2"]);
+    assert_eq!(reference.criteria.len(), 1);
+    assert_eq!(reference.criteria[0].function, "Contains");
+    assert_eq!(setting(reference, "role"), "ws.group.dlog.compensation");
+    let made = back.group("Made here").unwrap();
+    assert_eq!(made.sample_ids, ["1"]);
+    assert_eq!(made.manually_included, ["1"]);
+    assert_eq!(setting(made, "live"), "0");
+    assert_eq!(setting(made, "foreground"), "#00aa00");
+    // The samples and their gates are as they were.
+    assert_eq!(back.samples.len(), 2);
+    assert_eq!(names_of_all(&back), names_of_all(&read_file(&wsp).unwrap()));
+
+    // A group removed in FlowGo is not in the next save, and what FlowGo
+    // wrote reads back into the same groups.
+    call(&s, "groups.remove", json!({ "group": treated }));
+    call(&s, "flowjo.save", json!({ "path": dir.join("fewer.wsp") }));
+    let back = read_file(dir.join("fewer.wsp")).unwrap();
+    let names: Vec<&str> = back.groups.iter().map(|group| group.name.as_str()).collect();
+    assert_eq!(names, ["All Samples", "Reference", "Made here"]);
+
+    // Undo takes the groups back with the import.
+    for _ in 0..5 {
+        call(&s, "history.undo", json!({}));
+    }
+    assert_eq!(call(&s, "groups.list", json!({})), json!([]));
+}
+
+fn names_of_all(workspace: &Workspace) -> Vec<Vec<&str>> {
+    workspace.samples.iter().map(names).collect()
+}
+
+#[test]
+fn groups_made_in_flowgo_are_written_whole() {
+    let dir = scratch("whole-groups");
+    let s = session(&dir);
+    call(&s, "workspace.create", json!({ "path": dir.join("w.flowgo") }));
+    let added = call(
+        &s,
+        "samples.add",
+        json!({ "paths": [fixture(FIRST), fixture(SECOND)] }),
+    );
+    let first = added["added"][0].as_u64().unwrap();
+    let file = FcsFile::open(fixture(FIRST)).unwrap();
+    let (x0, x1) = (quantile(&file, 0, 0.2), quantile(&file, 0, 0.8));
+    let (y0, y1) = (quantile(&file, 1, 0.2), quantile(&file, 1, 0.8));
+    call(
+        &s,
+        "gates.add",
+        json!({ "sample": first, "name": "Cells",
+                "gate": { "type": "polygon", "x": 0, "y": 1, "vertices": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] } }),
+    );
+    let group = call(
+        &s,
+        "groups.create",
+        json!({ "name": "Picked", "live": false, "samples": [first] }),
+    )["ids"][0]
+        .as_u64()
+        .unwrap();
+    call(&s, "groups.apply", json!({ "group": group, "from": first }));
+
+    call(&s, "flowjo.save", json!({ "path": dir.join("w.wsp") }));
+    let back = read_file(dir.join("w.wsp")).unwrap();
+    let names: Vec<&str> = back.groups.iter().map(|group| group.name.as_str()).collect();
+    assert_eq!(names, ["All Samples", "Picked"]);
+    assert_eq!(back.groups[0].sample_ids, ["1", "2"]);
+    let picked = &back.groups[1];
+    assert_eq!(picked.sample_ids, ["1"]);
+    assert_eq!(picked.populations.len(), 1);
+    assert_eq!(picked.populations[0].name, "Cells");
+
+    // And FlowGo reads its own file back into the same group.
+    let again = scratch("whole-groups-again");
+    let s = session(&again);
+    let report = call(
+        &s,
+        "flowjo.import",
+        json!({ "path": dir.join("w.wsp"), "target": again.join("w.flowgo"),
+                "folders": [fixture(FIRST).parent().unwrap()] }),
+    );
+    assert_eq!(report["groups"], 1);
+    let groups = call(&s, "groups.list", json!({}));
+    assert_eq!(groups[0]["name"], "Picked");
+    assert_eq!(groups[0]["members"].as_array().unwrap().len(), 1);
+    assert_eq!(groups[0]["gates"], 1);
 }
