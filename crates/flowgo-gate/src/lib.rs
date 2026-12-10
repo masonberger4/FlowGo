@@ -79,7 +79,8 @@
 //! * Polygon gates on linear axes and on a biexponential x axis, nested
 //!   three deep, at the default resolution of 256.
 //! * Counts and frequencies.
-//! * The geometric mean of a parameter on a biexponential scale.
+//! * The geometric mean of a parameter on a biexponential scale, digit for
+//!   digit ([`flowjo_stored_value`]).
 //!
 //! Implemented from FlowJo's file format and documentation but **not yet
 //! checked against FlowJo**, because no workspace on hand contains them:
@@ -139,7 +140,7 @@ pub use grid::in_flowjo_polygon;
 pub use mask::EventMask;
 pub use scale::{BIEX_CHANNELS, BiexSettings, BiexTable, FLOWJO_RESOLUTION, MAX_RESOLUTION, Scale};
 pub use source::{Columns, EventSource};
-pub use stats::{StatOptions, StatRequest, Statistic};
+pub use stats::{StatOptions, StatRequest, Statistic, flowjo_stored_value};
 pub use transform::{
     ArcsinhScale, ArcsinhSettings, Hyperlog, HyperlogSettings, LogScale, LogSettings, Logicle,
     LogicleSettings,
