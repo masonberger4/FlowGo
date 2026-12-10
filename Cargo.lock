@@ -1002,6 +1002,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowgo-image"
+version = "0.1.0"
+
+[[package]]
 name = "flowgo-journal"
 version = "0.1.0"
 dependencies = [
