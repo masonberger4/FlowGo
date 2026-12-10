@@ -164,15 +164,15 @@ pub struct StatReply {
 
 /// What the engine needs of one sample to gate and plot it, copied out of
 /// the workspace so that the lock can be let go.
-struct Sampled {
-    id: u64,
+pub(crate) struct Sampled {
+    pub(crate) id: u64,
     /// The sample's key in the stored model: its id as text.
-    key: String,
-    record: SampleRecord,
+    pub(crate) key: String,
+    pub(crate) record: SampleRecord,
     panel: Arc<PanelRecord>,
     /// The parameter names, by position: the file's own, then the results
     /// of the sample's matrix.
-    names: Vec<String>,
+    pub(crate) names: Vec<String>,
     /// The sample's matrix, ready to apply, when it has one that fits it.
     unmixer: Option<Unmixer>,
     /// What stands behind each result of the matrix, in the order of the
@@ -184,9 +184,9 @@ struct Sampled {
     rescale: f64,
     revision: u64,
     /// The stored populations and scales, when the sample has any.
-    def: Option<TreeDef>,
+    pub(crate) def: Option<TreeDef>,
     /// The stored tree on this sample's parameter positions.
-    resolved: Resolved,
+    pub(crate) resolved: Resolved,
 }
 
 /// A compensated or unmixed parameter: a result of the sample's matrix.
@@ -199,7 +199,7 @@ struct Derived {
 }
 
 impl Sampled {
-    fn of(open: &Open, sample: u64) -> Result<Sampled, AppError> {
+    pub(crate) fn of(open: &Open, sample: u64) -> Result<Sampled, AppError> {
         let record = open
             .samples
             .get(&sample)
@@ -271,7 +271,7 @@ impl Sampled {
         }
     }
 
-    fn check(&self, position: usize) -> Result<(), AppError> {
+    pub(crate) fn check(&self, position: usize) -> Result<(), AppError> {
         if position < self.names.len() {
             Ok(())
         } else {
@@ -284,7 +284,7 @@ impl Sampled {
     }
 
     /// The first position of the parameter of this name.
-    fn position(&self, name: &str) -> Option<ParameterId> {
+    pub(crate) fn position(&self, name: &str) -> Option<ParameterId> {
         self.names.iter().position(|other| other == name)
     }
 
@@ -313,7 +313,7 @@ impl Sampled {
         })
     }
 
-    fn explain(&self, why: &Unresolved) -> String {
+    pub(crate) fn explain(&self, why: &Unresolved) -> String {
         let named = |id: PopulationId| {
             self.def
                 .as_ref()
@@ -364,7 +364,7 @@ fn gate_report(open: &Open, step: Option<Step>) -> Result<GateReport, AppError> 
 
 /// Runs the commands as one step: alone when there is one, so that it keeps
 /// its own label, and as a batch otherwise.
-fn execute(
+pub(crate) fn execute(
     open: &mut Open,
     mut commands: Vec<Box<dyn Command + Send>>,
     label: String,
@@ -389,7 +389,7 @@ fn execute(
 }
 
 impl Session {
-    fn sampled(&self, sample: u64) -> Result<Sampled, AppError> {
+    pub(crate) fn sampled(&self, sample: u64) -> Result<Sampled, AppError> {
         let guard = self.lock();
         let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
         Sampled::of(open, sample)
@@ -410,7 +410,7 @@ impl Session {
 
     /// The scale the parameter at `position` is shown on, and whether it is
     /// stored for the sample.
-    fn scale_at(&self, sample: &Sampled, position: usize) -> Result<(Scale, bool), AppError> {
+    pub(crate) fn scale_at(&self, sample: &Sampled, position: usize) -> Result<(Scale, bool), AppError> {
         sample.check(position)?;
         match sample.resolved.scales.get(position) {
             Some(scale) => Ok((scale.clone(), true)),
@@ -421,7 +421,7 @@ impl Session {
     /// The commands that store FlowGo's default scale for each of the
     /// parameters that has no stored one. A gate counts on its axes' scales,
     /// so they are stored with the first gate drawn on them.
-    fn store_scales(
+    pub(crate) fn store_scales(
         &self,
         sample: &Sampled,
         positions: &[usize],
@@ -447,7 +447,7 @@ impl Session {
     }
 
     /// The sample's events for the parameters `wanted`, through the cache.
-    fn source(&self, sample: &Sampled, wanted: &[ParameterId]) -> Result<CacheSource, AppError> {
+    pub(crate) fn source(&self, sample: &Sampled, wanted: &[ParameterId]) -> Result<CacheSource, AppError> {
         let record = &sample.record;
         let path = Path::new(&record.path);
         if !path.is_file() {
@@ -478,7 +478,11 @@ impl Session {
 
     /// The sample's gates evaluated, and its events for the gates'
     /// parameters and `extra`. After an edit only what changed is computed.
-    fn evaluate(&self, sample: &Sampled, extra: &[ParameterId]) -> Result<(Held, CacheSource), AppError> {
+    pub(crate) fn evaluate(
+        &self,
+        sample: &Sampled,
+        extra: &[ParameterId],
+    ) -> Result<(Held, CacheSource), AppError> {
         let mut wanted = gate_parameters(&sample.resolved.tree);
         for parameter in extra {
             if !wanted.contains(parameter) {

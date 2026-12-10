@@ -121,6 +121,7 @@
 //! FlowJo's `miltenyi` scale is not implemented and is reported as
 //! [`GateError::UnsupportedScale`].
 
+mod auto;
 mod axis;
 mod codec;
 mod error;
@@ -133,6 +134,10 @@ mod stats;
 mod transform;
 mod tree;
 
+pub use auto::{
+    AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, OWN_FIT_EVENTS, Placement, Side, auto_gate,
+    auto_gate_chain, auto_gate_each,
+};
 pub use axis::{AxisSettings, LinearSettings, WspTransform};
 pub use error::{GateError, SourceError};
 pub use gate::{Gate, Interval, ParameterId, PreparedGate, Scales, Shape};

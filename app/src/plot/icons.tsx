@@ -39,6 +39,13 @@ const DRAWINGS: Record<Tool, ReactNode> = {
     </>
   ),
   range: <path d="M3 3.5v9M13 3.5v9M3 8h10" />,
+  auto: (
+    <>
+      <ellipse cx="7" cy="9" rx="4.6" ry="3.4" strokeDasharray="2 1.6" />
+      <path d="M12.2 1.6v3.6M10.4 3.4H14" />
+      <circle cx="7" cy="9" r="1.1" fill="currentColor" stroke="none" />
+    </>
+  ),
 };
 
 export function ToolIcon({ tool }: { tool: Tool }) {

@@ -4,6 +4,8 @@
 
 import { useSyncExternalStore } from "react";
 import {
+  type AutoPlateReport,
+  type AutoStepSpec,
   type AddReport,
   type AppInfo,
   errorMessage,
@@ -164,7 +166,7 @@ export class Store {
    */
   private async loadTree(): Promise<void> {
     const asked = ++this.treeAsked;
-    const { focus, tree: before, view, picked } = this.state;
+    const { focus } = this.state;
     if (focus === null) {
       this.set({ tree: null, view: null, picked: null });
       return;
@@ -180,6 +182,9 @@ export class Store {
       return;
     }
     if (asked !== this.treeAsked) return;
+    // Read now, not before the tree was asked for: a population shown or
+    // picked while the answer was on its way is the one to keep.
+    const { tree: before, view, picked } = this.state;
     const keep = (id: number | null) => {
       if (id === null || before === null) return null;
       // A sample keeps its ids, so a renamed population stays shown and picked.
@@ -422,6 +427,37 @@ export class Store {
     if (focus === null || others.length === 0) return;
     const report = await this.edit("gates.copy", { from: focus, to: others });
     if (report?.done) this.toast("info", `Applied these gates to ${plural(others.length, "sample", "samples")}.`);
+  }
+
+  /**
+   * Places automatic gates on the samples named, each sample's gates fitted
+   * to its own events, as one step of undo. The steps name parameters by
+   * their positions in the sample in focus.
+   */
+  async autoGatePlate(samples: readonly number[], steps: readonly AutoStepSpec[]): Promise<AutoPlateReport | null> {
+    const { focus } = this.state;
+    if (focus === null || samples.length === 0 || steps.length === 0) return null;
+    let report: AutoPlateReport | null = null;
+    const done = await this.run("Auto gating…", async () => {
+      report = await this.host.call<AutoPlateReport>("gates.auto.plate", { like: focus, samples, steps });
+      await this.follow(report.state);
+    }).then(() => report);
+    if (done === null) return null;
+    const notes: string[] = [];
+    if (done.shared > 0) {
+      notes.push(`${plural(done.shared, "sample has", "samples have")} too few events for gates of their own and share the plate's.`);
+    }
+    if (done.lone > 0) {
+      notes.push(`${plural(done.lone, "sample has", "samples have")} one cluster on the live plot, so the live gate is worth a look.`);
+    }
+    for (const skipped of done.skipped.slice(0, 5)) notes.push(`${skipped.name} was left as it was. ${skipped.reason}`);
+    if (done.skipped.length > 5) notes.push(`${plural(done.skipped.length - 5, "more sample was", "more samples were")} left as they were.`);
+    this.toast(
+      "info",
+      done.gated > 0 ? `Auto gated ${plural(done.gated, "sample", "samples")}.` : "No sample was auto gated.",
+      notes,
+    );
+    return done;
   }
 
   /**

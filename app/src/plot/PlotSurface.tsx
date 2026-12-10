@@ -31,7 +31,7 @@ import {
 export type { OverlayView } from "./gatePaint";
 
 /** What the pointer does on the plot: pick and change gates, or draw one. */
-export type Tool = "select" | "polygon" | "rectangle" | "ellipse" | "quadrant" | "range";
+export type Tool = "select" | "polygon" | "rectangle" | "ellipse" | "quadrant" | "range" | "auto";
 
 export interface PlotSurfaceProps {
   frame: PlotFrame | null;
@@ -44,6 +44,8 @@ export interface PlotSurfaceProps {
   tool: Tool;
   /** A shape that has been drawn and waits for its name. Nothing else can be done meanwhile. */
   pending?: Shape | null;
+  /** With the auto gate tool: the outline a click would keep, around what is under the pointer. */
+  candidate?: Shape | null;
   /** Called with what is under the pointer, or null when it leaves. */
   onProbe?: (probe: Probe | null) => void;
   onPick?: (id: number | null) => void;
@@ -138,6 +140,7 @@ export function PlotSurface({
   picked,
   tool,
   pending = null,
+  candidate = null,
   onProbe,
   onPick,
   onOpen,
@@ -152,6 +155,8 @@ export function PlotSurface({
   const top = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [pointer, setPointer] = useState<Probe | null>(null);
+  // The auto gate outline that was showing when the button went down.
+  const keeping = useRef<Shape | null>(null);
   const [action, setAction] = useState<Action | null>(null);
   // The corners of a polygon placed so far, and where the pointer is.
   const [corners, setCorners] = useState<Point[]>([]);
@@ -246,6 +251,9 @@ export function PlotSurface({
       };
     });
     if (pending !== null) marks.push({ shape: pending, labels: [], picked: false });
+    if (tool === "auto" && candidate !== null && pending === null) {
+      marks.push({ shape: candidate, labels: [], picked: false, dashed: true });
+    }
     if (action?.type === "draw") marks.push({ shape: drawnShape(action), labels: [], picked: false });
     paintGates(context, view, theme, marks);
     if (tool === "polygon") paintPolygonDraft(context, view, theme, corners, hover);
@@ -263,7 +271,7 @@ export function PlotSurface({
       }
       context.stroke();
     }
-  }, [frame, size, view, pointer, shown, pickedGate, picked, pending, action, tool, corners, hover, themeName]);
+  }, [frame, size, view, pointer, shown, pickedGate, picked, pending, candidate, action, tool, corners, hover, themeName]);
 
   const local = (event: React.MouseEvent<HTMLCanvasElement>): Point => {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -334,7 +342,12 @@ export function PlotSurface({
       return;
     }
     if (!onPlot(position)) return;
-    if (tool === "quadrant") {
+    if (tool === "auto") {
+      // A click keeps the outline that is showing. It is handed over when
+      // the button comes up, so that the press cannot take the keyboard
+      // away from the box that asks for the gate's name.
+      keeping.current = candidate;
+    } else if (tool === "quadrant") {
       const shape: Shape = { type: "quadrant", split: position };
       onDrawn?.(shape, anchorOf(shape));
     } else if (tool === "polygon") {
@@ -396,6 +409,12 @@ export function PlotSurface({
   };
 
   const up = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const kept = keeping.current;
+    keeping.current = null;
+    if (kept !== null && tool === "auto" && pending === null) {
+      onDrawn?.(kept, anchorOf(kept));
+      return;
+    }
     if (action === null) return;
     setAction(null);
     if (action.type === "draw") {

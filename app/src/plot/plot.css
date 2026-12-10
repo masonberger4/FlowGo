@@ -276,3 +276,86 @@
 .axis-pick > .axis-pick {
   gap: 6px;
 }
+
+/* ---- auto gate plate ---- */
+
+/* The box hangs from the tool bar, not from its button, so that it has the
+   width of the plot panel to open in. */
+.plot-tools {
+  position: relative;
+}
+
+.auto-plate-anchor {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  padding: 2px;
+}
+
+.auto-plate {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% - 2px);
+  left: 14px;
+  width: min(460px, calc(100% - 28px));
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-large);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  color: var(--text);
+}
+
+.auto-plate h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.auto-plate .auto-note {
+  margin: 0 0 10px;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.auto-plate .auto-row {
+  display: grid;
+  grid-template-columns: 116px 1fr 1fr;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.auto-plate .auto-on,
+.auto-plate .auto-axis {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.auto-plate .auto-axis span {
+  color: var(--text-soft);
+}
+
+.auto-plate select {
+  height: 28px;
+  width: 100%;
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.auto-plate .auto-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}

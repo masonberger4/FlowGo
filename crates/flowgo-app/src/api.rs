@@ -27,6 +27,8 @@
 //! | `gates.rename` | [`RenameGate`](crate::analysis::RenameGate) | `GateReport` |
 //! | `gates.remove` | [`RemoveGates`](crate::analysis::RemoveGates) | `GateReport` |
 //! | `gates.copy` | [`CopyGates`](crate::analysis::CopyGates) | `GateReport` |
+//! | `gates.auto.preview` | [`AutoPreviewArgs`](crate::auto::AutoPreviewArgs) | [`AutoPreview`](crate::auto::AutoPreview) |
+//! | `gates.auto.plate` | [`AutoPlateArgs`](crate::auto::AutoPlateArgs) | [`AutoPlateReport`](crate::auto::AutoPlateReport) |
 //! | `scales.list` | `sample` | list of [`ScaleRow`](crate::ScaleRow) |
 //! | `scales.set` | [`SetAxisScale`](crate::analysis::SetAxisScale) | `GateReport` |
 //! | `plot.frame` | [`PlotArgs`](crate::analysis::PlotArgs) | [`Frame`] |
@@ -146,6 +148,8 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "gates.rename" => json(session.rename_gate(args(arguments)?)?),
         "gates.remove" => json(session.remove_gates(args(arguments)?)?),
         "gates.copy" => json(session.copy_gates(args(arguments)?)?),
+        "gates.auto.preview" => json(session.auto_preview(&args(arguments)?)?),
+        "gates.auto.plate" => json(session.auto_plate(args(arguments)?)?),
         "scales.list" => json(session.scales(args::<SampleArgs>(arguments)?.sample)?),
         "scales.set" => json(session.set_scale(args(arguments)?)?),
         "plot.frame" => Ok(Reply::Frame(session.plot_frame(&args(arguments)?)?)),
