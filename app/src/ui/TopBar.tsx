@@ -1,0 +1,61 @@
+import { useAppState, useStore } from "../state/store";
+import { FileIcon, FolderIcon, Mark, PlusIcon, RedoIcon, UndoIcon } from "./icons";
+import { Menu } from "./Menu";
+
+export function TopBar() {
+  const store = useStore();
+  const { workspace, busy } = useAppState();
+  const working = busy !== null;
+
+  return (
+    <header className="topbar">
+      <div className="brand">
+        <Mark size={22} />
+        <span className="brand-name">FlowGo</span>
+      </div>
+      <Menu
+        label={workspace.name ?? "No workspace"}
+        items={[
+          { label: "New workspace…", hint: "Ctrl+N", run: () => void store.newWorkspace() },
+          { label: "Open workspace…", hint: "Ctrl+O", run: () => void store.openWorkspace() },
+          { label: "Close workspace", disabled: !workspace.open, run: () => void store.closeWorkspace() },
+        ]}
+      />
+      <div className="history" role="group" aria-label="History">
+        <button
+          type="button"
+          className="button quiet"
+          disabled={workspace.undo === null || working}
+          title={workspace.undo === null ? "Nothing to undo" : `Undo: ${workspace.undo} (Ctrl+Z)`}
+          onClick={() => void store.undo()}
+        >
+          <UndoIcon />
+          <span>Undo</span>
+        </button>
+        <button
+          type="button"
+          className="button quiet"
+          disabled={workspace.redo === null || working}
+          title={workspace.redo === null ? "Nothing to redo" : `Redo: ${workspace.redo} (Ctrl+Y)`}
+          onClick={() => void store.redo()}
+        >
+          <RedoIcon />
+          <span>Redo</span>
+        </button>
+      </div>
+      <div className="topbar-space" />
+      {workspace.open && (
+        <Menu
+          primary
+          align="right"
+          label="Add samples"
+          icon={<PlusIcon />}
+          items={[
+            { label: "FCS files…", icon: <FileIcon />, run: () => void store.addFiles() },
+            { label: "A folder of FCS files…", icon: <FolderIcon />, run: () => void store.addFolder() },
+          ]}
+        />
+      )}
+    </header>
+  );
+}

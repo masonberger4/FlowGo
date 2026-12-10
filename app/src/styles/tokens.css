@@ -1,0 +1,63 @@
+/* FlowGo's design tokens. Everything the interface draws takes its colours,
+   sizes and type from here, so the two themes stay in step. */
+
+:root {
+  color-scheme: light dark;
+
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --radius: 6px;
+  --radius-large: 10px;
+
+  /* Light */
+  --bg: #eef2f4;
+  --panel: #ffffff;
+  --panel-soft: #f6f8f9;
+  --line: #dbe2e7;
+  --line-strong: #c3ccd3;
+  --text: #14212b;
+  --text-soft: #566573;
+  --text-faint: #7f8c98;
+  --accent: #0f7d8c;
+  --accent-strong: #0b6270;
+  --accent-soft: #dff1f3;
+  --accent-ink: #ffffff;
+  --select: #d9eef1;
+  --select-line: #8fcdd5;
+  --danger: #b3261e;
+  --danger-soft: #fbe9e7;
+  --good: #1d7a46;
+  --shadow: 0 6px 24px rgb(20 33 43 / 14%), 0 1px 3px rgb(20 33 43 / 10%);
+
+  --plot-surface: #ffffff;
+  --plot-ink: #5b6975;
+  --plot-grid: #eef1f4;
+  --plot-crosshair: rgb(20 33 43 / 55%);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1317;
+    --panel: #151c22;
+    --panel-soft: #19222a;
+    --line: #26323b;
+    --line-strong: #34434e;
+    --text: #e7eef2;
+    --text-soft: #a1b0bc;
+    --text-faint: #74838f;
+    --accent: #3bb3c2;
+    --accent-strong: #62cdd9;
+    --accent-soft: #123039;
+    --accent-ink: #06222a;
+    --select: #173a44;
+    --select-line: #2c7786;
+    --danger: #f2877e;
+    --danger-soft: #3a1b19;
+    --good: #5fcf8f;
+    --shadow: 0 8px 28px rgb(0 0 0 / 50%), 0 1px 3px rgb(0 0 0 / 40%);
+
+    --plot-surface: #10171c;
+    --plot-ink: #93a2ae;
+    --plot-grid: #1a242c;
+    --plot-crosshair: rgb(231 238 242 / 60%);
+  }
+}
