@@ -1,5 +1,7 @@
 //! Draws made-up scenes and checks the images.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use flowgo_layout::render::{count_axis, smoothed};
 use flowgo_layout::{
     AxisScene, Body, LayerScene, Options, PlotScene, Scene, SceneItem, TextScene, TickScene, YMode,
@@ -136,24 +138,6 @@ fn bands_leave_no_seams() {
             .map(|(a, b)| a.abs_diff(*b))
             .max()
             .unwrap();
-        let differing = pixels.iter().zip(&whole_pixels).filter(|(a, b)| a != b).count();
-        let worst = pixels
-            .iter()
-            .zip(&whole_pixels)
-            .map(|(a, b)| a.abs_diff(*b))
-            .max()
-            .unwrap();
-        let rows: Vec<usize> = (0..1056)
-            .filter(|r| {
-                pixels[r * 816 * 3..(r + 1) * 816 * 3] != whole_pixels[r * 816 * 3..(r + 1) * 816 * 3]
-            })
-            .collect();
-        eprintln!(
-            "rows {:?} .. {:?} count {}",
-            rows.first(),
-            rows.last(),
-            rows.len()
-        );
         // A shape cut by a band's edge may be smoothed a shade differently.
         assert!(
             worst <= 24,
