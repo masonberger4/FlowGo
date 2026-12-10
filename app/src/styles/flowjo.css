@@ -1,0 +1,536 @@
+/* The screen that opens a FlowJo workspace (src/ui/flowjo). Colours and
+   radii come from tokens.css, so it follows both themes. */
+
+.fj-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 28px;
+  background: rgb(13 19 23 / 46%);
+}
+
+.fj-sheet {
+  display: flex;
+  flex-direction: column;
+  width: min(1080px, 100%);
+  height: min(760px, 100%);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.fj-reading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+  color: var(--text-soft);
+}
+
+/* ---- head ---- */
+
+.fj-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 28px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.fj-title {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.fj-kicker {
+  display: block;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.fj-title h1 {
+  margin: 2px 0 0;
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fj-facts {
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  gap: 22px;
+  margin: 0;
+}
+
+.fj-facts dt {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.fj-facts dd {
+  margin: 1px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fj-head .icon-button {
+  align-self: flex-start;
+  flex: none;
+}
+
+/* ---- the line about the files, and about what was imported ---- */
+
+.fj-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 14px 20px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left-width: 3px;
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+  line-height: 1.45;
+}
+
+.fj-banner.good {
+  border-left-color: var(--good);
+}
+
+.fj-banner.warn {
+  border-left-color: var(--warn);
+}
+
+.fj-banner-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+
+.fj-banner.good .fj-banner-icon {
+  color: var(--good);
+}
+
+.fj-banner.warn .fj-banner-icon {
+  color: var(--warn);
+}
+
+.fj-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.fj-banner .button {
+  flex: none;
+}
+
+.fj-searched {
+  margin-top: 2px;
+  color: var(--text-faint);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fj-tally {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fj-details {
+  margin-top: 4px;
+  color: var(--text-soft);
+}
+
+.fj-details summary {
+  cursor: pointer;
+}
+
+.fj-details ul {
+  max-height: 120px;
+  margin: 4px 0 0;
+  padding-left: 18px;
+  overflow: auto;
+  font-size: 12px;
+}
+
+/* ---- the two panes ---- */
+
+.fj-body {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 14px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 20px;
+}
+
+.fj-samples,
+.fj-tree {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.fj-pane-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 38px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-soft);
+}
+
+.fj-pane-head h2 {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fj-events {
+  flex: none;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fj-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.fj-tabs button,
+.fj-choice button {
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.fj-tabs button[aria-selected="true"],
+.fj-choice button[aria-checked="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.fj-tabs button:disabled,
+.fj-choice button:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.fj-columns,
+.fj-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 44px 84px 52px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 8px;
+}
+
+.fj-columns {
+  height: 26px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.fj-rows {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.fj-row {
+  width: 100%;
+  height: 28px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fj-row:hover {
+  background: var(--panel-soft);
+}
+
+.fj-row.picked {
+  background: var(--select);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.fj-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fj-well {
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.fj-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fj-status {
+  display: grid;
+  place-items: center;
+}
+
+.fj-status.good {
+  color: var(--good);
+}
+
+.fj-status.warn {
+  color: var(--warn);
+}
+
+.fj-where {
+  margin: 0;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-faint);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+
+.fj-where.warn {
+  color: var(--warn);
+  direction: ltr;
+}
+
+.fj-none {
+  margin: 0;
+  padding: 28px 12px;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+.fj-tree {
+  overflow: auto;
+}
+
+.fj-tree .fj-pane-head,
+.fj-tree .fj-where {
+  flex: none;
+}
+
+.fj-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.fj-table th {
+  position: sticky;
+  top: 0;
+  height: 26px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 400;
+  text-align: left;
+}
+
+.fj-table th.fj-num {
+  text-align: right;
+}
+
+.fj-table td {
+  height: 30px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.fj-table td.soft {
+  color: var(--text-soft);
+}
+
+.fj-table td.same {
+  color: var(--good);
+  font-weight: 600;
+}
+
+.fj-table td.same .icon {
+  margin-left: 5px;
+  vertical-align: -3px;
+}
+
+.fj-table tr.left-out td {
+  color: var(--text-faint);
+}
+
+.fj-dots {
+  color: var(--text-faint);
+}
+
+.fj-pop {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.fj-pop-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fj-glyph {
+  flex: none;
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.fj-bool {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  color: var(--text-soft);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 14px;
+  text-transform: uppercase;
+}
+
+.fj-chip {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+/* ---- foot ---- */
+
+.fj-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-soft);
+}
+
+.fj-space {
+  flex: 1 1 auto;
+}
+
+.fj-into {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.fj-into-label {
+  flex: none;
+  color: var(--text-soft);
+}
+
+.fj-choice {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.fj-choice button {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 13px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fj-target {
+  min-width: 0;
+  max-width: 260px;
+  color: var(--text);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fj-error {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--danger);
+}
+
+.fj-keep {
+  margin: 0;
+  color: var(--text-soft);
+}
+
+/* ---- where the screen is opened from ---- */
+
+.welcome-flowjo {
+  margin: 2px 0 0;
+  color: var(--text-soft);
+}

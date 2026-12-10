@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { compStore, useCompState } from "../state/comp";
 import { useAppState, useStore } from "../state/store";
 import { CompScreen } from "./comp/CompScreen";
+import { FlowJoImport } from "./flowjo/FlowJoImport";
 import { GateTreePanel } from "./GateTreePanel";
 import { PlotPanel } from "./PlotPanel";
 import { SampleList } from "./SampleList";
@@ -61,6 +62,7 @@ export function App() {
         <Welcome />
       )}
       <StatusBar />
+      <FlowJoImport />
       <Toasts />
       {dropping && (
         <div className="drop-veil">
