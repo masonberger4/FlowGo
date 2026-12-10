@@ -164,6 +164,12 @@ Named groups like FlowJo's, above the sample list (`src/ui/groups/`, `src/state/
 
 Not built yet: reading groups from and writing them to FlowJo workspaces, "Synchronize Gates" (the flag is stored), rules on keywords the sample list does not keep, and editing a group's rules after it is made (the engine's `groups.update` can).
 
+## Layouts
+
+The layouts screen (`src/ui/layouts/`, state in `src/state/layouts.ts`; the engine's side is `crates/flowgo-app/src/layout.rs` and `crates/flowgo-layout`) opens from the top bar's Layouts button. Left: the list of layouts, with new, rename and remove. Middle: the page, which is the engine's own picture (`layouts.render`), so what is on screen is what Export PNG writes; a box over each item picks it, drags it and, for a plot, resizes it by its corners. Right: the picked plot's parameters, histogram height, legend, place and size, and its layers (sample, population, colour, legend text, order). A new plot starts as a histogram overlay of the samples selected in the sample list. Export PNG asks for a path and writes at 72, 150, 300 or 600 dpi. Every change is one `layouts.update` and one step of undo.
+
+Not built yet: layouts read from FlowJo workspaces, batch over a group, JPEG, gates drawn on layout plots.
+
 ## Compensation and unmixing
 
 The compensation screen (`src/ui/comp/`, state in `src/state/comp.ts`,
