@@ -30,11 +30,11 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use flowgo_journal::{CommandError, Edit, Effect, Step};
-use flowgo_layout::model::parse_color;
+use flowgo_layout::model::{TEXT_BOX_PADDING, parse_color};
 use flowgo_layout::render::{MAX_PIXELS, below_box};
 use flowgo_layout::{
     AxisScene, Body, ItemKind, LayerScene, LayoutRecord, Options, PlotItem, PlotScene, RenderError, Rendered,
-    Scene, SceneItem, TextScene, TickScene, render_png,
+    Scene, SceneItem, TextScene, TickScene, render_png, text_extent,
 };
 use serde::{Deserialize, Serialize};
 
@@ -302,18 +302,15 @@ fn extent(scene: &Scene) -> Option<[f64; 4]> {
                 ]
             }
             SceneItem::Text(text) => {
-                let lines = text.text.lines().count().max(1) as f64;
-                let longest = text
-                    .text
-                    .lines()
-                    .map(|line| line.chars().count())
-                    .max()
-                    .unwrap_or(0) as f64;
+                let padding = text.width.map_or(0.0, |_| TEXT_BOX_PADDING);
+                let room = text.width.map(|width| (width - 2.0 * padding).max(0.0));
+                let [width, height] = text_extent(&text.text, text.size, room);
                 [
                     text.x,
-                    text.y - text.size,
-                    text.x + longest * text.size * 0.62,
-                    text.y + text.size * 1.3 * lines,
+                    text.y,
+                    text.x + text.width.unwrap_or(width),
+                    // A line hangs a little below its letters' height.
+                    text.y + 2.0 * padding + height + text.size * 0.25,
                 ]
             }
         };
@@ -769,6 +766,8 @@ impl Session {
                     y: text.y,
                     text: text.text.clone(),
                     size: text.size,
+                    width: text.width,
+                    color: text.color.as_deref().and_then(parse_color).unwrap_or([0, 0, 0]),
                 }),
             })
             .collect();

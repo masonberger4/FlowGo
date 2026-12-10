@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use flowgo_app::{Reply, Session, SessionConfig, dispatch};
 use flowgo_fcs::FcsFile;
-use flowgo_wsp::layout::{ChartSpec, FigIds, LayerSpec, new_chart, new_editor, new_layout};
+use flowgo_wsp::layout::{ChartSpec, FigIds, LayerSpec, TextSpec, new_chart, new_editor, new_layout};
 use flowgo_wsp::{
     AxisTransform, Criterion, GateDef, GateDimension, GateShape, Group, NodeSpans, ParameterName,
     PopulationKind, PopulationNode, Sample, Section, Span, TransformDef, Workspace, XmlNode, read_file,
@@ -843,6 +843,11 @@ fn layer(sample: &str, path: &str, color: &str) -> LayerSpec {
 /// the workspace does not have, and a figure that is not a plot. "Empty"
 /// holds nothing. Returns the parameter the histogram shows as well.
 fn layout_plate(name: &str) -> (PathBuf, PathBuf, String) {
+    layout_plate_with(name, Vec::new())
+}
+
+/// [`layout_plate`] with more figures on "Overlays", after its two.
+fn layout_plate_with(name: &str, more: Vec<XmlNode>) -> (PathBuf, PathBuf, String) {
     let dir = scratch(name);
     let data = dir.join("fcs");
     fs::create_dir_all(&data).unwrap();
@@ -886,6 +891,7 @@ fn layout_plate(name: &str) -> (PathBuf, PathBuf, String) {
             ],
         ),
     ];
+    overlays.child_mut("FigList").unwrap().children.extend(more);
     let mut editor = new_editor("Layout plate.wsp");
     editor.set("current", "Overlays");
     editor.children.splice(
@@ -1051,12 +1057,7 @@ fn layouts_come_in_with_a_flowjo_workspace_and_go_back_out() {
     );
 
     let saved = call(&s, "flowjo.save", json!({ "path": dir.join("edited.wsp") }));
-    assert_eq!(
-        saved["notes"],
-        json!([
-            "Layout Made here: 1 text is not written, because FlowGo does not write FlowJo's text boxes yet."
-        ])
-    );
+    assert_eq!(saved["notes"], json!([]));
     let before = read_file(&wsp).unwrap();
     let back = read_file(dir.join("edited.wsp")).unwrap();
     let names: Vec<&str> = back.layouts().iter().map(|layout| layout.name()).collect();
@@ -1139,8 +1140,11 @@ fn layouts_come_in_with_a_flowjo_workspace_and_go_back_out() {
     assert_eq!(plot["layers"].as_array().unwrap().len(), 3);
     assert_eq!(plot["layers"][0]["color"], "#123456");
     let made = &layout_named(&reread, "Made here")["items"];
-    assert_eq!(made.as_array().unwrap().len(), 1);
+    assert_eq!(made.as_array().unwrap().len(), 2);
     assert_eq!(made[0]["y_param"], parameter);
+    // The line of text went out as a text box around it.
+    assert_eq!(made[1]["text"], "Title");
+    assert_eq!((&made[1]["x"], &made[1]["y"]), (&json!(67.0), &json!(35.0)));
     // And goes out again unchanged.
     call(&again, "flowjo.save", json!({ "path": dir.join("again.wsp") }));
     assert_eq!(
@@ -1163,6 +1167,259 @@ fn layouts_come_in_with_a_flowjo_workspace_and_go_back_out() {
         call(&s, "history.undo", json!({}));
     }
     assert_eq!(call(&s, "layouts.list", json!({})), json!([]));
+}
+
+/// A text box with the attributes FlowJo 10.10.1 wrote for one, and words
+/// in FlowJo's markup: `content` is the text of its `Content` element.
+fn flowjo_text_box(frame: [&str; 4], content: &str) -> XmlNode {
+    let mut text = XmlNode::new(
+        "StyledText",
+        &[
+            ("x", frame[0]),
+            ("y", frame[1]),
+            ("width", frame[2]),
+            ("height", frame[3]),
+            ("lineWeight", "Normal"),
+            ("fill", "#ffffff"),
+            ("stroke", "#000000"),
+            ("lineStyle", "Solid"),
+            ("gradientColor", "#808080"),
+            ("gradientStyle", "le.gradientstyle.none"),
+            ("enabled", "1"),
+            ("xScale", "1"),
+            ("yScale", "1"),
+            ("aspectRatioLock", "0"),
+            ("alpha", "1"),
+            (
+                "figID",
+                "com.treestar.layout.presentation.FigStyledText@1a2b3c4#1790000000000",
+            ),
+            ("rotation", "0"),
+            ("lock", "0"),
+            ("sizeLock", "0"),
+            ("contentLock", "0"),
+            ("wantsDrops", "0"),
+            ("autoFitContents", "0"),
+            ("autoMinimumSize", "1"),
+            ("padding", "5,5,5,5"),
+            ("z", "20"),
+        ],
+    );
+    let mut words = XmlNode::new("Content", &[]);
+    words.text = content.to_owned();
+    text.children.push(words);
+    text
+}
+
+/// The text boxes of a layout of a FlowJo workspace, as their elements.
+fn text_boxes<'a>(workspace: &'a Workspace, name: &str) -> Vec<&'a XmlNode> {
+    workspace
+        .layouts()
+        .into_iter()
+        .find(|layout| layout.name() == name)
+        .unwrap_or_else(|| panic!("no layout {name}"))
+        .node()
+        .child("FigList")
+        .unwrap()
+        .children_named("StyledText")
+        .collect()
+}
+
+#[test]
+fn text_boxes_come_in_with_a_flowjo_workspace_and_go_back_out() {
+    // FlowJo's markup, escaped as FlowJo escapes it: one paragraph whose
+    // lines are broken inside the words, and one with a word in bold.
+    const TITLE: &str = "&lt;p style=&quot;margin-top:0;&quot;&gt;&#xA;&#xA;      &lt;font face=&quot;SansSerif&quot; color=&quot;#000000&quot; style=&quot;font-size:11pt;&quot;&gt;Histograms of &#xA;&#xA;      every well&#xA;&#xA;&lt;/font&gt;    &lt;/p&gt;&#xA;&#xA;";
+    const NOTE: &str = "&#xA;    &lt;p style=&quot;margin-top:0;&quot;&gt;&#xA;      &lt;font color=&quot;#cc0000&quot; face=&quot;Serif&quot; style=&quot;font-size:9pt;&quot;&gt;Gated on &lt;b&gt;live&lt;/b&gt; cells&lt;/font&gt;&#xA;    &lt;/p&gt;&#xA;    &lt;p style=&quot;margin-top:0;&quot;&gt;&#xA;      &lt;font color=&quot;#cc0000&quot; face=&quot;Serif&quot; style=&quot;font-size:9pt;&quot;&gt;n = 3 &amp;amp; more&lt;/font&gt;&#xA;    &lt;/p&gt;&#xA;";
+    let (dir, wsp, _parameter) = layout_plate_with(
+        "text-boxes",
+        vec![
+            flowjo_text_box(["380", "77", "164", "40"], TITLE),
+            flowjo_text_box(["380", "140", "180", "60"], NOTE),
+        ],
+    );
+    let s = session(&dir);
+    let report = call(
+        &s,
+        "flowjo.import",
+        json!({ "path": wsp, "target": dir.join("w.flowgo") }),
+    );
+    // Only the figure that is neither a plot nor a text box is left out.
+    assert!(
+        report["left_out"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|line| line.contains("(1 FigColorLegend)"))
+    );
+    let layouts = call(&s, "layouts.list", json!({}));
+    let overlays = layout_named(&layouts, "Overlays").clone();
+    let items = overlays["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["kind"], "plot");
+    assert_eq!(
+        items[1],
+        json!({
+            "id": 2, "kind": "text", "x": 380.0, "y": 77.0, "text": "Histograms of every well", "size": 11.0,
+            "width": 164.0, "height": 40.0, "color": "#000000",
+        })
+    );
+    assert_eq!(
+        items[2],
+        json!({
+            "id": 3, "kind": "text", "x": 380.0, "y": 140.0, "text": "Gated on live cells\nn = 3 & more",
+            "size": 9.0, "width": 180.0, "height": 60.0, "color": "#cc0000",
+        })
+    );
+    match dispatch(&s, "layouts.render", json!({ "id": overlays["id"] })) {
+        Ok(Reply::Frame(frame)) => assert_eq!(&frame.data[..4], b"\x89PNG", "{}", frame.header),
+        other => panic!("layouts.render gave {other:?}"),
+    }
+
+    // Untouched, the file goes back exactly as FlowJo wrote it.
+    call(&s, "flowjo.save", json!({ "path": dir.join("same.wsp") }));
+    assert_eq!(fs::read(dir.join("same.wsp")).unwrap(), fs::read(&wsp).unwrap());
+
+    // Move and widen the second box: its start tag changes, and its words
+    // stay in FlowJo's markup, bold and all.
+    let mut changed = overlays.clone();
+    changed["items"][2]["x"] = json!(300.0);
+    changed["items"][2]["width"] = json!(260.0);
+    call(
+        &s,
+        "layouts.update",
+        json!({ "id": overlays["id"], "layout": changed }),
+    );
+    let saved = call(&s, "flowjo.save", json!({ "path": dir.join("moved.wsp") }));
+    assert_eq!(saved["notes"], json!([]));
+    let before = read_file(&wsp).unwrap();
+    let back = read_file(dir.join("moved.wsp")).unwrap();
+    let (old, new) = (text_boxes(&before, "Overlays"), text_boxes(&back, "Overlays"));
+    assert_eq!(new.len(), 2);
+    assert_eq!(new[0], old[0]);
+    assert_eq!(new[1].children, old[1].children);
+    assert_eq!(new[1].child("Content").unwrap().text, NOTE);
+    let differs: Vec<(&str, &str)> = new[1]
+        .attributes
+        .iter()
+        .zip(&old[1].attributes)
+        .filter(|(new, old)| new != old)
+        .map(|((name, value), _)| (name.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(differs, [("x", "300"), ("width", "260")]);
+
+    // New words and a new colour for the first box, the second one gone,
+    // and a text box and a line of text made in FlowGo.
+    let mut changed = changed.clone();
+    changed["items"][1]["text"] = json!("Histograms\nof wells A1 to A3");
+    changed["items"][1]["color"] = json!("#0033cc");
+    changed["items"].as_array_mut().unwrap().remove(2);
+    changed["items"].as_array_mut().unwrap().extend([
+        json!({
+            "id": 7, "kind": "text", "x": 60.0, "y": 400.0, "text": "Made in FlowGo, 5 µm", "size": 12.0,
+            "width": 200.0, "height": 50.0,
+        }),
+        json!({ "id": 8, "kind": "text", "x": 60.0, "y": 500.0, "text": "A line", "size": 14.0 }),
+    ]);
+    call(
+        &s,
+        "layouts.update",
+        json!({ "id": overlays["id"], "layout": changed }),
+    );
+    let saved = call(&s, "flowjo.save", json!({ "path": dir.join("edited.wsp") }));
+    assert_eq!(saved["notes"], json!([]));
+    let back = read_file(dir.join("edited.wsp")).unwrap();
+    let new = text_boxes(&back, "Overlays");
+    let specs: Vec<TextSpec> = new.iter().map(|text| TextSpec::of(text)).collect();
+    assert_eq!(specs.len(), 3);
+    assert_eq!(
+        specs[0],
+        TextSpec {
+            frame: [380.0, 77.0, 164.0, 40.0],
+            text: "Histograms\nof wells A1 to A3".to_owned(),
+            size: 11.0,
+            color: "#0033cc".to_owned(),
+        }
+    );
+    // It is still FlowJo's figure, with new words.
+    assert_eq!(new[0].attributes, old[0].attributes);
+    assert_eq!(
+        specs[1],
+        TextSpec {
+            frame: [60.0, 400.0, 200.0, 50.0],
+            text: "Made in FlowGo, 5 µm".to_owned(),
+            size: 12.0,
+            color: "#000000".to_owned(),
+        }
+    );
+    // The line of text has a box around it: the padding of 5 points on
+    // every side, and room for its words.
+    assert_eq!(specs[2].text, "A line");
+    assert_eq!(specs[2].frame[..2], [55.0, 495.0]);
+    assert!((40.0..70.0).contains(&specs[2].frame[2]), "{:?}", specs[2].frame);
+    assert_eq!(specs[2].frame[3], 28.0);
+    // Each new figure is in front of the ones the layout had.
+    let figures = &back.layouts()[0].node().child("FigList").unwrap().children;
+    let stack: Vec<(&str, &str)> = figures
+        .iter()
+        .map(|figure| (figure.name.as_str(), figure.attr("z").unwrap()))
+        .collect();
+    assert_eq!(
+        stack,
+        [
+            ("ChartData", "0"),
+            ("FigColorLegend", "5"),
+            ("StyledText", "20"),
+            ("StyledText", "21"),
+            ("StyledText", "22"),
+        ]
+    );
+
+    // What FlowGo wrote comes back in as the same texts, and goes out
+    // again unchanged.
+    let again = session(&dir);
+    call(
+        &again,
+        "flowjo.import",
+        json!({ "path": dir.join("edited.wsp"), "target": dir.join("again.flowgo") }),
+    );
+    let reread = call(&again, "layouts.list", json!({}));
+    let items = layout_named(&reread, "Overlays")["items"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let texts: Vec<(&str, f64, &str)> = items[1..]
+        .iter()
+        .map(|item| {
+            (
+                item["text"].as_str().unwrap(),
+                item["size"].as_f64().unwrap(),
+                item["color"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            ("Histograms\nof wells A1 to A3", 11.0, "#0033cc"),
+            ("Made in FlowGo, 5 µm", 12.0, "#000000"),
+            ("A line", 14.0, "#000000"),
+        ]
+    );
+    call(&again, "flowjo.save", json!({ "path": dir.join("again.wsp") }));
+    assert_eq!(
+        fs::read(dir.join("again.wsp")).unwrap(),
+        fs::read(dir.join("edited.wsp")).unwrap()
+    );
+
+    // Undo of the last change brings the removed box back for the save.
+    call(&s, "history.undo", json!({}));
+    call(&s, "flowjo.save", json!({ "path": dir.join("undone.wsp") }));
+    assert_eq!(
+        fs::read(dir.join("undone.wsp")).unwrap(),
+        fs::read(dir.join("moved.wsp")).unwrap()
+    );
 }
 
 #[test]
@@ -1190,6 +1447,9 @@ fn layouts_made_in_flowgo_are_written_whole() {
                 "id": 1, "kind": "plot", "x": 72.0, "y": 72.0, "width": 216.0, "height": 216.0,
                 "x_param": parameter, "y_mode": "modal", "legend": false,
                 "layers": [{ "sample": sample, "color": "#3b6fd4", "label": "All events" }],
+            }, {
+                "id": 2, "kind": "text", "x": 320.0, "y": 72.0, "width": 150.0, "height": 44.0,
+                "text": "All events\nof one sample", "size": 11.0, "color": "#2e9e5b",
             }],
         }}),
     );
@@ -1206,4 +1466,16 @@ fn layouts_made_in_flowgo_are_written_whole() {
     assert_eq!(charts[0].layers.len(), 1);
     assert_eq!(charts[0].layers[0].sample_id, back.samples[0].id);
     assert_eq!(charts[0].layers[0].text, "All events");
+    let texts = text_boxes(&back, "Overlays");
+    assert_eq!(texts.len(), 1);
+    assert_eq!(
+        TextSpec::of(texts[0]),
+        TextSpec {
+            frame: [320.0, 72.0, 150.0, 44.0],
+            text: "All events\nof one sample".to_owned(),
+            size: 11.0,
+            color: "#2e9e5b".to_owned(),
+        }
+    );
+    assert_eq!(texts[0].attr("z"), Some("1"));
 }

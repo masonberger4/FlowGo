@@ -65,7 +65,7 @@ test("saves a workspace with a gate for FlowJo", async ({ page }) => {
     });
   }
 
-  // A layout with an overlay of both samples goes into the file as well.
+  // A layout with an overlay of both samples and a text box goes into the file as well.
   const made = await engine<{ ids: number[] }>(page, "layouts.create", { name: "Overlays" });
   await engine(page, "layouts.update", {
     id: made.ids[0],
@@ -83,6 +83,8 @@ test("saves a workspace with a gate for FlowJo", async ({ page }) => {
           x_param: "FSC-A",
           layers: samples.map((sample, at) => ({ sample: sample.id, color: at === 0 ? "#3b6fd4" : "#d43b3b" })),
         },
+        // A text box, which FlowJo keeps as a StyledText figure.
+        { id: 2, kind: "text", x: 320, y: 72, width: 170, height: 48, text: "Both samples\nFSC-A", size: 11, color: "#d43b3b" },
       ],
     },
   });
@@ -125,10 +127,27 @@ test("opens the FlowJo workspace, finds its files and imports it with the same c
 
   await expect(page).toHaveTitle("For FlowJo - FlowGo");
   await expect(rows(page)).toHaveCount(count);
-  // The layout came in with its plot and both layers, and shows on the layouts screen.
-  const layouts = await engine<{ name: string; items: { layers: unknown[] }[] }[]>(page, "layouts.list");
+  // The layout came in with its plot, both layers and its text box, and shows on the layouts screen.
+  const layouts = await engine<{ name: string; items: { kind: string; layers?: unknown[] }[] }[]>(page, "layouts.list");
   expect(layouts.map((layout) => layout.name)).toEqual(["Overlays"]);
   expect(layouts[0]!.items[0]!.layers).toHaveLength(count);
+  expect(layouts[0]!.items[1]).toMatchObject({
+    kind: "text",
+    x: 320,
+    y: 72,
+    width: 170,
+    height: 48,
+    text: "Both samples\nFSC-A",
+    size: 11,
+    color: "#d43b3b",
+  });
+  await page.getByRole("button", { name: "Layouts", exact: true }).click();
+  const text = page.getByRole("button", { name: /^Text: Both samples/ });
+  await expect(text).toBeVisible();
+  // The box on the page is FlowJo's box, a pixel to the point.
+  const box = await text.boundingBox();
+  expect([Math.round(box?.width ?? 0), Math.round(box?.height ?? 0)]).toEqual([170, 48]);
+  await page.getByRole("button", { name: "Samples", exact: true }).click();
   await expect(page.getByRole("button", { name: "Undo" })).toHaveAttribute(
     "title",
     "Undo: Import FlowJo workspace For FlowJo (Ctrl+Z)",

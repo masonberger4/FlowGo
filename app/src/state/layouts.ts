@@ -41,7 +41,10 @@ export interface PlotItem {
   layers: Layer[];
 }
 
-/** A line of text. `y` is its baseline. */
+/**
+ * A text; `x` and `y` are its top left corner. With a width it is a text box: its words wrap inside the box,
+ * `TEXT_BOX_PADDING` in from its edges. Without one it is a line of text as long as its words.
+ */
 export interface TextItem {
   id: number;
   kind: "text";
@@ -50,6 +53,11 @@ export interface TextItem {
   text: string;
   /** Points. */
   size: number;
+  /** The box, in points. */
+  width?: number | null;
+  height?: number | null;
+  /** `#rrggbb`. Black when absent. */
+  color?: string | null;
 }
 
 export type Item = PlotItem | TextItem;
@@ -141,6 +149,12 @@ export const LAYER_COLOURS = ["#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467
 const NEW_LAYERS = 12;
 /** The smallest plot the engine draws, in points. */
 export const MIN_PLOT = 24;
+/** The shortest side of a text box, in points. */
+export const MIN_TEXT_BOX = 12;
+/** The room between a text box's edge and its words, in points: FlowJo's. */
+export const TEXT_BOX_PADDING = 5;
+/** The distance from one line of a text to the next, in letter heights, as the engine draws it. */
+export const LINE_PITCH = 1.25;
 /** Pixels of the page's picture per point, for a sharp page on any screen. */
 const PICTURE_SCALE = 2;
 
@@ -407,8 +421,10 @@ export class LayoutStore {
     const layout = this.current();
     if (!layout) return;
     const id = freeItemId(layout);
-    const place = freePlace(layout, 20);
-    const text: TextItem = { id, kind: "text", x: place.x, y: place.y + 14, text: "Text", size: 14 };
+    const width = 180;
+    const height = 40;
+    const place = freePlace(layout, height + 10);
+    const text: TextItem = { id, kind: "text", x: place.x, y: place.y, text: "Text", size: 14, width, height };
     if (await this.store({ ...layout, items: [...layout.items, text] }, "Add text to layout")) this.set({ item: id });
   }
 

@@ -92,6 +92,12 @@ pub struct TextScene {
     pub text: String,
     /// The height of the letters, in points.
     pub size: f64,
+    /// The width of the text box, for a text that has one: its words are
+    /// kept inside it, [`TEXT_BOX_PADDING`](crate::model::TEXT_BOX_PADDING)
+    /// in from the edges.
+    pub width: Option<f64>,
+    /// The colour of the letters.
+    pub color: [u8; 3],
 }
 
 /// One thing to draw.

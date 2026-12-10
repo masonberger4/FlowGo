@@ -93,6 +93,16 @@ fn scene() -> Scene {
                 y: 40.0,
                 text: "Overlay test\nsecond line".to_owned(),
                 size: 14.0,
+                width: None,
+                color: [0, 0, 0],
+            }),
+            SceneItem::Text(TextScene {
+                x: 340.0,
+                y: 20.0,
+                text: "A text box whose words do not fit on one line".to_owned(),
+                size: 11.0,
+                width: Some(120.0),
+                color: [200, 0, 0],
             }),
             SceneItem::Plot(overlay(72.0, 90.0, 3, YMode::Modal)),
             SceneItem::Plot(overlay(340.0, 90.0, 4, YMode::Count)),
@@ -167,6 +177,64 @@ fn the_page_is_white_with_ink_where_the_plots_are() {
     // The centre of the density plot is hot (red over blue).
     let hot = at(72 + 76, 400 + 160 - 86);
     assert!(hot[0] > 150 && hot[2] < 120, "{hot:?}");
+}
+
+/// The rows of a 72 dpi page, from `top` to `bottom`, that hold ink between
+/// `left` and `right`, and whether any of that ink is not grey.
+fn inked_rows(scene: &Scene, [left, top, right, bottom]: [usize; 4]) -> (Vec<usize>, bool) {
+    let (file, _) = draw(scene, 72.0, 64 << 20);
+    let (info, pixels) = decode(&file);
+    let width = info.width as usize;
+    let mut coloured = false;
+    let rows = (top..bottom)
+        .filter(|row| {
+            let mut ink = false;
+            for column in left..right {
+                let pixel = &pixels[(row * width + column) * 3..][..3];
+                ink |= pixel.iter().any(|part| *part < 200);
+                coloured |= pixel[0] > pixel[1].saturating_add(60);
+            }
+            ink
+        })
+        .collect();
+    (rows, coloured)
+}
+
+#[test]
+fn a_text_box_wraps_its_words_inside_its_width() {
+    let text = |width: Option<f64>| Scene {
+        width: 400.0,
+        height: 200.0,
+        items: vec![SceneItem::Text(TextScene {
+            x: 20.0,
+            y: 20.0,
+            text: "A text box whose words do not fit on one line".to_owned(),
+            size: 11.0,
+            width,
+            color: [200, 0, 0],
+        })],
+    };
+    // A line of text runs on, at its corner.
+    let (rows, coloured) = inked_rows(&text(None), [0, 0, 400, 200]);
+    assert!(coloured);
+    assert!(rows.first().is_some_and(|row| (18..22).contains(row)), "{rows:?}");
+    assert!(rows.last().is_some_and(|row| *row < 34), "one line: {rows:?}");
+    let (beyond, _) = inked_rows(&text(None), [140, 0, 400, 200]);
+    assert!(!beyond.is_empty());
+
+    // A box of 120 points keeps the same words within its padding, on
+    // several lines.
+    let (rows, coloured) = inked_rows(&text(Some(120.0)), [0, 0, 400, 200]);
+    assert!(coloured);
+    assert!(rows.first().is_some_and(|row| (23..27).contains(row)), "{rows:?}");
+    assert!(
+        rows.last().is_some_and(|row| *row > 50),
+        "several lines: {rows:?}"
+    );
+    let (beyond, _) = inked_rows(&text(Some(120.0)), [136, 0, 400, 200]);
+    assert!(beyond.is_empty());
+    let (before, _) = inked_rows(&text(Some(120.0)), [0, 0, 24, 200]);
+    assert!(before.is_empty());
 }
 
 #[test]

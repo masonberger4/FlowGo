@@ -30,7 +30,18 @@ interface Layer {
 interface Layout {
   id: number;
   name: string;
-  items: { id: number; kind: string; x: number; y: number; width: number; height: number; x_param: string; text?: string; layers: Layer[] }[];
+  items: {
+    id: number;
+    kind: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    x_param: string;
+    text?: string;
+    color?: string;
+    layers: Layer[];
+  }[];
 }
 
 const stored = (page: Page) => engine<Layout[]>(page, "layouts.list");
@@ -170,13 +181,47 @@ test("the layers of an overlay are edited", async ({ page }) => {
   await expect(page.getByRole("list", { name: "Warnings" })).toHaveCount(0);
 });
 
-test("text is added, and the page is exported as a PNG at the chosen resolution", async ({ page }) => {
+test("a text box is added, filled, resized and coloured, and the page is exported as a PNG", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Layouts", exact: true }).click();
   await page.getByRole("button", { name: "Add text" }).click();
-  await page.getByLabel("Text", { exact: true }).fill("Figure 1");
-  await page.getByLabel("Text", { exact: true }).press("Enter");
-  await expect(page.getByRole("button", { name: "Text: Figure 1" })).toBeVisible();
+  const textNow = async () => (await stored(page))[0]?.items.find((item) => item.kind === "text");
+  // Enter starts a new line of the text; Ctrl+Enter stores it.
+  const words = page.getByLabel("Text", { exact: true });
+  await words.fill("Figure 1");
+  await words.press("Enter");
+  await words.pressSequentially("Gated on single cells");
+  await words.press("Control+Enter");
+  const textBox = page.getByRole("button", { name: /^Text: Figure 1/ });
+  await expect(textBox).toBeVisible();
+  const made = await textNow();
+  if (!made) throw new Error("The layout has no text.");
+  expect(made).toMatchObject({ text: "Figure 1\nGated on single cells", width: 180, height: 40 });
+
+  // The box on the page is the text's box, a pixel to the point. Its corner is pulled to change the box.
+  const box = await textBox.boundingBox();
+  if (!box) throw new Error("The text has no box.");
+  expect([Math.round(box.width), Math.round(box.height)]).toEqual([180, 40]);
+  await textBox.click();
+  const corner = await page.locator(".layout-handle.se").boundingBox();
+  if (!corner) throw new Error("The picked text has no corners.");
+  await drag(page, { x: corner.x + corner.width / 2, y: corner.y + corner.height / 2 }, { x: -60, y: 30 });
+  await expect.poll(async () => (await textNow())?.width).toBe(120);
+  expect(await textNow()).toMatchObject({ x: made.x, y: made.y, height: 70 });
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveAttribute("title", /Resize text on layout/);
+  await expect.poll(async () => Math.round((await textBox.boundingBox())?.width ?? 0)).toBe(120);
+
+  // Dragged by its middle it moves, and keeps its box.
+  await drag(page, { x: box.x + 40, y: box.y + 30 }, { x: 20, y: 10 });
+  await expect.poll(async () => (await textNow())?.x).toBe(made.x + 20);
+  expect(await textNow()).toMatchObject({ y: made.y + 10, width: 120, height: 70 });
+
+  await page.getByLabel("Text colour").fill("#d43b3b");
+  await page.getByLabel("Text colour").blur();
+  await expect.poll(async () => (await textNow())?.color).toBe("#d43b3b");
+  await page.getByLabel("Text width in points").fill("200");
+  await page.getByLabel("Text width in points").press("Enter");
+  await expect.poll(async () => (await textNow())?.width).toBe(200);
 
   await layoutRows(page).first().getByRole("button", { name: "Rename Layout 1" }).click();
   await page.getByLabel("Layout name").fill("Figure 1");

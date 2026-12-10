@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use flowgo_app::{Reply, Session, SessionConfig, dispatch};
-use flowgo_wsp::layout::ChartSpec;
+use flowgo_wsp::layout::{ChartSpec, TextSpec};
 use serde_json::{Value, json};
 
 fn call(session: &Session, command: &str, arguments: Value) -> Value {
@@ -214,12 +214,44 @@ fn a_real_workspace_imports_with_flowjos_counts_and_saves_unchanged() {
     let theirs = original.layouts();
     assert_eq!(layouts.len(), theirs.len(), "every FlowJo layout is imported");
     assert_eq!(report["layouts"], theirs.len());
-    let (mut plots, mut layers, mut their_layers, mut warnings) = (0, 0, 0, 0);
+    let (mut plots, mut layers, mut their_layers, mut warnings, mut texts) = (0, 0, 0, 0, 0);
     for (ours, layout) in layouts.iter().zip(&theirs) {
         assert_eq!(ours["name"], layout.name().trim());
         let charts = layout.charts();
-        let items = ours["items"].as_array().unwrap();
+        let boxes = layout.node().descendants("StyledText");
+        let of_kind = |kind: &str| -> Vec<&Value> {
+            ours["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["kind"] == kind)
+                .collect()
+        };
+        let items = of_kind("plot");
         assert_eq!(items.len(), charts.len(), "every plot of the layout is imported");
+        let lines = of_kind("text");
+        assert_eq!(
+            lines.len(),
+            boxes.len(),
+            "every text box of the layout is imported"
+        );
+        for (item, text) in lines.iter().zip(&boxes) {
+            let spec = TextSpec::of(text);
+            assert_eq!(item["x"], spec.frame[0]);
+            assert_eq!(item["y"], spec.frame[1]);
+            assert_eq!(item["width"], spec.frame[2]);
+            assert_eq!(item["height"], spec.frame[3]);
+            assert_eq!(item["text"], spec.text.as_str());
+            assert_eq!(item["size"], spec.size);
+            println!(
+                "a text box of {} characters on {} lines, {} points, {}",
+                spec.text.chars().count(),
+                spec.text.lines().count(),
+                spec.size,
+                spec.color
+            );
+            texts += 1;
+        }
         for (item, chart) in items.iter().zip(&charts) {
             let spec = ChartSpec::of(chart.node());
             let from_imported = spec
@@ -247,14 +279,12 @@ fn a_real_workspace_imports_with_flowjos_counts_and_saves_unchanged() {
         }
     }
     println!(
-        "{} layouts imported with {plots} plots and {layers} of FlowJo's {their_layers} layers; {warnings} \
-         warnings when drawn",
+        "{} layouts imported with {plots} plots, {texts} text boxes and {layers} of FlowJo's {their_layers} \
+         layers; {warnings} warnings when drawn",
         theirs.len()
     );
     assert_eq!(warnings, 0, "every imported layer can be drawn");
 
-    // A plot moved and a layer recoloured in FlowGo change their own
-    // lines of FlowJo's file and no other.
     let lines = |path: &std::path::Path| -> Vec<Vec<u8>> {
         fs::read(path)
             .unwrap()
@@ -262,14 +292,97 @@ fn a_real_workspace_imports_with_flowjos_counts_and_saves_unchanged() {
             .map(<[u8]>::to_vec)
             .collect()
     };
+    // A text box moved in FlowGo changes its start tag and nothing else,
+    // and new words are read back.
+    let with_text = layouts.iter().find_map(|layout| {
+        let item = layout["items"]
+            .as_array()?
+            .iter()
+            .position(|item| item["kind"] == "text")?;
+        Some((layout, item))
+    });
+    if let Some((layout, item)) = with_text {
+        let mut changed = layout.clone();
+        let x = changed["items"][item]["x"].as_f64().unwrap() - 10.0;
+        changed["items"][item]["x"] = json!(x);
+        call(
+            &session,
+            "layouts.update",
+            json!({ "id": changed["id"], "layout": changed }),
+        );
+        call(
+            &session,
+            "flowjo.save",
+            json!({ "path": dir.join("text-moved.wsp") }),
+        );
+        let (before, after) = (
+            lines(&dir.join("grouped.wsp")),
+            lines(&dir.join("text-moved.wsp")),
+        );
+        assert_eq!(before.len(), after.len(), "no line is added or removed");
+        let differ = before.iter().zip(&after).filter(|(old, new)| old != new).count();
+        assert_eq!(differ, 1, "only the text box's start tag differs");
+        changed["items"][item]["text"] = json!("New words\non two lines");
+        call(
+            &session,
+            "layouts.update",
+            json!({ "id": changed["id"], "layout": changed }),
+        );
+        call(
+            &session,
+            "flowjo.save",
+            json!({ "path": dir.join("text-edited.wsp") }),
+        );
+        let back = flowgo_wsp::read_file(dir.join("text-edited.wsp")).unwrap();
+        let place = layouts
+            .iter()
+            .position(|other| other["id"] == layout["id"])
+            .unwrap();
+        let read: Vec<TextSpec> = back.layouts()[place]
+            .node()
+            .descendants("StyledText")
+            .into_iter()
+            .map(TextSpec::of)
+            .collect();
+        assert!(
+            read.iter()
+                .any(|spec| spec.text == "New words\non two lines" && spec.frame[0] == x)
+        );
+        let after = lines(&dir.join("text-edited.wsp"));
+        let differ = before.iter().zip(&after).filter(|(old, new)| old != new).count();
+        println!("a text box moved: 1 line differs; with new words: {differ} lines differ");
+        // Put the layout back as it was imported, for the checks below.
+        call(
+            &session,
+            "layouts.update",
+            json!({ "id": layout["id"], "layout": layout }),
+        );
+    } else {
+        println!("no layout of the workspace has a text box; text edits not checked");
+    }
+
+    // A plot moved and a layer recoloured in FlowGo change their own
+    // lines of FlowJo's file and no other.
+    let first_plot = |layout: &Value| -> Option<usize> {
+        layout["items"]
+            .as_array()?
+            .iter()
+            .position(|item| !item["layers"][0].is_null())
+    };
     let with_layer = layouts
         .iter()
-        .position(|layout| !layout["items"][0]["layers"][0].is_null());
-    if let Some(at) = with_layer {
+        .enumerate()
+        .find_map(|(at, layout)| Some((at, first_plot(layout)?)));
+    if let Some((at, plot)) = with_layer {
+        // The plot's place among the plots of FlowJo's layout.
+        let chart = layouts[at]["items"].as_array().unwrap()[..plot]
+            .iter()
+            .filter(|item| item["kind"] == "plot")
+            .count();
         let mut changed = layouts[at].clone();
-        let x = changed["items"][0]["x"].as_f64().unwrap() + 10.0;
-        changed["items"][0]["x"] = json!(x);
-        changed["items"][0]["layers"][0]["color"] = json!("#123456");
+        let x = changed["items"][plot]["x"].as_f64().unwrap() + 10.0;
+        changed["items"][plot]["x"] = json!(x);
+        changed["items"][plot]["layers"][0]["color"] = json!("#123456");
         call(
             &session,
             "layouts.update",
@@ -286,9 +399,9 @@ fn a_real_workspace_imports_with_flowjos_counts_and_saves_unchanged() {
         // The plot's start tag, its window position and the layer's colour.
         assert!(differ <= 3, "{differ} lines differ");
         let back = flowgo_wsp::read_file(dir.join("moved.wsp")).unwrap();
-        let spec = ChartSpec::of(back.layouts()[at].charts()[0].node());
+        let spec = ChartSpec::of(back.layouts()[at].charts()[chart].node());
         assert_eq!(spec.frame[0], x);
-        let was = ChartSpec::of(theirs[at].charts()[0].node());
+        let was = ChartSpec::of(theirs[at].charts()[chart].node());
         assert_eq!(spec.layers.len(), was.layers.len());
         assert_eq!(spec.frame[1..], was.frame[1..]);
 
@@ -298,15 +411,15 @@ fn a_real_workspace_imports_with_flowjos_counts_and_saves_unchanged() {
             "layouts.create",
             json!({ "name": "FlowGo private check" }),
         );
-        let mut plot = changed["items"][0].clone();
-        plot["id"] = json!(1);
+        let mut copy = changed["items"][plot].clone();
+        copy["id"] = json!(1);
         call(
             &session,
             "layouts.update",
             json!({ "id": made["ids"][0], "layout": {
                 "name": "FlowGo private check",
                 "page": { "width": 612.0, "height": 792.0 },
-                "items": [plot],
+                "items": [copy],
             }}),
         );
         let saved = call(&session, "flowjo.save", json!({ "path": dir.join("made.wsp") }));
@@ -314,7 +427,10 @@ fn a_real_workspace_imports_with_flowjos_counts_and_saves_unchanged() {
         let now = back.layouts();
         assert_eq!(now.len(), theirs.len() + 1);
         let new = ChartSpec::of(now[theirs.len()].charts()[0].node());
-        assert_eq!(new.layers.len(), layers_of(&changed));
+        assert_eq!(
+            new.layers.len(),
+            changed["items"][plot]["layers"].as_array().map_or(0, Vec::len)
+        );
         let (before, after) = (lines(&dir.join("moved.wsp")), lines(&dir.join("made.wsp")));
         let kept = before
             .iter()
@@ -330,9 +446,4 @@ fn a_real_workspace_imports_with_flowjos_counts_and_saves_unchanged() {
         println!("no layout of the workspace has a plot with a layer FlowGo imported; edits not checked");
     }
     let _ = fs::remove_dir_all(&dir);
-}
-
-/// The number of layers of a layout's first plot.
-fn layers_of(layout: &Value) -> usize {
-    layout["items"][0]["layers"].as_array().map_or(0, Vec::len)
 }
