@@ -94,7 +94,7 @@ test("the gates of the sample in focus are applied to a group, which is renamed 
   await page.getByRole("menuitem", { name: "Synchronize gates" }).click();
   await expect(page.locator(".toast", { hasText: "Gates of Fortessa are synchronized" })).toBeVisible();
   await expect(group(page, "Fortessa").locator(".group-gates", { hasText: "sync" })).toBeVisible();
-  expect((await engine<Group[]>(page, "groups.list"))[0].synchronized).toBe(true);
+  expect((await engine<Group[]>(page, "groups.list"))[0]?.synchronized).toBe(true);
   await group(page, "Fortessa").click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Stop synchronizing gates" })).toBeVisible();
   await page.keyboard.press("Escape");
