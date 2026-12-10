@@ -196,7 +196,7 @@ pub(crate) struct Sampled {
     /// Why the sample's matrix cannot be applied to it, when it cannot.
     matrix_problem: Option<String>,
     /// The cytometer's FlowJo rescale.
-    rescale: f64,
+    pub(crate) rescale: f64,
     revision: u64,
     /// The stored populations and scales, when the sample has any.
     pub(crate) def: Option<TreeDef>,
@@ -276,7 +276,13 @@ impl Sampled {
     /// The label and the range of the parameter at `position`, which must
     /// be one of the sample's: a parameter of the file, or a result of the
     /// sample's matrix.
-    fn described(&self, position: usize) -> (Option<&str>, f64) {
+    /// How many of the parameters are the file's own. The rest are results
+    /// of the sample's matrix.
+    pub(crate) fn file_parameters(&self) -> usize {
+        self.panel.parameters.len()
+    }
+
+    pub(crate) fn described(&self, position: usize) -> (Option<&str>, f64) {
         match self.panel.parameters.get(position) {
             Some(parameter) => (parameter.label.as_deref(), parameter.range),
             None => {
