@@ -26,6 +26,7 @@ interface Group {
   name: string;
   members: number[];
   gates: number;
+  synchronized: boolean;
 }
 
 const groups = (page: Page) => page.getByRole("listbox", { name: "Groups" });
@@ -88,6 +89,15 @@ test("the gates of the sample in focus are applied to a group, which is renamed 
   await expect(group(page, "Fortessa").locator(".group-gates")).toBeVisible();
   const listed = await engine<Group[]>(page, "groups.list");
   expect(listed.map((row) => [row.name, row.members.length, row.gates])).toEqual([["Fortessa", 1, 1]]);
+
+  await group(page, "Fortessa").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Synchronize gates" }).click();
+  await expect(page.locator(".toast", { hasText: "Gates of Fortessa are synchronized" })).toBeVisible();
+  await expect(group(page, "Fortessa").locator(".group-gates", { hasText: "sync" })).toBeVisible();
+  expect((await engine<Group[]>(page, "groups.list"))[0].synchronized).toBe(true);
+  await group(page, "Fortessa").click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Stop synchronizing gates" })).toBeVisible();
+  await page.keyboard.press("Escape");
 
   await group(page, "Fortessa").click({ button: "right" });
   await page.getByRole("menuitem", { name: "Rename" }).click();

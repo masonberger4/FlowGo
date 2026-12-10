@@ -166,10 +166,11 @@ Named groups like FlowJo's, above the sample list (`src/ui/groups/`, `src/state/
 - A right-click on a group applies the gates of the sample in focus to the group and all its members, puts the selected samples in or takes them out, renames it or removes it. Every one of these is a step of undo.
 - A group holds the gates that were applied to it, so a sample that joins a live group later gets them in the same step that adds the sample.
 - "One group per value" makes a live group for each value the samples have for a keyword.
+- Synchronize Gates (right-click a group; the row shows "sync"): a gate added, moved, renamed or removed on one member changes the same way on the group and every other member, in the same step of undo (`SyncTree` in `crates/flowgo-analysis`). Gates are matched by their path of names, so a gate keeps its id. A member's own gate, which the group did not hold, stays on that member; a gate added while the group is synchronized becomes the group's. Changing an axis scale on one member changes it on all. The flag goes in and out of FlowJo workspaces as the group's `synchronized` setting.
 
 - FlowJo workspaces: "Open FlowJo workspace" brings in every group of the file but "All Samples", with its colour, rules, members and its own gates, and "Save for FlowJo" writes groups made, changed or removed in FlowGo; a group nobody touched goes back exactly as FlowJo wrote it (`crates/flowgo-app/src/flowjo/groups.rs`). Only the rule comparison "Contains" was seen in a FlowJo file; the names written for the others are not verified.
 
-Not built yet: "Synchronize Gates" (the flag is stored), rules on keywords the sample list does not keep, and editing a group's rules after it is made (the engine's `groups.update` can).
+Not built yet: rules on keywords the sample list does not keep, and editing a group's rules after it is made (the engine's `groups.update` can).
 
 ## Layouts
 

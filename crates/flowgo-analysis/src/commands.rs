@@ -16,6 +16,7 @@ use flowgo_gate::{PopulationId, Scale};
 use flowgo_journal::{Command, CommandError, Edit};
 
 use crate::error::AnalysisError;
+use crate::model::TreeDef;
 use crate::stored::{
     MATRIX_KIND, MatrixId, NamedRule, POPULATION_KIND, Populations, SAMPLE_MATRIX_KIND, SCALE_KIND,
     StoredPopulation, assignment_to_bytes, check_tree_key, decode_assignment, decode_population,
@@ -661,5 +662,215 @@ impl Command for Batch {
 
     fn apply(&self, edit: &mut Edit<'_>) -> Result<(), CommandError> {
         self.commands.iter().try_for_each(|command| command.apply(edit))
+    }
+}
+
+/// Where a population sits: the names from the top of its tree down to
+/// it. Siblings that share a name are told apart by their order of id.
+type NamePath = Vec<(String, usize)>;
+
+/// The name path of every population of a tree whose parents are all in it.
+fn name_paths(populations: &Populations) -> BTreeMap<PopulationId, NamePath> {
+    // Siblings that share a name, numbered in order of id (the map's order).
+    let mut seen: BTreeMap<(Option<PopulationId>, &str), usize> = BTreeMap::new();
+    let mut place = BTreeMap::new();
+    for (id, population) in populations {
+        let count = seen
+            .entry((population.parent, population.name.as_str()))
+            .or_insert(0);
+        place.insert(*id, (population.name.clone(), *count));
+        *count += 1;
+    }
+    let mut paths = BTreeMap::new();
+    for id in populations.keys() {
+        let mut path = Vec::new();
+        let mut at = Some(*id);
+        let mut whole = true;
+        while let Some(current) = at {
+            match (populations.get(&current), place.get(&current)) {
+                (Some(population), Some(step)) if path.len() <= populations.len() => {
+                    path.push(step.clone());
+                    at = population.parent;
+                }
+                _ => {
+                    whole = false;
+                    break;
+                }
+            }
+        }
+        if whole {
+            path.reverse();
+            paths.insert(*id, path);
+        }
+    }
+    paths
+}
+
+/// The populations of a member's tree that its group's tree does not have
+/// at the same name path: the member's own gates, which
+/// [`SyncTree`] leaves out.
+pub fn own_populations(member: Option<&TreeDef>, group: Option<&TreeDef>) -> Vec<PopulationId> {
+    let collect = |tree: Option<&TreeDef>| -> Populations {
+        tree.map(|def| {
+            def.populations()
+                .map(|(id, population)| (id, population.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+    };
+    let members = collect(member);
+    let group: BTreeSet<NamePath> = name_paths(&collect(group)).into_values().collect();
+    let paths = name_paths(&members);
+    members
+        .keys()
+        .filter(|id| paths.get(id).is_none_or(|path| !group.contains(path)))
+        .copied()
+        .collect()
+}
+
+/// Synchronize Gates: makes a group's own tree and the trees of its other
+/// members match one member's tree after a gate of it changed, gate by
+/// gate, matched by name path. A gate that keeps its place keeps its id. A
+/// group gate the member no longer has (removed or renamed) is removed
+/// from the others with what is gated from it. Gates of a member's own,
+/// which the group did not have before the edit, stay where they are:
+/// those of `from` are named in `own`, and those of the others are not at
+/// a group path. A gate added in the edit goes everywhere. The member's
+/// axis scales are copied too. Runs after the edit, in the same step.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncTree {
+    /// The member whose tree changed.
+    pub from: String,
+    /// The group's own tree. What it holds before the sync tells which of
+    /// a member's gates are the group's.
+    pub group: String,
+    /// The other members.
+    pub to: Vec<String>,
+    /// The populations of `from` that were its own before the edit, from
+    /// [`own_populations`]. They and what is gated from them are not copied.
+    pub own: Vec<PopulationId>,
+}
+
+impl Command for SyncTree {
+    fn kind(&self) -> &str {
+        "tree.sync"
+    }
+
+    fn label(&self) -> String {
+        "Synchronize gates".to_owned()
+    }
+
+    fn apply(&self, edit: &mut Edit<'_>) -> Result<(), CommandError> {
+        check_tree_key(&self.from)?;
+        check_tree_key(&self.group)?;
+        let ids = population_ids(edit)?;
+        let read = |edit: &Edit<'_>, tree: &str| match ids.get(tree) {
+            Some(ids) => read_populations(edit, tree, ids),
+            None => Ok(Populations::new()),
+        };
+        let mut source = read(edit, &self.from)?;
+        // The member's own gates, and what is gated from them, stay its own.
+        let mut skipped: BTreeSet<PopulationId> = self.own.iter().copied().collect();
+        loop {
+            let before = skipped.len();
+            for (id, population) in &source {
+                if population.depends_on().any(|needed| skipped.contains(&needed)) {
+                    skipped.insert(*id);
+                }
+            }
+            if skipped.len() == before {
+                break;
+            }
+        }
+        let source_paths = name_paths(&source);
+        source.retain(|id, _| !skipped.contains(id));
+        let (order, stuck) = dependency_order(&source);
+        if !stuck.is_empty() {
+            return Err(refuse(format!(
+                "the gating tree {} has a population that depends on a missing one, so it cannot be \
+                 synchronized",
+                self.from
+            )));
+        }
+        let wanted: BTreeSet<&NamePath> = source.keys().filter_map(|id| source_paths.get(id)).collect();
+        let group_paths: BTreeSet<NamePath> = name_paths(&read(edit, &self.group)?).into_values().collect();
+        let mut scales = Vec::new();
+        for parameter in scale_names(edit, &self.from)? {
+            if let Some(bytes) = edit.get(SCALE_KIND, &scale_key(&self.from, &parameter))? {
+                scales.push((parameter, bytes));
+            }
+        }
+
+        let mut targets = vec![self.group.as_str()];
+        for target in &self.to {
+            check_tree_key(target)?;
+            if *target != self.from && !targets.contains(&target.as_str()) {
+                targets.push(target);
+            }
+        }
+        for target in targets {
+            let mut populations = read(edit, target)?;
+            let paths = name_paths(&populations);
+            // Group gates the member no longer has, and all that hangs on them.
+            let mut gone: BTreeSet<PopulationId> = paths
+                .iter()
+                .filter(|(_, path)| group_paths.contains(*path) && !wanted.contains(path))
+                .map(|(id, _)| *id)
+                .collect();
+            loop {
+                let before = gone.len();
+                for (id, population) in &populations {
+                    if population.depends_on().any(|needed| gone.contains(&needed)) {
+                        gone.insert(*id);
+                    }
+                }
+                if gone.len() == before {
+                    break;
+                }
+            }
+            for id in &gone {
+                edit.delete(POPULATION_KIND, &population_key(target, *id))?;
+                populations.remove(id);
+            }
+            let at: BTreeMap<&NamePath, PopulationId> = paths
+                .iter()
+                .filter(|(id, _)| !gone.contains(id))
+                .map(|(id, path)| (path, *id))
+                .collect();
+
+            let mut copies = BTreeMap::new();
+            for id in &order {
+                let original = &source[id];
+                let copy = match source_paths.get(id).and_then(|path| at.get(path)) {
+                    Some(existing) => *existing,
+                    None => PopulationId(edit.new_id()),
+                };
+                let copied = |other: PopulationId| copies.get(&other).copied();
+                let missing = || refuse(format!("population {} names one that was not synchronized", id.0));
+                let population = StoredPopulation {
+                    name: original.name.clone(),
+                    parent: match original.parent {
+                        Some(parent) => Some(copied(parent).ok_or_else(missing)?),
+                        None => None,
+                    },
+                    rule: original.rule.with_operands(copied).ok_or_else(missing)?,
+                };
+                if populations.get(&copy) != Some(&population) {
+                    edit.put(
+                        POPULATION_KIND,
+                        &population_key(target, copy),
+                        &population.to_bytes(),
+                    )?;
+                }
+                copies.insert(*id, copy);
+            }
+            for (parameter, bytes) in &scales {
+                let key = scale_key(target, parameter);
+                if edit.get(SCALE_KIND, &key)?.as_deref() != Some(bytes.as_slice()) {
+                    edit.put(SCALE_KIND, &key, bytes)?;
+                }
+            }
+        }
+        Ok(())
     }
 }

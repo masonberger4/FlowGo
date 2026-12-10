@@ -151,6 +151,14 @@ export class GroupStore {
     return (await this.main.command<GroupReport>("groups.update", { group: id, name })) !== null;
   }
 
+  /** Turns Synchronize Gates on or off for a group. */
+  async synchronize(group: GroupRow, on: boolean): Promise<void> {
+    const report = await this.main.command<GroupReport>("groups.update", { group: group.id, synchronized: on });
+    if (report !== null) {
+      this.main.toast("info", on ? `Gates of ${group.name} are synchronized: a gate changed on one member now changes on all.` : `Gates of ${group.name} are no longer synchronized.`);
+    }
+  }
+
   async remove(id: number): Promise<void> {
     await this.main.command<GroupReport>("groups.remove", { group: id });
   }

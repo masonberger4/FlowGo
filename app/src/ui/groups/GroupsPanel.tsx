@@ -38,7 +38,12 @@ export function GroupsPanel() {
       disabled: selected.size === 0,
       run: () => void store.removeSelected(group),
     },
-    { label: "Rename", divided: true, run: () => setForm({ mode: "rename", group }) },
+    {
+      label: group.synchronized ? "Stop synchronizing gates" : "Synchronize gates",
+      divided: true,
+      run: () => void store.synchronize(group, !group.synchronized),
+    },
+    { label: "Rename", run: () => setForm({ mode: "rename", group }) },
     { label: "Remove the group", danger: true, run: () => void store.remove(group.id) },
   ];
 
@@ -66,6 +71,7 @@ export function GroupsPanel() {
             title={[
               group.criteria.length > 0 ? `${group.live ? "Live group" : "Group"}: ${describeRules(group.criteria)}` : "",
               group.gates > 0 ? `Holds ${group.gates === 1 ? "1 gate" : `${group.gates} gates`}` : "",
+              group.synchronized ? "Gates are synchronized: a gate changed on one member changes on all" : "",
               "Right-click for more",
             ]
               .filter((line) => line !== "")
@@ -78,6 +84,7 @@ export function GroupsPanel() {
           >
             <span className="group-dot" style={group.colour === null ? undefined : { background: group.colour }} />
             <span className="clip">{group.name}</span>
+            {group.synchronized && <span className="group-gates">sync</span>}
             {group.gates > 0 && <span className="group-gates">gates</span>}
             <span className="group-count tabular">{group.members.length.toLocaleString("en-US")}</span>
           </button>

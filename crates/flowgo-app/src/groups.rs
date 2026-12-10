@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use flowgo_analysis::{Batch, CopyTree, RemoveTree};
+use flowgo_analysis::{Batch, CopyTree, RemoveTree, SyncTree, own_populations};
 use flowgo_journal::{Command, CommandError, Edit, Effect, Step};
 use serde::{Deserialize, Serialize};
 
@@ -173,6 +173,36 @@ impl GroupRecord {
             .map(|(id, _)| *id)
             .collect()
     }
+}
+
+/// Synchronize Gates: for every synchronized group that holds `sample`,
+/// a command that makes the group's own tree and its other members match
+/// the sample's tree. It goes after the commands that change the sample,
+/// in the same step, so that one undo takes back the change everywhere.
+pub(crate) fn sync_commands(open: &Open, sample: u64) -> Result<Vec<Box<dyn Command + Send>>, AppError> {
+    let Some(record) = open.samples.get(&sample) else {
+        return Ok(Vec::new());
+    };
+    let mut commands: Vec<Box<dyn Command + Send>> = Vec::new();
+    for (id, group) in stored(open)? {
+        if !group.synchronized || !group.holds(sample, record) {
+            continue;
+        }
+        let from = sample.to_string();
+        let own = own_populations(open.model.tree(&from), open.model.tree(&tree_key(id)));
+        commands.push(Box::new(SyncTree {
+            from,
+            own,
+            group: tree_key(id),
+            to: group
+                .members(&open.samples)
+                .into_iter()
+                .filter(|member| *member != sample)
+                .map(|member| member.to_string())
+                .collect(),
+        }));
+    }
+    Ok(commands)
 }
 
 /// One group as `groups.list` gives it.
