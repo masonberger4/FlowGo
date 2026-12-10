@@ -7,18 +7,16 @@
 //! gives and for the samples of
 //! [`Workspace::table_samples`](flowgo_wsp::Workspace::table_samples):
 //!
-//! * From the counts and statistics FlowJo stored in the workspace. Every
-//!   cell must equal FlowJo's export: the headers, the sample rows, the Mean
-//!   and SD rows, and which cells are numbers and which are text. This is
+//! * From the counts and statistics FlowJo stored in the workspace. This is
 //!   checked on the table engine's rows and on the cells read back from the
 //!   `.xlsx` file it writes.
 //! * From the FCS files, the way FlowGo exports a table: the samples are
 //!   matched to their files, gated, and written to an `.xlsx` file, which
-//!   is read back. A cell may differ from FlowJo's by one step of its last
-//!   digit, because FlowGo's geometric mean agrees with FlowJo's to about
-//!   seven digits, not to the last one, and a value next to a rounding
-//!   boundary can then fall on the other side. Such cells are counted. Any
-//!   other difference fails the test.
+//!   is read back.
+//!
+//! Both ways, every cell must equal FlowJo's export: the headers, the
+//! sample rows, the Mean and SD rows, and which cells are numbers and which
+//! are text.
 //!
 //! Lab data is private and never committed. With `FLOWGO_TABLES` unset, the
 //! test passes without doing anything.
@@ -227,39 +225,9 @@ fn add_sample<K: TableSink>(
     .map_err(|e| e.to_string())
 }
 
-/// Whether two cells differ by no more than one step of the last digit
-/// FlowJo shows: 1 from 100 up, 0.1 from 10 up, 0.01 below, and one step of
-/// the third digit from 500,000 up.
-fn one_step_apart(theirs: &Seen, ours: &Seen) -> bool {
-    let number = |cell: &Seen| cell.1.trim_end_matches(" %").parse::<f64>().ok();
-    let (Some(a), Some(b)) = (number(theirs), number(ours)) else {
-        return false;
-    };
-    let size = a.abs().max(b.abs());
-    let step = if size >= flowgo_table::LARGE {
-        10f64.powf(size.log10().floor() - 2.0)
-    } else if size >= 100.0 {
-        1.0
-    } else if size >= 10.0 {
-        0.1
-    } else {
-        0.01
-    };
-    theirs.0 == ours.0
-        && theirs.1.ends_with(" %") == ours.1.ends_with(" %")
-        && (a - b).abs() <= step * 1.000_001
-}
-
 /// Counts the cells of `ours` that equal FlowJo's. A cell that does not is
-/// a problem, listed by position only, unless `near` allows it one step of
-/// difference, in which case it is counted there.
-fn compare(
-    what: &str,
-    theirs: &[Vec<Seen>],
-    ours: &[Vec<Seen>],
-    mut near: Option<&mut usize>,
-    problems: &mut Vec<String>,
-) -> usize {
+/// a problem, listed by position only.
+fn compare(what: &str, theirs: &[Vec<Seen>], ours: &[Vec<Seen>], problems: &mut Vec<String>) -> usize {
     if theirs.len() != ours.len() {
         problems.push(format!(
             "{what}: {} rows, FlowJo has {}",
@@ -279,11 +247,8 @@ fn compare(
         for (column, (theirs, ours)) in theirs.iter().zip(ours).enumerate() {
             if theirs == ours {
                 equal += 1;
-                continue;
-            }
-            match &mut near {
-                Some(near) if one_step_apart(theirs, ours) => **near += 1,
-                _ => problems.push(format!("{what} row {row} column {column} differs")),
+            } else {
+                problems.push(format!("{what} row {row} column {column} differs"));
             }
         }
     }
@@ -362,17 +327,10 @@ fn workspace_tables_export_as_flowjo_exported_them() {
             "from stored statistics",
             &theirs,
             &seen(&done.memory),
-            None,
             &mut problems,
         );
         let (sheet, ours) = read_sheet(&stored_file);
-        let stored_xlsx = compare(
-            "from stored statistics, .xlsx",
-            &theirs,
-            &ours,
-            None,
-            &mut problems,
-        );
+        let stored_xlsx = compare("from stored statistics, .xlsx", &theirs, &ours, &mut problems);
         if sheet != "Sheet0" {
             problems.push("the sheet is not named Sheet0".into());
         }
@@ -384,8 +342,7 @@ fn workspace_tables_export_as_flowjo_exported_them() {
             "  from FlowJo's stored statistics: {stored} equal, and {stored_xlsx} equal in the .xlsx file"
         );
 
-        // From the FCS files, to an .xlsx file: equal, or one step of the
-        // last digit apart.
+        // From the FCS files, to an .xlsx file.
         if let Some(files) = &files {
             let gated_file = folder.join(format!("gated-{number}.xlsx"));
             let sink = XlsxFile::create(&gated_file).expect("start the export");
@@ -416,11 +373,8 @@ fn workspace_tables_export_as_flowjo_exported_them() {
             let gated = run.rows();
             run.finish().expect("finish the export");
             let (_, ours) = read_sheet(&gated_file);
-            let mut near = 0;
-            let equal = compare("from FCS files", &theirs, &ours, Some(&mut near), &mut problems);
-            println!(
-                "  from the FCS files, {gated} samples gated: {equal} equal in the .xlsx file, {near} one step of the last digit apart"
-            );
+            let equal = compare("from FCS files", &theirs, &ours, &mut problems);
+            println!("  from the FCS files, {gated} samples gated: {equal} equal in the .xlsx file");
             failed |= gated == 0;
         }
 
