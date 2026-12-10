@@ -20,6 +20,9 @@
 //!   [`flowjo::read_matrices`]. [`flowjo::write_matrix`] writes one back.
 //! * Single-stain controls, with cells or beads:
 //!   [`controls::build_compensation`] and [`controls::build_spectral`].
+//! * Unstained cells, for autofluorescence: [`autofluor`] finds how many
+//!   signatures they need, and adds them to a matrix as rows or fits them
+//!   cell by cell.
 //!
 //! # Applying a matrix
 //!
@@ -71,6 +74,7 @@
 //! arithmetic is checked against an independent least-squares solver in
 //! `tools/reference/unmix_reference.py`.
 
+pub mod autofluor;
 pub mod controls;
 mod derive;
 mod error;
