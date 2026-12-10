@@ -146,54 +146,73 @@ impl ScaleSpec {
     /// The scale a parameter is shown on until one is chosen for it.
     ///
     /// `range` is the parameter's `$PnR` in data units, which is after the
-    /// cytometer's rescale. The rule follows the defaults FlowJo 10.10.1
-    /// wrote into workspaces of the two cytometers FlowGo was built on:
+    /// cytometer's rescale. The rule gives what FlowJo 10.10.1 wrote into
+    /// workspaces of the two cytometers FlowGo was built on:
     ///
-    /// * BD FACSDiscover A8: height parameters (`-H`) on a log axis from 1
-    ///   over five decades, area parameters (`-A`) on a biexponential axis
-    ///   with width basis -100, everything else biexponential with width
-    ///   basis -10.
+    /// * BD FACSDiscover A8: the scatter and light-loss parameters and
+    ///   everything that is not an area or a height linear from zero; other
+    ///   heights (`-H`) on a log axis from 1 over five decades; other areas
+    ///   (`-A`) biexponential with width basis -100, up to 10 million with
+    ///   five positive decades, except the imaging areas (`Img…`), which
+    ///   keep their own range.
     /// * Any other cytometer: time and the scatter parameters linear from
     ///   zero, everything else biexponential with width basis -10.
     ///
-    /// The positive decades of a biexponential axis are the decades of the
-    /// range less those of the width basis, which is what FlowJo wrote in
+    /// Where the rule does not name them, the positive decades of a
+    /// biexponential axis are the decades of its range less one, as in
     /// every one of those workspaces. A parameter whose range is 65,536 or
     /// less is shown linear, since such data is channel numbers.
     ///
     /// Not checked against FlowJo: what FlowJo itself picks for a cytometer
-    /// it has no rules for.
+    /// it has no rules for. Known to differ: in those workspaces the A8's
+    /// scatter areas are linear over a range that was set for the plate
+    /// (FSC-A from about -7 million to 55 million), where this gives zero
+    /// to `$PnR`.
     pub fn default_for(name: &str, range: f64, cytometer: Option<&str>) -> ScaleSpec {
-        let range = if range.is_finite() && range > 0.0 {
-            range
+        // FlowJo keeps the whole part of a rescaled range: 214748 on the ZE5.
+        let range = if range.is_finite() && range >= 1.0 {
+            range.floor()
         } else {
             262_144.0
         };
         let linear = ScaleSpec::Linear { min: 0.0, max: range };
         let biex = |width_basis: f64| ScaleSpec::Biex {
-            pos: range.log10() - (-width_basis).log10(),
+            pos: range.log10() - 1.0,
             neg: 0.0,
             width_basis,
             max_range: range,
         };
         let upper = name.trim().to_ascii_uppercase();
+        let scatter = ["FSC", "SSC", "LIGHTLOSS"]
+            .iter()
+            .any(|prefix| upper.starts_with(prefix));
+        if upper == "TIME" || scatter {
+            return linear;
+        }
         if cytometer.is_some_and(|c| c.trim().eq_ignore_ascii_case("FACSDiscover A8")) {
             return if upper.ends_with("-H") {
                 ScaleSpec::Log {
                     offset: 1.0,
                     decades: 5.0,
                 }
-            } else if upper.ends_with("-A") {
+            } else if upper.starts_with("IMG") && upper.ends_with("-A") && range > 65_536.0 {
                 biex(-100.0)
+            } else if upper.ends_with("-A") {
+                // The number FlowJo writes for ten million.
+                ScaleSpec::Biex {
+                    pos: 5.0,
+                    neg: 0.0,
+                    width_basis: -100.0,
+                    max_range: 9_999_999.999_999_998,
+                }
             } else {
-                biex(-10.0)
+                linear
             };
         }
-        if upper == "TIME" || upper.starts_with("FSC") || upper.starts_with("SSC") || range <= 65_536.0 {
-            linear
-        } else {
-            biex(-10.0)
+        if range <= 65_536.0 {
+            return linear;
         }
+        biex(-10.0)
     }
 }
 
@@ -597,48 +616,86 @@ mod tests {
 
     #[test]
     fn default_scales_follow_the_cytometer() {
+        // The A8: every area and height has a range of 2^31 or 65,536.
         let a8 = Some("FACSDiscover A8");
+        let big = 2_147_483_648.0;
         assert_eq!(
-            ScaleSpec::default_for("B1-H", 1e7, a8),
+            ScaleSpec::default_for("V1 (420)-A", big, a8),
+            ScaleSpec::Biex {
+                pos: 5.0,
+                neg: 0.0,
+                width_basis: -100.0,
+                max_range: 9_999_999.999_999_998
+            }
+        );
+        let ScaleSpec::Biex {
+            pos,
+            width_basis,
+            max_range,
+            ..
+        } = ScaleSpec::default_for("ImgB1 (535)-A", big, a8)
+        else {
+            panic!("the A8's imaging areas are biexponential");
+        };
+        assert!((pos - 8.331_929_865_6).abs() < 1e-9 && width_basis == -100.0 && max_range == big);
+        // The A8's heights have a range of 65,536.
+        assert_eq!(
+            ScaleSpec::default_for("V1 (420)-H", 65_536.0, a8),
             ScaleSpec::Log {
                 offset: 1.0,
                 decades: 5.0
             }
         );
-        assert_eq!(
-            ScaleSpec::default_for("B1-A", 1e7, a8),
-            ScaleSpec::Biex {
-                pos: 5.0,
-                neg: 0.0,
-                width_basis: -100.0,
-                max_range: 1e7
-            }
-        );
-        let ScaleSpec::Biex { pos, width_basis, .. } = ScaleSpec::default_for("Time", 2_147_483_648.0, a8)
-        else {
-            panic!("the A8's other parameters are biexponential");
-        };
-        assert!((pos - 8.331_929_865_6).abs() < 1e-9 && width_basis == -10.0);
+        for name in [
+            "FSC-A",
+            "SSC (Violet)-A",
+            "LightLoss (Imaging)-A",
+            "Time",
+            "SpectralEventWidth",
+        ] {
+            assert_eq!(
+                ScaleSpec::default_for(name, big, a8),
+                ScaleSpec::Linear { min: 0.0, max: big },
+                "{name}"
+            );
+        }
 
         // The ZE5, after its rescale of 10000.
         let ze5 = Some("YETI");
         assert_eq!(
-            ScaleSpec::default_for("FSC 488/10-A", 214_748.0, ze5),
+            ScaleSpec::default_for("FSC 488/10-A", 214_748.364_8, ze5),
             ScaleSpec::Linear {
                 min: 0.0,
                 max: 214_748.0
             }
         );
-        let ScaleSpec::Biex { pos, .. } = ScaleSpec::default_for("525/35 488nm-A", 214_748.364_8, ze5) else {
+        let ScaleSpec::Biex {
+            pos,
+            max_range,
+            width_basis,
+            ..
+        } = ScaleSpec::default_for("525/35 488nm-A", 214_748.364_8, ze5)
+        else {
             panic!("fluorescence is biexponential");
         };
-        assert!((pos - 4.331_929_865_6).abs() < 1e-9);
+        assert!((pos - 4.331_929_127_8).abs() < 1e-9 && max_range == 214_748.0 && width_basis == -10.0);
         assert!(matches!(
             ScaleSpec::default_for("FL1-H", 1_024.0, None),
             ScaleSpec::Linear { .. }
         ));
-        // A range that is no number still gives an axis.
-        assert!(ScaleSpec::default_for("X", f64::NAN, None).scale().is_ok());
+        // Every default can be built, also for a range that is no number.
+        for range in [f64::NAN, 0.0, 0.5, 70_000.0, 1e12] {
+            for name in ["X", "B1-A", "B1-H", "ImgB1-A"] {
+                assert!(
+                    ScaleSpec::default_for(name, range, a8).scale().is_ok(),
+                    "{name} {range}"
+                );
+                assert!(
+                    ScaleSpec::default_for(name, range, None).scale().is_ok(),
+                    "{name} {range}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -652,7 +709,7 @@ mod tests {
                 offset: 1.0,
                 decades: 5.0,
             },
-            ScaleSpec::default_for("B1-A", 1e7, Some("FACSDiscover A8")),
+            ScaleSpec::default_for("B1-A", 2_147_483_648.0, Some("FACSDiscover A8")),
             ScaleSpec::Arcsinh {
                 t: 262_144.0,
                 m: 4.5,
