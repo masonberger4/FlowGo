@@ -10,6 +10,18 @@
 //!   FlowJo does not compute `exp(mean(ln x))`. It averages the events'
 //!   integer channels in its 4096-channel table and maps the average back to
 //!   a data value. The result depends on the parameter's scale settings.
+//!   FlowJo does this in single precision, and the engine follows it step
+//!   for step, so the result is the number FlowJo stores, digit for digit:
+//!
+//!   1. The channels are added up exactly.
+//!   2. The sum and the event count are each rounded to single precision
+//!      and divided in single precision. This is the mean channel.
+//!   3. The mean channel is mapped to a data value by linear interpolation
+//!      in the table, in double precision, and the value is rounded to
+//!      single precision.
+//!   4. That value is kept the way FlowJo keeps a single-precision
+//!      statistic ([`flowjo_stored_value`]), which changes it slightly from
+//!      100,000 up.
 //!
 //! Not yet checked, because no workspace on hand stores them: every other
 //! statistic. They are computed from the exact event values with the
@@ -51,9 +63,9 @@ pub enum Statistic {
     /// The arithmetic mean.
     Mean(ParameterId),
     /// FlowJo's geometric mean. On a biexponential scale it is the mean in
-    /// channel space described in the module documentation. On any other
-    /// scale it is `exp(mean(ln x))` over the events above zero, which is
-    /// not yet checked against FlowJo.
+    /// channel space described in the module documentation, equal to the
+    /// number FlowJo stores. On any other scale it is `exp(mean(ln x))` over
+    /// the events above zero, which is not yet checked against FlowJo.
     GeometricMean(ParameterId),
     /// The 50th percentile.
     Median(ParameterId),
@@ -471,8 +483,9 @@ impl Group {
             Statistic::Sd(_) => sd(),
             Statistic::Cv(_) => sd().and_then(|sd| (self.mean != 0.0).then(|| 100.0 * sd / self.mean)),
             Statistic::GeometricMean(_) => match &self.channels {
-                Some(table) => (self.channel_n > 0)
-                    .then(|| table.value_at(self.channel_sum as f64 / self.channel_n as f64)),
+                Some(table) => {
+                    (self.channel_n > 0).then(|| biex_geometric_mean(table, self.channel_sum, self.channel_n))
+                }
                 None => (self.positive > 0).then(|| (self.log_sum / self.positive as f64).exp()),
             },
             Statistic::Mode(_) => {
@@ -525,6 +538,86 @@ impl Group {
         self.deviations = Some(result);
         result
     }
+}
+
+/// FlowJo's geometric mean on a biexponential scale, from the sum of the
+/// events' integer channels and the number of events.
+///
+/// The order of operations and the precision of each are FlowJo's, as far
+/// as its stored values show. Dividing in double precision instead gives a
+/// number up to 8 single-precision steps away from FlowJo's.
+fn biex_geometric_mean(table: &BiexTable, channel_sum: u64, events: u64) -> f64 {
+    // `as` rounds a whole number to the nearest single-precision one. No
+    // workspace on hand tells whether FlowJo does the same above 2^24 events.
+    let mean_channel = channel_sum as f32 / events as f32;
+    let value = table.value_at(f64::from(mean_channel)) as f32;
+    flowjo_stored_value(value)
+}
+
+/// The significant decimal digits FlowJo keeps of a single-precision
+/// statistic from 100,000 up.
+const STORED_DIGITS: u32 = 16;
+
+/// The single-precision numbers nearest the powers of ten from 1e5 to 1e38.
+const POWERS_OF_TEN: [f32; 34] = [
+    1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+    1e23, 1e24, 1e25, 1e26, 1e27, 1e28, 1e29, 1e30, 1e31, 1e32, 1e33, 1e34, 1e35, 1e36, 1e37, 1e38,
+];
+
+/// The number FlowJo keeps for a statistic it computed in single precision.
+///
+/// Below 100,000 that is the value itself. From 100,000 up, a FlowJo
+/// workspace holds 16 significant decimal digits that are not quite the
+/// value's own. They are what comes out of dividing the value by its power
+/// of ten in single precision and then taking the digits off one at a time,
+/// again in single precision: `digit = floor(m)`, then `m = (m - digit) *
+/// 10`. So `232107.5` is stored as `232107.4962615967`, and FlowJo's table
+/// export shows that statistic as 232107, where the value itself would
+/// round to 232108. This returns the double nearest those digits, which is
+/// what reading the workspace back gives.
+///
+/// Checked against the 48 geometric means from 100,000 to 904,453 that
+/// FlowJo 10.10.1 stored in real workspaces: all 48 come out bit for bit.
+/// Not checked, because no workspace on hand has such a value: 1,000,000 and
+/// above (taken to divide by the value's own power of ten), negative values
+/// (taken to mirror positive ones), a tie in the last digit (rounded to
+/// even), and whether FlowJo treats statistics other than the geometric
+/// mean this way.
+///
+/// ```
+/// use flowgo_gate::flowjo_stored_value;
+///
+/// assert_eq!(flowjo_stored_value(99_999.99), f64::from(99_999.99_f32));
+/// assert_eq!(flowjo_stored_value(232_107.5), 232_107.496_261_596_7);
+/// ```
+pub fn flowjo_stored_value(value: f32) -> f64 {
+    let magnitude = value.abs();
+    if !(magnitude >= POWERS_OF_TEN[0] && magnitude.is_finite()) {
+        return f64::from(value);
+    }
+    // The largest power of ten that is not above the value.
+    let power = POWERS_OF_TEN.partition_point(|power| *power <= magnitude) - 1;
+    let mut mantissa = magnitude / POWERS_OF_TEN[power];
+    let mut digits: u64 = 0;
+    for _ in 0..STORED_DIGITS {
+        // Between 0 and 10, so the cast only drops the fraction.
+        let digit = mantissa as u8;
+        digits = digits * 10 + u64::from(digit);
+        // The subtraction is exact. The product is rounded to single
+        // precision, which is where the digits leave the value's own.
+        mantissa = (mantissa - f32::from(digit)) * 10.0;
+    }
+    // What is left decides the last digit, a tie going to the even one.
+    if mantissa > 5.0 || (mantissa == 5.0 && digits % 2 == 1) {
+        digits += 1;
+    }
+    // The first digit stands for 10^(power + 5), the last for 15 less. The
+    // parse rounds correctly, as reading the workspace does; it cannot fail.
+    let exponent = power as i64 + 5 - (i64::from(STORED_DIGITS) - 1);
+    let stored = format!("{digits}e{exponent}")
+        .parse()
+        .unwrap_or_else(|_| f64::from(magnitude));
+    f64::copysign(stored, f64::from(value))
 }
 
 /// The value at a percentage of the way through sorted values, interpolated
@@ -714,13 +807,51 @@ mod tests {
         };
         let values: Vec<f64> = (1..=500).map(|i| f64::from(i * i) / 7.0 - 300.0).collect();
         let channels: u64 = values.iter().map(|v| u64::from(table.channel(*v))).sum();
-        let want = table.value_at(channels as f64 / 500.0);
+        // Single precision where FlowJo uses it: the division and the result.
+        let mean_channel = channels as f32 / 500.0_f32;
+        let want = f64::from(table.value_at(f64::from(mean_channel)) as f32);
         assert_eq!(got[0], Some(want));
+        // Dividing in double precision gives a nearby but different number.
+        let double = table.value_at(channels as f64 / 500.0);
+        assert_ne!(want, double);
+        assert!((want - double).abs() < 1e-6 * double);
         // It is not the textbook geometric mean, which cannot even take the
         // negative values in.
         let positive: Vec<f64> = values.iter().copied().filter(|v| *v > 0.0).collect();
         let textbook = (positive.iter().map(|v| v.ln()).sum::<f64>() / positive.len() as f64).exp();
         assert!((want - textbook).abs() > 0.01 * textbook);
+    }
+
+    #[test]
+    fn stored_value_is_the_value_below_100_000() {
+        for value in [0.0_f32, 1.5, -3.25, 228.363_48, 8_361.97, 99_999.99, -99_999.99] {
+            assert_eq!(flowjo_stored_value(value), f64::from(value));
+        }
+        assert!(flowjo_stored_value(f32::NAN).is_nan());
+        assert_eq!(flowjo_stored_value(f32::INFINITY), f64::INFINITY);
+    }
+
+    #[test]
+    fn stored_value_is_single_precision_digits_from_100_000() {
+        // Whole digits survive the loop.
+        assert_eq!(flowjo_stored_value(100_000.0), 100_000.0);
+        assert_eq!(flowjo_stored_value(500_000.0), 500_000.0);
+        // 232107.5 / 1e5 is 2.3210749626159668 in single precision, and no
+        // later step of the loop rounds.
+        assert_eq!(flowjo_stored_value(232_107.5), 232_107.496_261_596_7);
+        // Mirrored below zero, and the value's own power of ten above 1e6.
+        assert_eq!(flowjo_stored_value(-232_107.5), -232_107.496_261_596_7);
+        let high = flowjo_stored_value(2_321_075.0);
+        assert!((high - 2_321_075.0).abs() < 0.5, "{high}");
+        // Never more than a few single-precision steps from the value.
+        for i in 0..2000_u16 {
+            let value = 1e5_f32 * 1.004_f32.powi(i32::from(i));
+            let stored = flowjo_stored_value(value);
+            assert!(
+                (stored - f64::from(value)).abs() <= 3e-7 * f64::from(value),
+                "{value}: {stored}"
+            );
+        }
     }
 
     #[test]
