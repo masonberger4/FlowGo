@@ -1,0 +1,139 @@
+/* The groups panel above the sample list. */
+
+.samples .groups {
+  border-bottom: 1px solid var(--line);
+  padding: 2px 0 6px;
+}
+
+.samples .groups-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 4px 12px 2px;
+}
+
+.samples .groups-head h3 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.samples .groups-list {
+  max-height: 168px;
+  overflow-y: auto;
+}
+
+.samples .group-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.samples .group-row:hover {
+  background: var(--panel-soft);
+}
+
+.samples .group-row[aria-selected="true"] {
+  background: var(--select);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.samples .group-row .clip {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.samples .group-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.samples .group-dot.all {
+  background: var(--line-strong);
+}
+
+.samples .group-gates {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  font-size: 10px;
+  color: var(--text-soft);
+}
+
+.samples .group-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 6px 10px 2px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+}
+
+.samples .group-form input:not([type="checkbox"]),
+.samples .group-form select {
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+
+.samples .group-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+}
+
+.samples .group-rule input {
+  grid-column: 1 / -1;
+}
+
+.samples .group-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.samples .group-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.samples .group-actions .link {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.samples .group-count {
+  flex: none;
+  color: var(--text-faint);
+  font-size: 12px;
+}

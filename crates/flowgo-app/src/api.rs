@@ -29,6 +29,15 @@
 //! | `gates.copy` | [`CopyGates`](crate::analysis::CopyGates) | `GateReport` |
 //! | `gates.auto.preview` | [`AutoPreviewArgs`](crate::auto::AutoPreviewArgs) | [`AutoPreview`](crate::auto::AutoPreview) |
 //! | `gates.auto.plate` | [`AutoPlateArgs`](crate::auto::AutoPlateArgs) | [`AutoPlateReport`](crate::auto::AutoPlateReport) |
+//! | `groups.list` | | list of [`GroupRow`](crate::groups::GroupRow) |
+//! | `groups.keywords` | | list of [`KeywordRow`](crate::groups::KeywordRow) |
+//! | `groups.create` | [`CreateGroup`](crate::groups::CreateGroup) | [`GroupReport`](crate::groups::GroupReport) |
+//! | `groups.update` | [`UpdateGroup`](crate::groups::UpdateGroup) | `GroupReport` |
+//! | `groups.remove` | `group` | `GroupReport` |
+//! | `groups.add_samples` | [`GroupSamples`](crate::groups::GroupSamples) | `GroupReport` |
+//! | `groups.remove_samples` | `GroupSamples` | `GroupReport` |
+//! | `groups.by_keyword` | `keyword` | `GroupReport` |
+//! | `groups.apply` | [`ApplyGroup`](crate::groups::ApplyGroup) | `GateReport` |
 //! | `scales.list` | `sample` | list of [`ScaleRow`](crate::ScaleRow) |
 //! | `scales.set` | [`SetAxisScale`](crate::analysis::SetAxisScale) | `GateReport` |
 //! | `plot.frame` | [`PlotArgs`](crate::analysis::PlotArgs) | [`Frame`] |
@@ -150,6 +159,15 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "gates.copy" => json(session.copy_gates(args(arguments)?)?),
         "gates.auto.preview" => json(session.auto_preview(&args(arguments)?)?),
         "gates.auto.plate" => json(session.auto_plate(args(arguments)?)?),
+        "groups.list" => json(session.groups()?),
+        "groups.keywords" => json(session.group_keywords()?),
+        "groups.create" => json(session.create_group(args(arguments)?)?),
+        "groups.update" => json(session.update_group(args(arguments)?)?),
+        "groups.remove" => json(session.remove_group(&args(arguments)?)?),
+        "groups.add_samples" => json(session.add_to_group(&args(arguments)?)?),
+        "groups.remove_samples" => json(session.remove_from_group(&args(arguments)?)?),
+        "groups.by_keyword" => json(session.groups_by_keyword(&args(arguments)?)?),
+        "groups.apply" => json(session.apply_group(&args(arguments)?)?),
         "scales.list" => json(session.scales(args::<SampleArgs>(arguments)?.sample)?),
         "scales.set" => json(session.set_scale(args(arguments)?)?),
         "plot.frame" => Ok(Reply::Frame(session.plot_frame(&args(arguments)?)?)),

@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { groupStore, useGroupState } from "../state/groups";
 import { useAppState, useStore } from "../state/store";
+import { GroupsPanel } from "./groups/GroupsPanel";
 import { SearchIcon, WarningIcon } from "./icons";
 import { filterSamples, type Sort, type SortKey, sortSamples, visibleRange } from "./samples";
 
@@ -24,7 +26,16 @@ export function SampleList() {
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(400);
 
-  const rows = useMemo(() => sortSamples(filterSamples(samples, filter), sort), [samples, filter, sort]);
+  // The group picked in the groups panel narrows the list to its samples.
+  const { groups, active } = useGroupState(groupStore(store));
+  const members = useMemo(() => {
+    const group = groups.find((row) => row.id === active);
+    return group === undefined ? null : new Set(group.members);
+  }, [groups, active]);
+  const rows = useMemo(() => {
+    const listed = members === null ? samples : samples.filter((sample) => members.has(sample.id));
+    return sortSamples(filterSamples(listed, filter), sort);
+  }, [samples, members, filter, sort]);
   const order = useMemo(() => rows.map((row) => row.id), [rows]);
 
   useLayoutEffect(() => {
@@ -87,6 +98,7 @@ export function SampleList() {
             : `${rows.length.toLocaleString("en-US")} of ${samples.length.toLocaleString("en-US")}`}
         </span>
       </div>
+      {samples.length > 0 && <GroupsPanel />}
       <label className="filter">
         <SearchIcon />
         <input
@@ -135,7 +147,7 @@ export function SampleList() {
           </div>
         ) : rows.length === 0 ? (
           <div className="samples-empty">
-            <p>No sample in {workspace.name} matches this filter.</p>
+            <p>{members !== null && filter === "" ? "This group has no samples." : `No sample in ${workspace.name} matches this filter.`}</p>
           </div>
         ) : (
           <div className="sample-rows" style={{ height: rows.length * ROW_HEIGHT }}>

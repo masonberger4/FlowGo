@@ -344,7 +344,7 @@ fn percent(count: Option<u64>, of: Option<u64>) -> Option<f64> {
     }
 }
 
-fn gate_report(open: &Open, step: Option<Step>) -> Result<GateReport, AppError> {
+pub(crate) fn gate_report(open: &Open, step: Option<Step>) -> Result<GateReport, AppError> {
     let ids = step
         .as_ref()
         .map(|step| {

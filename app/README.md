@@ -152,6 +152,18 @@ panels' styles are in `src/styles/panels.css`, which the panels import
 themselves; it loads before `app.css`, so it wins by selector, not by
 order.
 
+## Sample groups
+
+Named groups like FlowJo's, above the sample list (`src/ui/groups/`, `src/state/groups.ts`; the engine's side is `crates/flowgo-app/src/groups.rs`).
+
+- A group has a name, samples put in by hand, and optionally rules on keyword values ("File name contains comp"). A live group also takes samples that are added later and fit its rules.
+- A click on a group narrows the sample list to it. "All Samples" is always there and is not stored.
+- A right-click on a group applies the gates of the sample in focus to the group and all its members, puts the selected samples in or takes them out, renames it or removes it. Every one of these is a step of undo.
+- A group holds the gates that were applied to it, so a sample that joins a live group later gets them in the same step that adds the sample.
+- "One group per value" makes a live group for each value the samples have for a keyword.
+
+Not built yet: reading groups from and writing them to FlowJo workspaces, "Synchronize Gates" (the flag is stored), rules on keywords the sample list does not keep, and editing a group's rules after it is made (the engine's `groups.update` can).
+
 ## Compensation and unmixing
 
 The compensation screen (`src/ui/comp/`, state in `src/state/comp.ts`,

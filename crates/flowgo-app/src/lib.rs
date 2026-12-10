@@ -23,6 +23,7 @@
 //! * [`plot`]: plot frames, the counts of a plot with its axes ready to draw.
 //! * [`gating`]: gates, axis scales and statistics in the form the interface
 //!   sends and receives, and [`analysis`]: the session's commands for them.
+//! * [`groups`]: named sample groups, their rules and their gates.
 //! * [`flowjo`]: opening a FlowJo workspace and saving one for FlowJo.
 //! * [`comp`]: a compensation or unmixing matrix from control samples.
 //!
@@ -39,6 +40,7 @@ pub mod comp;
 mod error;
 pub mod flowjo;
 pub mod gating;
+pub mod groups;
 pub mod plot;
 pub mod sample;
 mod session;
