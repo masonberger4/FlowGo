@@ -39,6 +39,9 @@ pub enum GateError {
     /// Bytes that should hold a gate, a rule, a population or a scale do
     /// not, with the reason.
     InvalidEncoding(String),
+    /// No gate could be placed automatically, with the reason: too few
+    /// events on the plot, or settings that cannot be used.
+    AutoGate(String),
     /// The event source failed.
     Source(SourceError),
 }
@@ -62,6 +65,7 @@ impl fmt::Display for GateError {
             GateError::StaleEvaluation => write!(f, "the evaluation does not belong to this tree and sample"),
             GateError::TooManyEvents(n) => write!(f, "{n} events are more than this machine can address"),
             GateError::InvalidEncoding(why) => write!(f, "stored definition cannot be read: {why}"),
+            GateError::AutoGate(why) => write!(f, "no gate was placed automatically: {why}"),
             GateError::Source(e) => write!(f, "reading events failed: {e}"),
         }
     }
