@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { PopulationRow, ScaleRow, TreeReply } from "../../engine/types";
-import { withLayers, type Layer, type LayoutStore, type PlotItem, type TextItem } from "../../state/layouts";
+import { MIN_TEXT_BOX, withLayers, type Layer, type LayoutStore, type PlotItem, type TextItem } from "../../state/layouts";
 import { useAppState } from "../../state/store";
 import { CloseIcon } from "../icons";
 import { Draft } from "./Draft";
@@ -250,8 +250,10 @@ export function PlotInspector({ layouts, plot }: { layouts: LayoutStore; plot: P
   );
 }
 
-/** The picked text: what it says and how large. */
+/** The picked text: what it says, how large and in which colour, and its box. */
 export function TextInspector({ layouts, text }: { layouts: LayoutStore; text: TextItem }) {
+  const boxed = text.width != null;
+  const fields = boxed ? (["x", "y", "width", "height"] as const) : (["x", "y"] as const);
   return (
     <section className="layout-inspector" aria-label="Text settings">
       <div className="panel-head">
@@ -262,6 +264,8 @@ export function TextInspector({ layouts, text }: { layouts: LayoutStore; text: T
           <span>Text</span>
           <Draft
             label="Text"
+            className="layout-text-words"
+            lines={3}
             value={text.text}
             onCommit={(value) => {
               if (value.trim() !== "") void layouts.changeItem({ ...text, text: value }, "Change text on layout");
@@ -283,6 +287,39 @@ export function TextInspector({ layouts, text }: { layouts: LayoutStore; text: T
             }}
           />
         </label>
+        <label>
+          <span>Colour</span>
+          <Draft
+            type="color"
+            label="Text colour"
+            value={text.color ?? "#000000"}
+            onCommit={(color) => void layouts.changeItem({ ...text, color }, "Change text colour on layout")}
+          />
+        </label>
+        <div className={boxed ? "layout-box-fields" : "layout-box-fields two"}>
+          {fields.map((field) => (
+            <label key={field}>
+              <span>{field === "width" ? "W" : field === "height" ? "H" : field.toUpperCase()}</span>
+              <Draft
+                type="number"
+                label={`Text ${field} in points`}
+                value={String(text[field] ?? "")}
+                step={1}
+                onCommit={(entered) => {
+                  const value = number(entered);
+                  const moved = field === "x" || field === "y";
+                  if (value !== null && (moved || value >= MIN_TEXT_BOX))
+                    void layouts.changeItem({ ...text, [field]: value }, moved ? "Move text on layout" : "Resize text on layout");
+                }}
+              />
+            </label>
+          ))}
+        </div>
+        <p className="layout-hint">
+          {boxed
+            ? "The words wrap inside the box. Ctrl+Enter stores the text."
+            : "Pull a corner of the text on the page to give it a box that its words wrap in."}
+        </p>
       </div>
       <button type="button" className="button layout-remove" onClick={() => void layouts.removeItem(text.id)}>
         Remove this text

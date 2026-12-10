@@ -11,7 +11,8 @@ use std::sync::Arc;
 
 use flowgo_comp::SpilloverMatrix;
 use flowgo_wsp::layout::{
-    ChartSpec, FigIds, LayerSpec, layers_of, new_chart, new_editor, new_layout, update_chart,
+    ChartSpec, FigIds, LayerSpec, TextSpec, layers_of, new_chart, new_editor, new_layout, new_text,
+    update_chart, update_text,
 };
 use flowgo_wsp::{
     AxisTransform, GateDef, GateDimension, GateShape, Group, Matrix, NodeSpans, ParameterName,
@@ -915,6 +916,72 @@ fn a_changed_plot_of_a_layout_is_written_where_it_differs() {
     let mut again = reread(&text);
     assert_eq!(ChartSpec::of(chart(&mut again)), now);
     assert_same(&content(&again), &content(&original()));
+}
+
+/// The figures of the first layout, to change.
+fn figures(workspace: &mut Workspace) -> &mut XmlNode {
+    editor(workspace)
+        .child_mut("Layout")
+        .and_then(|layout| layout.child_mut("FigList"))
+        .expect("the layout has figures")
+}
+
+#[test]
+fn a_text_box_is_written_as_flowjo_escapes_it_and_changed_where_it_differs() {
+    let mut ids = FigIds::at(1_800_000_000_000);
+    let mut edited = original();
+    let spec = TextSpec {
+        frame: [400.0, 26.0, 164.0, 60.0],
+        text: "Stained & unstained\n5 µm <beads>".to_owned(),
+        size: 11.0,
+        color: "#000000".to_owned(),
+    };
+    figures(&mut edited).children.push(new_text(&spec, 10, &mut ids));
+    let text = saved(&edited);
+    // In the file the markup is escaped twice and the words three times,
+    // which is how FlowJo wrote its own text box.
+    assert!(text.contains(
+        "<Content>    &amp;lt;p style=&amp;quot;margin-top:0;&amp;quot;&amp;gt;&amp;#xA;      &amp;lt;font face=&amp;quot;SansSerif&amp;quot; color=&amp;quot;#000000&amp;quot; style=&amp;quot;font-size:11pt;&amp;quot;&amp;gt;Stained &amp;amp;amp; unstained&amp;lt;/font&amp;gt;&amp;#xA;"
+    ));
+    assert!(text.contains("5 &amp;amp;#181;m &amp;amp;lt;beads&amp;amp;gt;&amp;lt;/font&amp;gt;"));
+    assert!(
+        text.contains("<StyledText x=\"400\"  y=\"26\"  width=\"164\"  height=\"60\"  lineWeight=\"Normal\"")
+    );
+
+    let first = reread(&text);
+    let mut moved = reread(&text);
+    let read = figures(&mut moved)
+        .child_mut("StyledText")
+        .expect("the text box is read back");
+    assert_eq!(TextSpec::of(read), spec);
+    assert_eq!(
+        ChartSpec::of(chart(&mut moved)),
+        ChartSpec::of(chart(&mut original()))
+    );
+
+    // A box that is moved is written with a new start tag, and its words
+    // stay the bytes of the file.
+    let mut now = spec.clone();
+    now.frame = [410.0, 30.0, 164.0, 60.0];
+    update_text(figures(&mut moved).child_mut("StyledText").unwrap(), &now);
+    let mut out = Vec::new();
+    save(
+        &mut Cursor::new(text.as_bytes()),
+        &first,
+        &moved,
+        no_keywords,
+        &mut out,
+    )
+    .unwrap();
+    let second = String::from_utf8(out).unwrap();
+    let changed = changed_lines(&text, &second);
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(changed[0].starts_with("<StyledText x=\"410\"  y=\"30\"  width=\"164\""));
+    let mut again = reread(&second);
+    assert_eq!(
+        TextSpec::of(figures(&mut again).child_mut("StyledText").unwrap()),
+        now
+    );
 }
 
 #[test]

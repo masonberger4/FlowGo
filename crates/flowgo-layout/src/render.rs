@@ -10,7 +10,7 @@ use std::io::Write;
 
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
-use crate::model::YMode;
+use crate::model::{TEXT_BOX_PADDING, YMode};
 use crate::scene::{AxisScene, Body, LayerScene, PlotScene, Scene, SceneItem, TextScene};
 use crate::text::Font;
 
@@ -506,23 +506,63 @@ fn draw_plot(band: &mut Band<'_>, plot: &PlotScene) {
     }
 }
 
+/// The distance from one line of a text to the next, in letter heights.
+const LINE_PITCH: f32 = 1.25;
+
+/// The width and the height a text takes when it is drawn at `size`, in
+/// points. In a column `room` wide the words wrap as they do in a text
+/// box; without one every line is as long as its words.
+pub fn text_extent(text: &str, size: f64, room: Option<f64>) -> [f64; 2] {
+    let size = size as f32;
+    let Some(font) = Font::embedded() else {
+        let longest = text.lines().map(|line| line.chars().count()).max().unwrap_or(0);
+        let lines = text.lines().count().max(1);
+        return [
+            f64::from(longest as f32 * size * 0.6),
+            f64::from(lines as f32 * size * LINE_PITCH),
+        ];
+    };
+    let lines: Vec<String> = match room {
+        Some(room) => font.wrap(text, size, room as f32),
+        None => text.lines().map(str::to_owned).collect(),
+    };
+    let longest = lines
+        .iter()
+        .map(|line| font.width(line, size))
+        .fold(0.0, f32::max);
+    [
+        f64::from(longest),
+        f64::from(lines.len().max(1) as f32 * size * LINE_PITCH),
+    ]
+}
+
 fn draw_text(band: &mut Band<'_>, item: &TextScene) {
     let size = item.size as f32;
-    let lines = item.text.lines().count().max(1) as f32;
-    let (x, y) = (item.x as f32, item.y as f32);
-    if band.misses(y - size, y + size * 1.25 * lines + size) {
+    let (mut x, mut y) = (item.x as f32, item.y as f32);
+    // A text box keeps its words inside its width.
+    let wrapped = item.width.zip(band.font).map(|(width, font)| {
+        let padding = TEXT_BOX_PADDING as f32;
+        x += padding;
+        y += padding;
+        font.wrap(&item.text, size, (width as f32 - 2.0 * padding).max(0.0))
+    });
+    let lines: Vec<&str> = match &wrapped {
+        Some(lines) => lines.iter().map(String::as_str).collect(),
+        None => item.text.lines().collect(),
+    };
+    if band.misses(y - size, y + size * LINE_PITCH * lines.len().max(1) as f32 + size) {
         return;
     }
     let ascent = band.font.map_or(size * 0.7, |font| font.ascent(size));
-    for (index, line) in item.text.lines().enumerate() {
+    for (index, line) in lines.into_iter().enumerate() {
         band.text(
             line,
             x,
-            y + ascent + index as f32 * size * 1.25,
+            y + ascent + index as f32 * size * LINE_PITCH,
             size,
             0.0,
             false,
-            BLACK,
+            item.color,
         );
     }
 }

@@ -1,11 +1,13 @@
-//! The plots of FlowJo's layout editor as plain values: reading one,
-//! changing one, and making new ones.
+//! The plots and text boxes of FlowJo's layout editor as plain values:
+//! reading one, changing one, and making new ones.
 //!
 //! A layout stays the element FlowJo wrote ([`Workspace::sections`]), so
 //! whatever FlowGo does not model in it is kept. [`ChartSpec`] is the part
-//! FlowGo acts on. [`update_chart`] changes an element only where it
-//! differs from a spec, and [`new_chart`], [`new_layout`] and
-//! [`new_editor`] make elements with the attributes FlowJo 10.10.1 writes.
+//! FlowGo acts on of a plot, and [`TextSpec`] of a text box.
+//! [`update_chart`] and [`update_text`] change an element only where it
+//! differs from a spec, and [`new_chart`], [`new_text`], [`new_layout`]
+//! and [`new_editor`] make elements with the attributes FlowJo 10.10.1
+//! writes.
 //!
 //! # Measured
 //!
@@ -39,8 +41,9 @@
 //! five above the plot's `z`. None of these has to be written.
 //!
 //! A text box is a `StyledText` in the `FigList`: its place and size as
-//! attributes and its words as escaped HTML in `Content`. This module does
-//! not read or write one yet.
+//! attributes and its words as escaped HTML in `Content`. [`TextSpec`],
+//! [`new_text`] and [`update_text`] read, make and change one; what was
+//! measured of it is in the notes of the `text` module's source.
 //!
 //! The points count from the corner of the area FlowJo prints, which
 //! `PrintLayout` keeps as `imageableX` and `imageableY` inside the sheet
@@ -57,6 +60,10 @@
 //! [`Workspace::sections`]: crate::Workspace::sections
 
 use crate::model::XmlNode;
+
+mod text;
+
+pub use text::{TextSpec, new_text, update_text};
 
 /// The text FlowJo puts under a new plot: the sample's name, the
 /// population's name and its count, as FlowJo's own markup.

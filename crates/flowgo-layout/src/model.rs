@@ -13,6 +13,11 @@ pub const MAX_LAYERS: usize = 64;
 pub const MAX_PAGE_POINTS: f64 = 7200.0;
 /// The longest text of a text item or a label, in characters.
 pub const MAX_TEXT_CHARS: usize = 2000;
+/// The room between the edge of a text box and its words, in points, on
+/// every side. FlowJo's text boxes have the same.
+pub const TEXT_BOX_PADDING: f64 = 5.0;
+/// The shortest side of a text box, in points.
+pub const MIN_TEXT_BOX: f64 = 12.0;
 
 /// The colours new layers get, in order. The first is the single-layer
 /// colour; the rest are spread around the colour wheel.
@@ -115,7 +120,12 @@ fn yes() -> bool {
     true
 }
 
-/// A line of text on the page.
+/// A text on the page: a line of text, or with a width a text box.
+///
+/// A text box keeps its words inside its width, starting a new line where
+/// the next word does not fit, [`TEXT_BOX_PADDING`] in from its edges.
+/// Without a width the text starts at its corner and every line is as
+/// long as its words.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextItem {
     /// The left edge.
@@ -126,6 +136,16 @@ pub struct TextItem {
     pub text: String,
     /// The height of the letters, in points.
     pub size: f64,
+    /// The width of the text box, for a text that has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// The height of the text box. Lines that reach below it are drawn
+    /// all the same, so that no words are lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    /// The colour of the letters, as `#rrggbb`. Black without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// What an item is.
@@ -134,7 +154,7 @@ pub struct TextItem {
 pub enum ItemKind {
     /// A plot.
     Plot(PlotItem),
-    /// A line of text.
+    /// A line of text or a text box.
     Text(TextItem),
 }
 
@@ -280,6 +300,16 @@ impl LayoutRecord {
                     length("A text's position", item.y, place.clone())?;
                     length("A text's size", item.size, 4.0..=400.0)?;
                     text("A text", &item.text)?;
+                    for side in [item.width, item.height].into_iter().flatten() {
+                        length("A text box's side", side, MIN_TEXT_BOX..=MAX_PAGE_POINTS)?;
+                    }
+                    if let Some(color) = &item.color {
+                        if parse_color(color).is_none() {
+                            return Err(ModelError(format!(
+                                "{color} is not a colour. A colour is written like #3b6fd4."
+                            )));
+                        }
+                    }
                 }
             }
         }
@@ -325,13 +355,30 @@ mod tests {
                 y: 10.0,
                 text: "Title".to_owned(),
                 size: 14.0,
+                width: None,
+                height: None,
+                color: None,
+            }),
+        });
+        layout.items.push(Item {
+            id: 3,
+            kind: ItemKind::Text(TextItem {
+                x: 300.0,
+                y: 10.0,
+                text: "Two lines\nin a box".to_owned(),
+                size: 11.0,
+                width: Some(164.0),
+                height: Some(60.0),
+                color: Some("#d43b3b".to_owned()),
             }),
         });
         let json = serde_json::to_string(&layout).unwrap();
         assert!(json.contains("\"kind\":\"plot\""));
+        // A line of text is stored as it was before text boxes.
+        assert!(json.contains(r#"{"id":2,"kind":"text","x":10.0,"y":10.0,"text":"Title","size":14.0}"#));
         let back: LayoutRecord = serde_json::from_str(&json).unwrap();
         assert_eq!(back, layout);
-        assert_eq!(back.next_item_id(), 3);
+        assert_eq!(back.next_item_id(), 4);
         back.check().unwrap();
     }
 
@@ -368,6 +415,25 @@ mod tests {
                 kind: ItemKind::Plot(plot()),
             },
         ];
+        assert!(layout.check().is_err());
+
+        let text = |width: Option<f64>, color: Option<&str>| Item {
+            id: 1,
+            kind: ItemKind::Text(TextItem {
+                x: 10.0,
+                y: 10.0,
+                text: String::new(),
+                size: 11.0,
+                width,
+                height: width,
+                color: color.map(str::to_owned),
+            }),
+        };
+        layout.items = vec![text(Some(MIN_TEXT_BOX), Some("#000000"))];
+        layout.check().unwrap();
+        layout.items = vec![text(Some(2.0), None)];
+        assert!(layout.check().is_err());
+        layout.items = vec![text(None, Some("black"))];
         assert!(layout.check().is_err());
     }
 

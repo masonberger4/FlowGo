@@ -1,32 +1,45 @@
 //! Layouts between a FlowJo workspace and the open workspace.
 //!
 //! An import makes a FlowGo layout of every layout of the FlowJo
-//! workspace: its page, and each plot with its box, parameters and layers.
-//! A layer names a sample and a population of the FlowJo workspace, so it
-//! comes in when that sample and that population do. Each layout leaves a
+//! workspace: its page, each plot with its box, parameters and layers,
+//! and each text box with its box, words, letter size and colour. A layer
+//! names a sample and a population of the FlowJo workspace, so it comes in
+//! when that sample and that population do. Each layout leaves a
 //! [`LayoutLink`] behind, which holds the layout as it was imported and
-//! where each plot and layer is in the FlowJo file.
+//! where each plot, layer and text box is in the FlowJo file.
 //!
 //! A save compares each layout with its link. A layout nobody touched is
 //! not written: it goes back to FlowJo exactly as FlowJo wrote it. Of a
-//! changed layout only the plots that were changed are brought up to date,
-//! and of those only what differs, so FlowJo's own settings of a plot
-//! (fonts, smoothing, the annotation) stay. Plots and layouts made in
-//! FlowGo are added, and the ones removed in FlowGo are taken out.
+//! changed layout only the plots and text boxes that were changed are
+//! brought up to date, and of those only what differs, so FlowJo's own
+//! settings of a plot (fonts, smoothing, the annotation) stay, and a text
+//! box that was only moved keeps its words as FlowJo wrote them. Plots,
+//! texts and layouts made in FlowGo are added, and the ones removed in
+//! FlowGo are taken out.
+//!
+//! # Text
+//!
+//! FlowJo's text box is a `StyledText` figure. FlowGo's text item holds
+//! words of one size and one colour, so a box whose words have several is
+//! shown with the first of each, without bold or italic, and FlowJo's
+//! tokens for a keyword or a statistic are not shown. All of that stays in
+//! the file until the words, their size or their colour are changed in
+//! FlowGo; then the box is written as plain paragraphs. A line of text
+//! made in FlowGo (a text without a box) is written as a text box that
+//! fits around it.
 //!
 //! # What does not come in
 //!
-//! Figures other than plots (FlowJo's colour legend of a heat map, and
-//! text, shapes, images and tables, whose form in a workspace is not
-//! known) stay in the FlowJo file and are not shown in FlowGo. So do the
-//! layers of samples and populations the import left out, and FlowJo's
-//! iteration and batch settings.
+//! Figures other than plots and text boxes (FlowJo's colour legend of a
+//! heat map, and shapes, images and tables, whose form in a workspace is
+//! not known) stay in the FlowJo file and are not shown in FlowGo. So do
+//! the layers of samples and populations the import left out, and
+//! FlowJo's iteration and batch settings.
 //!
 //! # Not verified against FlowJo
 //!
 //! FlowJo opened a workspace with a layout changed here and a layout made
-//! here, and drew both. A text item made in FlowGo is not written yet:
-//! FlowJo's text box is a `StyledText`, which is not read or written. See
+//! here, and drew both. It has not opened a text box written here. See
 //! `flowgo_wsp::layout` for what was measured.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -34,10 +47,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use flowgo_analysis::TreeDef;
 use flowgo_gate::PopulationId;
 use flowgo_journal::{CommandError, Edit};
-use flowgo_layout::model::{MAX_ITEMS, MAX_LAYERS, MAX_PAGE_POINTS, MAX_TEXT_CHARS, PALETTE, parse_color};
-use flowgo_layout::{Item, ItemKind, Layer, LayoutRecord, Page, PlotItem, YMode};
+use flowgo_layout::model::{
+    MAX_ITEMS, MAX_LAYERS, MAX_PAGE_POINTS, MAX_TEXT_CHARS, MIN_TEXT_BOX, PALETTE, TEXT_BOX_PADDING,
+    parse_color,
+};
+use flowgo_layout::{Item, ItemKind, Layer, LayoutRecord, Page, PlotItem, TextItem, YMode, text_extent};
 use flowgo_wsp::layout::{
-    ChartSpec, FigIds, LayerSpec, new_chart, new_editor, new_layout, set_page, update_chart,
+    ChartSpec, FigIds, LayerSpec, TextSpec, new_chart, new_editor, new_layout, new_text, set_page,
+    update_chart, update_text,
 };
 use flowgo_wsp::{Sample, Section, Span, Workspace, XmlNode};
 use serde::{Deserialize, Serialize};
@@ -62,6 +79,15 @@ pub struct PlotLink {
     pub layers: Vec<usize>,
 }
 
+/// Where an imported text box is in the FlowJo workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextLink {
+    /// The text's item id in the FlowGo layout.
+    pub item: u64,
+    /// Its place among the figures of the FlowJo layout.
+    pub figure: usize,
+}
+
 /// Which layout of a FlowJo workspace a FlowGo layout was imported from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayoutLink {
@@ -78,6 +104,9 @@ pub struct LayoutLink {
     /// The plots that were imported.
     #[serde(default)]
     pub plots: Vec<PlotLink>,
+    /// The text boxes that were imported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<TextLink>,
 }
 
 /// A layer of a FlowJo plot, ready to import.
@@ -105,6 +134,14 @@ struct ImportPlot {
     layers: Vec<ImportLayer>,
 }
 
+/// A text box of a FlowJo layout, ready to import.
+#[derive(Debug)]
+struct ImportText {
+    /// Its place among the figures of FlowJo's layout.
+    figure: usize,
+    text: TextItem,
+}
+
 /// One layout of a FlowJo workspace, ready to import.
 #[derive(Debug)]
 pub(crate) struct ImportLayout {
@@ -114,6 +151,59 @@ pub(crate) struct ImportLayout {
     name: String,
     page: Page,
     plots: Vec<ImportPlot>,
+    texts: Vec<ImportText>,
+}
+
+/// The colour of a text's letters: black unless it names one.
+fn letters(text: &TextItem) -> &str {
+    text.color.as_deref().unwrap_or("#000000")
+}
+
+/// A FlowJo text box as a FlowGo text, with every length within what a
+/// layout allows.
+fn text_item(spec: &TextSpec) -> TextItem {
+    let place = -MAX_PAGE_POINTS..=2.0 * MAX_PAGE_POINTS;
+    let [x, y, width, height] = spec.frame;
+    TextItem {
+        x: clamped(x, *place.start(), *place.end(), 0.0),
+        y: clamped(y, *place.start(), *place.end(), 0.0),
+        text: shortened(&spec.text, MAX_TEXT_CHARS),
+        size: clamped(spec.size, 4.0, 400.0, 11.0),
+        width: Some(clamped(width, MIN_TEXT_BOX, MAX_PAGE_POINTS, MIN_TEXT_BOX)),
+        height: Some(clamped(height, MIN_TEXT_BOX, MAX_PAGE_POINTS, MIN_TEXT_BOX)),
+        color: Some(colour_of(&spec.color).unwrap_or_else(|| "#000000".to_owned())),
+    }
+}
+
+/// A text made in FlowGo as FlowJo's text box. A line of text gets a box
+/// around it, a little wider than FlowGo draws the words, since FlowJo's
+/// letters may be wider.
+fn text_spec(text: &TextItem) -> TextSpec {
+    let frame = match text.width {
+        Some(width) => {
+            let height = text.height.unwrap_or_else(|| {
+                let room = (width - 2.0 * TEXT_BOX_PADDING).max(0.0);
+                text_extent(&text.text, text.size, Some(room))[1] + 2.0 * TEXT_BOX_PADDING
+            });
+            [text.x, text.y, width, height]
+        }
+        None => {
+            let [width, height] = text_extent(&text.text, text.size, None);
+            let side = |length: f64| (length + 2.0 * TEXT_BOX_PADDING).ceil().max(MIN_TEXT_BOX);
+            [
+                text.x - TEXT_BOX_PADDING,
+                text.y - TEXT_BOX_PADDING,
+                side(width * 1.1),
+                side(height),
+            ]
+        }
+    };
+    TextSpec {
+        frame,
+        text: text.text.clone(),
+        size: text.size,
+        color: letters(text).to_owned(),
+    }
 }
 
 fn shortened(text: &str, most: usize) -> String {
@@ -216,8 +306,20 @@ pub(crate) fn import_layouts(
             .child("FigList")
             .map_or(&[][..], |list| list.children.as_slice());
         let mut plots = Vec::new();
+        let mut texts = Vec::new();
         let (mut no_sample, mut no_population, mut too_many, mut no_axis, mut over) = (0, 0, 0, 0, 0);
         for (figure, node) in figures.iter().enumerate() {
+            if node.local_name() == "StyledText" {
+                if plots.len() + texts.len() >= MAX_ITEMS {
+                    over += 1;
+                    continue;
+                }
+                texts.push(ImportText {
+                    figure,
+                    text: text_item(&TextSpec::of(node)),
+                });
+                continue;
+            }
             if node.local_name() != "ChartData" {
                 *other_kinds.entry(node.local_name().to_owned()).or_default() += 1;
                 continue;
@@ -227,7 +329,7 @@ pub(crate) fn import_layouts(
                 no_axis += 1;
                 continue;
             }
-            if plots.len() >= MAX_ITEMS {
+            if plots.len() + texts.len() >= MAX_ITEMS {
                 over += 1;
                 continue;
             }
@@ -314,7 +416,7 @@ pub(crate) fn import_layouts(
         if over > 0 {
             left_out.push(format!(
                 "{} beyond the {MAX_ITEMS} a layout can hold",
-                plural(over, "plot", "plots")
+                plural(over, "item", "items")
             ));
         }
         if !left_out.is_empty() {
@@ -326,6 +428,7 @@ pub(crate) fn import_layouts(
             name,
             page,
             plots,
+            texts,
         });
     }
     if !other_kinds.is_empty() {
@@ -354,8 +457,34 @@ pub(crate) fn put_layouts(
     for layout in layouts {
         let mut record = LayoutRecord::new(&layout.name);
         record.page = layout.page;
+        // Items are numbered in the order of FlowJo's figures, which is
+        // the order they are drawn in, the first at the back.
+        let mut numbers: Vec<usize> = layout
+            .plots
+            .iter()
+            .map(|plot| plot.figure)
+            .chain(layout.texts.iter().map(|text| text.figure))
+            .collect();
+        numbers.sort_unstable();
+        let id_of = |figure: usize| numbers.binary_search(&figure).map_or(0, |at| at as u64 + 1);
+        let mut items: Vec<Item> = Vec::new();
         let mut plots = Vec::new();
-        for (number, plot) in layout.plots.iter().enumerate() {
+        let texts: Vec<TextLink> = layout
+            .texts
+            .iter()
+            .map(|text| {
+                let id = id_of(text.figure);
+                items.push(Item {
+                    id,
+                    kind: ItemKind::Text(text.text.clone()),
+                });
+                TextLink {
+                    item: id,
+                    figure: text.figure,
+                }
+            })
+            .collect();
+        for plot in &layout.plots {
             let mut item = plot.plot.clone();
             let mut places = Vec::new();
             for layer in &plot.layers {
@@ -383,8 +512,8 @@ pub(crate) fn put_layouts(
                 });
                 places.push(layer.place);
             }
-            let id = number as u64 + 1;
-            record.items.push(Item {
+            let id = id_of(plot.figure);
+            items.push(Item {
                 id,
                 kind: ItemKind::Plot(item),
             });
@@ -394,6 +523,8 @@ pub(crate) fn put_layouts(
                 layers: places,
             });
         }
+        items.sort_by_key(|item| item.id);
+        record.items = items;
         if record.check().is_err() {
             // Nothing the import builds should fail the check; a layout
             // that does is left in the FlowJo file rather than stored
@@ -409,6 +540,7 @@ pub(crate) fn put_layouts(
             place: layout.place,
             record,
             plots,
+            texts,
         };
         edit.put(LAYOUT_LINK_KIND, &id.to_string(), &serde_json::to_vec(&link)?)?;
     }
@@ -548,8 +680,8 @@ impl LayoutsNow<'_> {
         (spec, kept, unwritten)
     }
 
-    /// Adds the plots `wanted` picks from a layout to a FlowJo layout,
-    /// and says what of them cannot be written.
+    /// Adds the plots and texts `wanted` picks from a layout to a FlowJo
+    /// layout, and says what of them cannot be written.
     fn add_items(
         &self,
         layout: &mut XmlNode,
@@ -567,7 +699,7 @@ impl LayoutsNow<'_> {
         if layout.child("FigList").is_none() {
             layout.children.push(XmlNode::new("FigList", &[]));
         }
-        let (mut texts, mut layers) = (0, 0);
+        let mut layers = 0;
         let mut first_sample = None;
         if let Some(figures) = layout.child_mut("FigList") {
             for item in record.items.iter().filter(|item| wanted(item)) {
@@ -581,7 +713,10 @@ impl LayoutsNow<'_> {
                         let z = next_z(figures);
                         figures.children.push(new_chart(&spec, z, ids));
                     }
-                    ItemKind::Text(_) => texts += 1,
+                    ItemKind::Text(text) => {
+                        let z = next_z(figures);
+                        figures.children.push(new_text(&text_spec(text), z, ids));
+                    }
                 }
             }
         }
@@ -592,16 +727,10 @@ impl LayoutsNow<'_> {
                 iteration.set("iterationValue", &sample);
             }
         }
-        self.unwritten(&record.name, texts, layers, notes);
+        self.unwritten(&record.name, layers, notes);
     }
 
-    fn unwritten(&self, name: &str, texts: usize, layers: usize, notes: &mut Vec<String>) {
-        if texts > 0 {
-            notes.push(format!(
-                "Layout {name}: {} not written, because FlowGo does not write FlowJo's text boxes yet.",
-                plural(texts, "text is", "texts are")
-            ));
-        }
+    fn unwritten(&self, name: &str, layers: usize, notes: &mut Vec<String>) {
         if layers > 0 {
             notes.push(format!(
                 "Layout {name}: {} not written, because the sample or the population is not in the file.",
@@ -691,12 +820,59 @@ impl LayoutsNow<'_> {
                     .collect();
                 update_chart(figure, &spec, &origins, &plot_link.layers);
             }
+            for text_link in &link.texts {
+                let Some(figure) = figures
+                    .children
+                    .get_mut(text_link.figure)
+                    .filter(|figure| figure.local_name() == "StyledText")
+                else {
+                    continue;
+                };
+                let was = item_of(&link.record, text_link.item);
+                let now = item_of(record, text_link.item);
+                let (Some(now), Some(was)) = (now, was) else {
+                    gone.push(text_link.figure);
+                    continue;
+                };
+                let (ItemKind::Text(text), ItemKind::Text(before)) = (&now.kind, &was.kind) else {
+                    gone.push(text_link.figure);
+                    continue;
+                };
+                kept.insert(text_link.item);
+                if text == before {
+                    continue;
+                }
+                // Only what was changed in FlowGo is set, so that what the
+                // import shortened or rounded goes back as FlowJo wrote it.
+                let mut spec = TextSpec::of(figure);
+                let sides = [
+                    (Some(text.x), Some(before.x)),
+                    (Some(text.y), Some(before.y)),
+                    (text.width, before.width),
+                    (text.height, before.height),
+                ];
+                for (side, (now, was)) in spec.frame.iter_mut().zip(sides) {
+                    if let Some(now) = now.filter(|now| Some(*now) != was) {
+                        *side = now;
+                    }
+                }
+                if text.text != before.text {
+                    spec.text.clone_from(&text.text);
+                }
+                if text.size != before.size {
+                    spec.size = text.size;
+                }
+                if letters(text) != letters(before) {
+                    letters(text).clone_into(&mut spec.color);
+                }
+                update_text(figure, &spec);
+            }
             gone.sort_unstable();
             for figure in gone.into_iter().rev() {
                 figures.children.remove(figure);
             }
         }
-        self.unwritten(&record.name, 0, layers_unwritten, notes);
+        self.unwritten(&record.name, layers_unwritten, notes);
         self.add_items(
             layout,
             record,
@@ -883,6 +1059,70 @@ mod tests {
         assert_eq!(colour_of("red"), None);
         assert_eq!(colour_of("#12345"), None);
         assert_eq!(colour_of("#12345g"), None);
+    }
+
+    #[test]
+    fn a_flowjo_text_box_becomes_a_text_within_what_a_layout_allows() {
+        let text = text_item(&TextSpec {
+            frame: [550.0, 221.0, 164.0, 220.0],
+            text: "words".to_owned(),
+            size: 11.0,
+            color: "#FF000080".to_owned(),
+        });
+        assert_eq!(
+            (text.x, text.y, text.width, text.height),
+            (550.0, 221.0, Some(164.0), Some(220.0))
+        );
+        assert_eq!((text.size, text.color.as_deref()), (11.0, Some("#000080")));
+        let odd = text_item(&TextSpec {
+            frame: [f64::NAN, -1e9, 0.0, 1e9],
+            text: "x".repeat(MAX_TEXT_CHARS + 50),
+            size: 0.0,
+            color: "black".to_owned(),
+        });
+        assert_eq!((odd.x, odd.y), (0.0, -MAX_PAGE_POINTS));
+        assert_eq!(
+            (odd.width, odd.height),
+            (Some(MIN_TEXT_BOX), Some(MAX_PAGE_POINTS))
+        );
+        assert_eq!((odd.size, odd.color.as_deref()), (4.0, Some("#000000")));
+        assert_eq!(odd.text.chars().count(), MAX_TEXT_CHARS);
+        let mut layout = LayoutRecord::new("Texts");
+        for (id, item) in [text, odd].into_iter().enumerate() {
+            layout.items.push(Item {
+                id: id as u64 + 1,
+                kind: ItemKind::Text(item),
+            });
+        }
+        layout.check().unwrap();
+    }
+
+    #[test]
+    fn a_text_made_in_flowgo_becomes_a_flowjo_text_box() {
+        let mut text = TextItem {
+            x: 100.0,
+            y: 50.0,
+            text: "Two words\nand a second line".to_owned(),
+            size: 10.0,
+            width: Some(120.0),
+            height: Some(40.0),
+            color: None,
+        };
+        let spec = text_spec(&text);
+        assert_eq!(spec.frame, [100.0, 50.0, 120.0, 40.0]);
+        assert_eq!((spec.size, spec.color.as_str()), (10.0, "#000000"));
+        // A box without a height is as high as its lines.
+        text.height = None;
+        assert_eq!(text_spec(&text).frame[3], 2.0 * 12.5 + 10.0);
+        // A line of text gets a box that starts the padding before it.
+        text.width = None;
+        let [x, y, width, height] = text_spec(&text).frame;
+        assert_eq!((x, y, height), (95.0, 45.0, 35.0));
+        let [drawn, _] = text_extent(&text.text, 10.0, None);
+        assert!(
+            width >= drawn + 10.0 && width <= drawn * 1.1 + 11.0,
+            "{width} for {drawn}"
+        );
     }
 
     #[test]

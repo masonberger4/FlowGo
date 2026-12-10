@@ -246,7 +246,7 @@ export function LayoutsScreen() {
               {layout
                 ? layout.items.length === 0
                   ? "Add a plot to this page. It starts as an overlay of the samples selected in the sample list."
-                  : "Pick a plot or a text on the page to change it. Drag it to move it, and pull a corner of a plot to resize it."
+                  : "Pick a plot or a text on the page to change it. Drag it to move it, and pull a corner to resize it."
                 : "Make a layout to start."}
             </p>
           )}
