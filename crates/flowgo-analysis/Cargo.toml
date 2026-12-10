@@ -1,6 +1,6 @@
 [package]
 name = "flowgo-analysis"
-description = "Ties FlowGo's gating engine to the event cache and the memory budget"
+description = "Ties FlowGo's gating engine to the event cache, the memory budget and the workspace file"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ flowgo-fcs = { path = "../flowgo-fcs" }
 flowgo-cache = { path = "../flowgo-cache" }
 flowgo-comp = { path = "../flowgo-comp" }
 flowgo-gate = { path = "../flowgo-gate" }
+flowgo-journal = { path = "../flowgo-journal" }
 
 [dev-dependencies]
 # float_roundtrip: without it serde_json may parse a number one unit in the last place off.
