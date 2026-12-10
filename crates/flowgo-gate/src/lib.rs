@@ -44,7 +44,11 @@
 //! # How it is put together
 //!
 //! * [`Scale`] is how a parameter is shown, and [`Scales`] holds one per
-//!   parameter of a sample. A scale decides which bin a value falls in.
+//!   parameter of a sample. A scale decides which bin a value falls in, and
+//!   where a value is drawn on an axis. There are six: linear, logarithmic,
+//!   FlowJo's biexponential, arcsinh, Logicle and Hyperlog.
+//!   [`AxisSettings`] is a scale as plain numbers, the way a FlowJo
+//!   workspace stores it for each parameter of each sample.
 //! * [`Gate`] is an outline on one or two parameters. [`Population`] gives it
 //!   a stable id, a name and a parent, and [`GatingTree`] holds the
 //!   populations of a sample. These are plain data with nothing computed in
@@ -52,6 +56,12 @@
 //! * [`GatingTree::evaluate`] reads the sample once from an [`EventSource`]
 //!   and returns an [`Evaluation`]: one bit per event per population, and
 //!   the counts. [`Evaluation::statistics`] computes [`Statistic`]s from it.
+//! * [`GatingTree::update`] brings an evaluation up to date after an edit.
+//!   It computes again only the populations the edit can have changed, and
+//!   reads only the parameters their gates are on.
+//! * [`Gate::to_bytes`], [`Rule::to_bytes`], [`Population::to_bytes`] and
+//!   [`Scale::to_bytes`] are the exact, versioned encoding the workspace
+//!   file stores, and the matching `from_bytes` reads it back.
 //!
 //! # Memory
 //!
@@ -79,9 +89,39 @@
 //! * A biexponential y axis, events beyond the ends of an axis, and
 //!   resolutions other than 256.
 //! * Every statistic other than the ones above. See [`Statistic`].
+//! * Gates and statistics on a logarithmic, arcsinh, Logicle or Hyperlog
+//!   axis. See the next section.
 //!
-//! Log and other scales are not implemented yet.
+//! # The logarithmic, arcsinh, Logicle and Hyperlog scales
+//!
+//! The curves themselves are the published ones (Gating-ML 2.0, and Moore
+//! and Parks' Logicle code), and agree with two independent references to
+//! better than one part in a million million: the C code of the FlowUtils
+//! library and a 40-digit evaluation of the definitions. FlowJo's `log`,
+//! `linear` and `biex` workspace elements are read and written back
+//! unchanged for every element of the real workspaces on hand.
+//!
+//! What could not be checked, because no FlowJo workspace on hand has a gate
+//! or a statistic on one of these scales, or a `fasinh`, `logicle` or
+//! `hyperlog` element at all:
+//!
+//! * **The gate bin.** These scales round a position to a bin, as the linear
+//!   scale does. FlowJo may floor it, as it does on the biexponential scale.
+//!   A gate on such an axis can differ from FlowJo's count by the events
+//!   within half a bin of its outline.
+//! * **What FlowJo does with a `logicle` element.** It is read as the exact
+//!   Logicle. One open reader of FlowJo workspaces reads it as FlowJo's
+//!   biexponential table instead ([`LogicleSettings::as_flowjo_biex`]).
+//! * **The attributes of FlowJo's `hyperlog` and `fasinh` elements.** They
+//!   are taken from Gating-ML 2.0 and from the open readers.
+//! * **Statistics FlowJo computes on the scale**, such as the geometric
+//!   mean, which it takes from table channels on a biexponential axis.
+//!
+//! FlowJo's `miltenyi` scale is not implemented and is reported as
+//! [`GateError::UnsupportedScale`].
 
+mod axis;
+mod codec;
 mod error;
 mod gate;
 mod grid;
@@ -89,8 +129,10 @@ mod mask;
 mod scale;
 mod source;
 mod stats;
+mod transform;
 mod tree;
 
+pub use axis::{AxisSettings, LinearSettings, WspTransform};
 pub use error::{GateError, SourceError};
 pub use gate::{Gate, Interval, ParameterId, PreparedGate, Scales, Shape};
 pub use grid::in_flowjo_polygon;
@@ -98,4 +140,8 @@ pub use mask::EventMask;
 pub use scale::{BIEX_CHANNELS, BiexSettings, BiexTable, FLOWJO_RESOLUTION, MAX_RESOLUTION, Scale};
 pub use source::{Columns, EventSource};
 pub use stats::{StatOptions, StatRequest, Statistic};
-pub use tree::{CHUNK_EVENTS, Evaluation, GatingTree, Population, PopulationId, Rule};
+pub use transform::{
+    ArcsinhScale, ArcsinhSettings, Hyperlog, HyperlogSettings, LogScale, LogSettings, Logicle,
+    LogicleSettings,
+};
+pub use tree::{CHUNK_EVENTS, Evaluation, GatingTree, Population, PopulationId, Rule, Update};

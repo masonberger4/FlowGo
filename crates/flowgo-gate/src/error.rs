@@ -16,6 +16,9 @@ pub type SourceError = Box<dyn std::error::Error + Send + Sync + 'static>;
 pub enum GateError {
     /// The settings of an axis scale cannot be used, with the reason.
     InvalidScale(String),
+    /// A workspace names a scale this engine does not have, such as FlowJo's
+    /// `miltenyi`. The name is the one in the workspace.
+    UnsupportedScale(String),
     /// A gate definition cannot be used, with the reason.
     InvalidGate(String),
     /// A gate or statistic needs the axis scale of this parameter, and the
@@ -33,6 +36,9 @@ pub enum GateError {
     StaleEvaluation,
     /// The sample has more events than this machine can address.
     TooManyEvents(u64),
+    /// Bytes that should hold a gate, a rule, a population or a scale do
+    /// not, with the reason.
+    InvalidEncoding(String),
     /// The event source failed.
     Source(SourceError),
 }
@@ -41,6 +47,7 @@ impl fmt::Display for GateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             GateError::InvalidScale(why) => write!(f, "invalid axis scale: {why}"),
+            GateError::UnsupportedScale(name) => write!(f, "the axis scale \"{name}\" is not supported"),
             GateError::InvalidGate(why) => write!(f, "invalid gate: {why}"),
             GateError::MissingScale(parameter) => write!(f, "parameter {parameter} has no axis scale"),
             GateError::UnsupportedResolution(n) => write!(f, "gate resolution {n} is not supported"),
@@ -54,6 +61,7 @@ impl fmt::Display for GateError {
             }
             GateError::StaleEvaluation => write!(f, "the evaluation does not belong to this tree and sample"),
             GateError::TooManyEvents(n) => write!(f, "{n} events are more than this machine can address"),
+            GateError::InvalidEncoding(why) => write!(f, "stored definition cannot be read: {why}"),
             GateError::Source(e) => write!(f, "reading events failed: {e}"),
         }
     }

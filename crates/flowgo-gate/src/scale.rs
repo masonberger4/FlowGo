@@ -8,13 +8,25 @@
 //! * A biexponential axis **floors**: the value's integer channel in FlowJo's
 //!   4096-channel table, divided by `4096 / N`.
 //!
-//! Both rules were recovered from the counts FlowJo 10.10.1 stored in real
-//! workspaces, and they reproduce every one of those counts. See the crate
-//! documentation for what has and has not been checked against FlowJo.
+//! * A logarithmic, arcsinh, Logicle or Hyperlog axis **rounds** its
+//!   position, as the linear axis does: `bin = floor(position * N + 0.5)`.
+//!
+//! The first two rules were recovered from the counts FlowJo 10.10.1 stored
+//! in real workspaces, and they reproduce every one of those counts. The
+//! third is an inference: FlowJo's documentation says it computes those four
+//! scales from an equation, as it does the linear scale, and only the
+//! biexponential scale from a table. No FlowJo workspace with a gate on one
+//! of them has been available to check it. See the crate documentation for
+//! what has and has not been checked against FlowJo.
 
 use std::sync::Arc;
 
+use crate::axis::{AxisSettings, LinearSettings};
 use crate::error::GateError;
+use crate::transform::{
+    ArcsinhScale, ArcsinhSettings, Hyperlog, HyperlogSettings, LogScale, LogSettings, Logicle,
+    LogicleSettings,
+};
 
 /// Channels in FlowJo's biexponential table. The table has one more value
 /// than this, for channels 0 to 4096.
@@ -162,6 +174,23 @@ impl BiexTable {
         at_or_below.saturating_sub(1).min(BIEX_CHANNELS - 1) as u16
     }
 
+    /// Where a value sits on the axis, 0 at channel 0 and 1 at channel
+    /// 4096, by linear interpolation between the two channels around it.
+    /// The opposite of [`BiexTable::value_at`] at `position * 4096`.
+    pub fn position(&self, value: f64) -> f64 {
+        if value.is_nan() {
+            return f64::NAN;
+        }
+        let last = self.values.len() - 2;
+        let below = self
+            .values
+            .partition_point(|edge| *edge <= value)
+            .saturating_sub(1)
+            .min(last);
+        let (lo, hi) = (self.values[below], self.values[below + 1]);
+        (below as f64 + (value - lo) / (hi - lo)) / BIEX_CHANNELS as f64
+    }
+
     /// The data value at a channel that need not be whole, by linear
     /// interpolation between the two channels around it.
     pub fn value_at(&self, channel: f64) -> f64 {
@@ -226,8 +255,13 @@ fn log_root(b: f64, w: f64) -> f64 {
 /// The scale a parameter is shown on. Gate counts depend on it, so every
 /// sample keeps one per parameter, and changing it re-evaluates the gates.
 ///
-/// Log and other scales are not here yet: no gate on one has been checked
-/// against FlowJo.
+/// Every scale maps a data value to a position on the axis, 0 at the low end
+/// and 1 at the top ([`Scale::position`]), and back ([`Scale::value_at`]).
+/// Two scales are equal exactly when their settings are, and then every
+/// value has the same gate bin on both.
+///
+/// Gate counts on the linear and the biexponential scale are checked against
+/// FlowJo. On the other four they are not: see the crate documentation.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Scale {
@@ -242,6 +276,15 @@ pub enum Scale {
     /// A FlowJo biexponential axis. Tables are shared, since every sample of
     /// a plate usually has the same settings.
     Biex(Arc<BiexTable>),
+    /// A logarithmic axis (`transforms:log`).
+    Log(LogScale),
+    /// An inverse hyperbolic sine axis (`transforms:fasinh`).
+    Arcsinh(ArcsinhScale),
+    /// A Logicle axis (`transforms:logicle`).
+    Logicle(Arc<Logicle>),
+    /// A Hyperlog axis (`transforms:hyperlog`), the default display of
+    /// Bio-Rad's Everest software on the ZE5.
+    Hyperlog(Arc<Hyperlog>),
 }
 
 impl Scale {
@@ -260,6 +303,73 @@ impl Scale {
     pub fn biex(settings: BiexSettings) -> Result<Scale, GateError> {
         Ok(Scale::Biex(Arc::new(BiexTable::new(settings)?)))
     }
+
+    /// A logarithmic axis.
+    pub fn log(settings: LogSettings) -> Result<Scale, GateError> {
+        Ok(Scale::Log(LogScale::new(settings)?))
+    }
+
+    /// An inverse hyperbolic sine axis.
+    pub fn arcsinh(settings: ArcsinhSettings) -> Result<Scale, GateError> {
+        Ok(Scale::Arcsinh(ArcsinhScale::new(settings)?))
+    }
+
+    /// A Logicle axis.
+    pub fn logicle(settings: LogicleSettings) -> Result<Scale, GateError> {
+        Ok(Scale::Logicle(Arc::new(Logicle::new(settings)?)))
+    }
+
+    /// A Hyperlog axis.
+    pub fn hyperlog(settings: HyperlogSettings) -> Result<Scale, GateError> {
+        Ok(Scale::Hyperlog(Arc::new(Hyperlog::new(settings)?)))
+    }
+
+    /// The settings the scale was built from, as plain data. Building a
+    /// scale from them gives a scale equal to this one.
+    pub fn settings(&self) -> AxisSettings {
+        match self {
+            Scale::Linear { min, max } => AxisSettings::Linear(LinearSettings {
+                min: *min,
+                max: *max,
+                gain: 1.0,
+            }),
+            Scale::Biex(table) => AxisSettings::Biex(table.settings()),
+            Scale::Log(scale) => AxisSettings::Log(scale.settings()),
+            Scale::Arcsinh(scale) => AxisSettings::Arcsinh(scale.settings()),
+            Scale::Logicle(scale) => AxisSettings::Logicle(scale.settings()),
+            Scale::Hyperlog(scale) => AxisSettings::Hyperlog(scale.settings()),
+        }
+    }
+
+    /// Where a value sits on the axis: 0 at the low end, 1 at the top, and
+    /// outside that for values beyond the ends. NaN for a NaN value.
+    ///
+    /// Logicle and Hyperlog solve an equation for each value. To place a
+    /// whole column of events, take the values at the bin edges once with
+    /// [`Scale::value_at`] and search those.
+    pub fn position(&self, value: f64) -> f64 {
+        match self {
+            Scale::Linear { min, max } => (value - min) / (max - min),
+            Scale::Biex(table) => table.position(value),
+            Scale::Log(scale) => scale.position(value),
+            Scale::Arcsinh(scale) => scale.position(value),
+            Scale::Logicle(scale) => scale.position(value),
+            Scale::Hyperlog(scale) => scale.position(value),
+        }
+    }
+
+    /// The data value at a position on the axis, the opposite of
+    /// [`Scale::position`].
+    pub fn value_at(&self, position: f64) -> f64 {
+        match self {
+            Scale::Linear { min, max } => min + position * (max - min),
+            Scale::Biex(table) => table.value_at(position * BIEX_CHANNELS as f64),
+            Scale::Log(scale) => scale.value_at(position),
+            Scale::Arcsinh(scale) => scale.value_at(position),
+            Scale::Logicle(scale) => scale.value_at(position),
+            Scale::Hyperlog(scale) => scale.value_at(position),
+        }
+    }
 }
 
 /// One axis of one gate: a scale together with a resolution.
@@ -275,6 +385,17 @@ pub(crate) enum Binner {
         edges: Vec<f64>,
         last: usize,
         table: Arc<BiexTable>,
+    },
+    /// A scale computed from an equation. `edges[k]` is the data value where
+    /// bin `k` begins, for `k` from 0 to the resolution: the value whose
+    /// position times the resolution is `k - 0.5`.
+    ///
+    /// The scale is boxed to keep a binner, and so every prepared gate, as
+    /// small as it was with two kinds of axis.
+    Curve {
+        edges: Vec<f64>,
+        last: usize,
+        scale: Box<Scale>,
     },
 }
 
@@ -315,6 +436,22 @@ impl Binner {
                     table: Arc::clone(table),
                 })
             }
+            Scale::Log(_) | Scale::Arcsinh(_) | Scale::Logicle(_) | Scale::Hyperlog(_) => {
+                let n = f64::from(resolution);
+                let edges: Vec<f64> = (0..=resolution)
+                    .map(|k| scale.value_at((f64::from(k) - 0.5) / n))
+                    .collect();
+                if edges.iter().any(|v| !v.is_finite()) || edges.windows(2).any(|w| w[0] >= w[1]) {
+                    return Err(GateError::InvalidScale(format!(
+                        "this scale cannot be divided into {resolution} bins"
+                    )));
+                }
+                Ok(Binner::Curve {
+                    edges,
+                    last: resolution as usize - 1,
+                    scale: Box::new(scale.clone()),
+                })
+            }
         }
     }
 
@@ -322,7 +459,7 @@ impl Binner {
     pub(crate) fn resolution(&self) -> usize {
         match self {
             Binner::Linear { last, .. } => *last as usize + 1,
-            Binner::Biex { last, .. } => last + 1,
+            Binner::Biex { last, .. } | Binner::Curve { last, .. } => last + 1,
         }
     }
 
@@ -340,7 +477,7 @@ impl Binner {
                     bin.clamp(0.0, *last) as u16
                 }
             }
-            Binner::Biex { edges, last, .. } => {
+            Binner::Biex { edges, last, .. } | Binner::Curve { edges, last, .. } => {
                 if value.is_nan() {
                     return NO_BIN;
                 }
@@ -362,12 +499,31 @@ impl Binner {
                 bin.clamp(-VERTEX_BIN_LIMIT, VERTEX_BIN_LIMIT) as i64
             }
             Binner::Biex { edges, .. } => edges.partition_point(|edge| *edge <= value) as i64 - 1,
+            Binner::Curve { edges, last, scale } => {
+                let n = (last + 1) as f64;
+                // On the axis the edges decide, so a vertex and an event with
+                // the same value always share a bin. Beyond the ends the
+                // position does.
+                let at_or_below = edges.partition_point(|edge| *edge <= value);
+                let beyond = || {
+                    let bin = (scale.position(value) * n + 0.5).floor();
+                    bin.clamp(-VERTEX_BIN_LIMIT, VERTEX_BIN_LIMIT) as i64
+                };
+                if at_or_below == 0 {
+                    beyond().min(-1)
+                } else if at_or_below > last + 1 {
+                    beyond().max(*last as i64 + 1)
+                } else {
+                    at_or_below as i64 - 1
+                }
+            }
         })
     }
 
     /// A data value in the middle of a bin, for reporting a bin as a value:
-    /// the value that rounds to the bin on a linear axis, the middle channel
-    /// of the bin on a biexponential one.
+    /// the value that rounds to the bin on a linear axis or on a scale
+    /// computed from an equation, the middle channel of the bin on a
+    /// biexponential one.
     pub(crate) fn bin_value(&self, bin: usize) -> f64 {
         match self {
             Binner::Linear { min, max, n, .. } => min + bin as f64 * (max - min) / n,
@@ -375,6 +531,7 @@ impl Binner {
                 let channels_per_bin = BIEX_CHANNELS / (last + 1);
                 table.values()[bin.min(*last) * channels_per_bin + channels_per_bin / 2]
             }
+            Binner::Curve { last, scale, .. } => scale.value_at(bin.min(*last) as f64 / (last + 1) as f64),
         }
     }
 }
@@ -482,6 +639,127 @@ mod tests {
         assert_eq!(binner.vertex_bin(f64::INFINITY).unwrap(), 256);
         assert_eq!(binner.vertex_bin(f64::NEG_INFINITY).unwrap(), -1);
         assert_eq!(binner.event_bin(f64::NEG_INFINITY), 0);
+    }
+
+    fn curves() -> Vec<Scale> {
+        vec![
+            Scale::log(LogSettings {
+                offset: 1.0,
+                decades: 5.0,
+            })
+            .unwrap(),
+            Scale::arcsinh(ArcsinhSettings {
+                t: 262_144.0,
+                m: 4.5,
+                a: 0.5,
+            })
+            .unwrap(),
+            Scale::logicle(LogicleSettings {
+                t: 262_144.0,
+                w: 0.5,
+                m: 4.5,
+                a: 0.0,
+            })
+            .unwrap(),
+            Scale::hyperlog(HyperlogSettings {
+                t: 214_748.0,
+                w: 0.5,
+                m: 4.33,
+                a: 0.0,
+            })
+            .unwrap(),
+        ]
+    }
+
+    #[test]
+    fn curve_axes_round_their_position() {
+        for scale in curves() {
+            for resolution in [256_u32, 100, 4096] {
+                let binner = Binner::new(&scale, resolution).unwrap();
+                let n = f64::from(resolution);
+                assert_eq!(binner.resolution(), resolution as usize);
+                // Away from the bin edges, the bin is the rounded position.
+                for step in -40..=1240 {
+                    let position = (f64::from(step) + 0.137) / 1000.0;
+                    let value = scale.value_at(position);
+                    let rounded = (position * n + 0.5).floor();
+                    if (position * n + 0.5 - rounded - 0.5).abs() > 0.49 {
+                        continue;
+                    }
+                    assert_eq!(
+                        f64::from(binner.event_bin(value)),
+                        rounded.clamp(0.0, n - 1.0),
+                        "{scale:?} at {position}"
+                    );
+                    assert_eq!(
+                        binner.vertex_bin(value).unwrap(),
+                        rounded as i64,
+                        "{scale:?} at {position}"
+                    );
+                }
+                // A value on an edge belongs to the bin that starts there,
+                // for an event and a vertex alike.
+                for bin in [0_u32, 1, resolution / 2, resolution - 1] {
+                    let edge = scale.value_at((f64::from(bin) - 0.5) / n);
+                    assert_eq!(u32::from(binner.event_bin(edge)), bin);
+                    assert_eq!(binner.vertex_bin(edge).unwrap(), i64::from(bin));
+                    let middle = binner.bin_value(bin as usize);
+                    assert_eq!(u32::from(binner.event_bin(middle)), bin);
+                }
+                // Events beyond the ends pile up; vertices do not.
+                assert_eq!(binner.event_bin(f64::INFINITY), (resolution - 1) as u16);
+                assert_eq!(binner.event_bin(f64::NEG_INFINITY), 0);
+                assert_eq!(binner.event_bin(f64::NAN), NO_BIN);
+                assert!(binner.vertex_bin(f64::NAN).is_err());
+                assert_eq!(binner.vertex_bin(f64::INFINITY).unwrap(), 1_000_000_000_000);
+                assert_eq!(binner.vertex_bin(f64::NEG_INFINITY).unwrap(), -1_000_000_000_000);
+                let above = scale.value_at(1.5);
+                assert_eq!(binner.event_bin(above), (resolution - 1) as u16);
+                assert_eq!(binner.vertex_bin(above).unwrap(), (1.5 * n + 0.5).floor() as i64);
+            }
+        }
+    }
+
+    #[test]
+    fn log_axis_has_no_place_for_zero_and_below() {
+        let binner = Binner::new(&curves()[0], 256).unwrap();
+        for value in [0.0, -1.0, -1e9] {
+            assert_eq!(binner.event_bin(value), 0);
+            assert_eq!(binner.vertex_bin(value).unwrap(), -1_000_000_000_000);
+        }
+        // One decade of five is 51.2 bins.
+        assert_eq!(binner.event_bin(10.0), 51);
+        assert_eq!(binner.event_bin(1.0), 0);
+        assert_eq!(binner.event_bin(100_000.0), 255);
+    }
+
+    #[test]
+    fn positions_cover_the_table_of_a_biex_axis() {
+        let table = Arc::new(BiexTable::new(a8()).unwrap());
+        let scale = Scale::Biex(Arc::clone(&table));
+        assert_eq!(scale.position(table.values()[0]), 0.0);
+        assert_eq!(scale.position(table.values()[4096]), 1.0);
+        assert_eq!(scale.position(0.0), 819.0 / 4096.0);
+        assert_eq!(scale.value_at(819.0 / 4096.0), 0.0);
+        let between = table.value_at(2000.25);
+        assert!((scale.position(between) - 2000.25 / 4096.0).abs() < 1e-12);
+        assert!(scale.position(1e9) > 1.0);
+        assert!(scale.position(-1e9) < 0.0);
+        assert!(scale.position(f64::NAN).is_nan());
+        let linear = Scale::linear(-100.0, 300.0).unwrap();
+        assert_eq!(linear.position(0.0), 0.25);
+        assert_eq!(linear.value_at(0.25), 0.0);
+    }
+
+    #[test]
+    fn equal_settings_make_equal_scales() {
+        let all = curves();
+        for (i, a) in all.iter().enumerate() {
+            for (j, b) in all.iter().enumerate() {
+                assert_eq!(a == b, i == j);
+            }
+            assert_eq!(a.settings().scale().unwrap(), *a);
+        }
     }
 
     #[test]
