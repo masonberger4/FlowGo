@@ -1,0 +1,821 @@
+/* The compensation screen. Colours, type and radii come from tokens.css;
+   the only colours of its own are the chart's series, which name the
+   stains, and one for cautions. */
+
+:root {
+  /* One colour per stain, in this order. The order keeps neighbours apart
+     for people who see colours differently, so it is not to be shuffled. */
+  --comp-series-1: #257de0;
+  --comp-series-2: #f47230;
+  --comp-series-3: #00b894;
+  --comp-series-4: #f2a600;
+  --comp-series-5: #ee7fac;
+  --comp-series-6: #008a17;
+  --comp-series-7: #6a4ce2;
+  --comp-series-8: #ec4647;
+  /* Autofluorescence, unstained controls and stains past the eighth. */
+  --comp-glow: #8a97a3;
+  --comp-caution: #9a6700;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --comp-series-1: #338ced;
+    --comp-series-2: #e76624;
+    --comp-series-3: #00a888;
+    --comp-series-4: #d28e05;
+    --comp-series-5: #e24d8b;
+    --comp-series-6: #0aac23;
+    --comp-series-7: #9887ef;
+    --comp-series-8: #eb6263;
+    --comp-glow: #7d8b97;
+    --comp-caution: #e0b252;
+  }
+}
+
+.comp-button.on {
+  background: var(--accent-soft);
+  border-color: var(--select-line);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.comp-space {
+  flex: 1;
+}
+
+/* ---- the screen ---- */
+
+.comp-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  min-height: 0;
+  min-width: 0;
+}
+
+.comp-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.comp-head h1 {
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.comp-head p {
+  color: var(--text-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.comp-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(340px, 430px) minmax(0, 1fr);
+  gap: 10px;
+  min-height: 0;
+}
+
+.comp-side,
+.comp-result {
+  min-height: 0;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+}
+
+.comp-side {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.comp-side-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.comp-control-fields input,
+.comp-control-fields select,
+.comp-apply input,
+.comp-apply select {
+  height: 28px;
+  min-width: 0;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  user-select: text;
+}
+
+.comp-control-fields input:focus-visible,
+.comp-control-fields select:focus-visible,
+.comp-apply input:focus-visible,
+.comp-apply select:focus-visible {
+  outline: 0;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.comp-empty {
+  padding: 2px 12px 10px;
+  color: var(--text-soft);
+}
+
+/* ---- controls ---- */
+
+.comp-control-list {
+  padding: 0 8px;
+}
+
+.comp-control {
+  display: grid;
+  grid-template-columns: 4px minmax(0, 1fr);
+  gap: 10px;
+  padding: 9px 4px 10px;
+  border-top: 1px solid var(--line);
+}
+
+.comp-control:first-child {
+  border-top: 0;
+}
+
+.comp-swatch {
+  flex: none;
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.comp-swatch.large {
+  width: 4px;
+  height: auto;
+  border-radius: 2px;
+}
+
+.comp-control-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.comp-control-name {
+  flex: 1;
+  font-weight: 600;
+}
+
+.comp-control-well {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.comp-control-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.comp-control-fields select:first-child {
+  flex: 0 0 136px;
+}
+
+.comp-control-fields input {
+  flex: 1 1 110px;
+}
+
+.comp-control-fields select:last-child:not(:first-child) {
+  flex: 1 1 120px;
+}
+
+.comp-found {
+  margin-top: 7px;
+}
+
+.comp-found-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.comp-found-line .icon {
+  margin-top: 2px;
+}
+
+.comp-found-line.good .icon {
+  color: var(--good);
+}
+
+.comp-found-line.bad {
+  color: var(--danger);
+}
+
+.comp-found-line.note .icon {
+  color: var(--comp-caution);
+}
+
+.comp-add {
+  padding: 4px 12px 12px;
+}
+
+/* ---- method ---- */
+
+.comp-options {
+  padding: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.comp-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.comp-option-name {
+  font-weight: 600;
+}
+
+.comp-segments {
+  display: inline-flex;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.comp-segments button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.comp-segments button + button {
+  border-left: 1px solid var(--line-strong);
+}
+
+.comp-segments button:hover {
+  background: var(--panel-soft);
+}
+
+.comp-segments button.on {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.comp-hint {
+  margin-top: 7px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.comp-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px;
+  cursor: pointer;
+}
+
+.comp-check input {
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.comp-check small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+/* ---- stored matrices ---- */
+
+.comp-saved {
+  border-top: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+
+.comp-saved ul {
+  padding: 0 8px;
+}
+
+.comp-saved-row {
+  display: grid;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.comp-saved-row:hover {
+  background: var(--panel-soft);
+}
+
+.comp-saved-row.on {
+  background: var(--select);
+  border-color: var(--select-line);
+}
+
+.comp-saved-name {
+  font-weight: 600;
+}
+
+.comp-saved-sub {
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.comp-run {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-soft);
+}
+
+.comp-run-note {
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+/* ---- the matrix ---- */
+
+.comp-result {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px 18px;
+  overflow-y: auto;
+}
+
+.comp-result > * {
+  flex: none;
+}
+
+.comp-steps {
+  max-width: 560px;
+  margin: auto;
+  padding: 12px 0 40px;
+}
+
+.comp-steps h2 {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.comp-steps ol {
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.comp-steps li {
+  position: relative;
+  padding: 0 0 14px 38px;
+  color: var(--text-soft);
+  counter-increment: step;
+}
+
+.comp-steps li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: -2px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.comp-steps strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.comp-result-head h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.comp-result-head p {
+  margin-top: 2px;
+  color: var(--text-soft);
+}
+
+.comp-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--comp-caution);
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+  user-select: text;
+}
+
+.comp-banner .icon {
+  margin-top: 2px;
+  color: var(--comp-caution);
+}
+
+.comp-banner.bad {
+  border-left-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.comp-banner.bad .icon {
+  color: var(--danger);
+}
+
+.comp-glow-line {
+  color: var(--text-soft);
+}
+
+.comp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.button.danger {
+  color: var(--danger);
+}
+
+.button.danger:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+/* ---- the chart ---- */
+
+.comp-chart {
+  margin: 0;
+}
+
+.comp-chart h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.comp-chart figcaption p {
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.comp-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin: 8px 0 0 -6px;
+}
+
+.comp-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  cursor: default;
+}
+
+.comp-legend-item:hover,
+.comp-legend-item.on {
+  background: var(--panel-soft);
+}
+
+.comp-chart-frame {
+  position: relative;
+  margin-top: 4px;
+}
+
+.comp-chart-frame svg {
+  display: block;
+}
+
+.comp-grid {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.comp-tick {
+  fill: var(--text-faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.comp-tick.on {
+  fill: var(--text);
+  font-weight: 600;
+}
+
+.comp-line path {
+  fill: none;
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.comp-line[data-kind="glow"] path {
+  stroke-width: 1.5;
+}
+
+.comp-line circle,
+.comp-hover-dot {
+  stroke: var(--panel);
+  stroke-width: 2;
+}
+
+.comp-line {
+  transition: opacity 120ms;
+}
+
+.comp-line.faded {
+  opacity: 0.16;
+}
+
+.comp-crosshair {
+  stroke: var(--plot-crosshair);
+  stroke-width: 1;
+}
+
+.comp-tip {
+  position: absolute;
+  top: 6px;
+  min-width: 150px;
+  max-width: 250px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.comp-tip-head {
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.comp-tip-row {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  line-height: 1.6;
+}
+
+.comp-tip-more {
+  color: var(--text-faint);
+}
+
+/* ---- the matrix table ---- */
+
+.comp-matrix-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.comp-matrix {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12px;
+  user-select: text;
+}
+
+.comp-matrix caption {
+  caption-side: top;
+  padding: 8px 10px;
+  color: var(--text-soft);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.comp-matrix th,
+.comp-matrix td {
+  padding: 5px 9px;
+  border-top: 1px solid var(--line);
+}
+
+.comp-matrix thead th {
+  background: var(--panel-soft);
+  color: var(--text-soft);
+  font-weight: 600;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.comp-matrix td {
+  min-width: 46px;
+  text-align: right;
+}
+
+.comp-matrix td.zero {
+  color: var(--text-faint);
+}
+
+.comp-matrix tbody th,
+.comp-matrix thead th.comp-matrix-corner {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  border-right: 1px solid var(--line);
+  text-align: left;
+}
+
+.comp-matrix tbody th {
+  background: var(--panel);
+  font-weight: 400;
+}
+
+.comp-matrix-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 250px;
+  white-space: nowrap;
+}
+
+.comp-matrix-label {
+  font-weight: 600;
+}
+
+.comp-matrix-name {
+  color: var(--text-faint);
+}
+
+.comp-matrix.upright thead th:not(.comp-matrix-corner) {
+  padding: 8px 2px 6px;
+  vertical-align: bottom;
+  text-align: center;
+}
+
+.comp-matrix.upright thead th span {
+  display: inline-block;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+}
+
+.comp-matrix.upright td {
+  min-width: 36px;
+  padding: 5px 5px;
+}
+
+/* ---- applying ---- */
+
+.comp-apply {
+  display: grid;
+  grid-template-columns: minmax(140px, 220px) minmax(200px, 1fr) auto;
+  align-items: end;
+  gap: 8px 12px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+  background: var(--panel-soft);
+}
+
+.comp-apply-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.comp-apply-field span {
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.comp-apply .button.large {
+  height: 32px;
+}
+
+.comp-apply-note {
+  grid-column: 1 / -1;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+/* ---- the control picker ---- */
+
+.comp-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  background: rgb(13 19 23 / 42%);
+}
+
+.comp-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 92vw);
+  max-height: 80vh;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-large);
+  box-shadow: var(--shadow);
+}
+
+.comp-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 10px 10px 14px;
+}
+
+.comp-dialog-head h2 {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.comp-pick-list {
+  flex: 1;
+  min-height: 160px;
+  padding: 4px 6px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.comp-pick-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 44px 76px;
+  align-items: center;
+  gap: 9px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.comp-pick-row:hover {
+  background: var(--panel-soft);
+}
+
+.comp-pick-row:has(input:checked) {
+  background: var(--select);
+}
+
+.comp-pick-row input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.comp-pick-well,
+.comp-pick-events {
+  color: var(--text-soft);
+}
+
+.comp-pick-events {
+  text-align: right;
+}
+
+.comp-pick-empty {
+  padding: 18px;
+  color: var(--text-soft);
+  text-align: center;
+}
+
+.comp-dialog-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.comp-dialog-foot span {
+  flex: 1;
+  color: var(--text-soft);
+}

@@ -189,6 +189,9 @@ export class Store {
     this.set({ tree, view: keep(view), picked: keep(picked) });
   }
 
+  /** Takes the workspace state that a command of another screen answered with. */
+  adopt = (workspace: WorkspaceState): Promise<void> => this.follow(workspace);
+
   private async reload(): Promise<void> {
     const workspace = await this.host.call<WorkspaceState>("workspace.state");
     // Forces the list to load even when the revision is the one we hold.

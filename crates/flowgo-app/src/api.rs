@@ -31,6 +31,13 @@
 //! | `scales.set` | [`SetAxisScale`](crate::analysis::SetAxisScale) | `GateReport` |
 //! | `plot.frame` | [`PlotArgs`](crate::analysis::PlotArgs) | [`Frame`] |
 //! | `stats.compute` | [`StatArgs`](crate::analysis::StatArgs) | [`StatReply`](crate::analysis::StatReply) |
+//! | `comp.channels` | [`ChannelArgs`](crate::comp::ChannelArgs) | [`ChannelReply`](crate::comp::ChannelReply) |
+//! | `comp.run` | [`RunArgs`](crate::comp::RunArgs) | [`Preview`](crate::comp::Preview) |
+//! | `comp.apply` | [`ApplyArgs`](crate::comp::ApplyArgs) | [`CompReport`](crate::comp::CompReport) |
+//! | `comp.assign` | [`AssignArgs`](crate::comp::AssignArgs) | `CompReport` |
+//! | `comp.remove` | `id` | `CompReport` |
+//! | `comp.list` | | list of [`MatrixRow`](crate::comp::MatrixRow) |
+//! | `comp.get` | `id` | [`StoredMatrix`](crate::comp::StoredMatrix) |
 //!
 //! Gates, scales and statistics name a parameter by its position in the
 //! sample, counted from 0, as `panel.get` lists them.
@@ -140,6 +147,13 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "scales.set" => json(session.set_scale(args(arguments)?)?),
         "plot.frame" => Ok(Reply::Frame(session.plot_frame(&args(arguments)?)?)),
         "stats.compute" => json(session.statistics(&args(arguments)?)?),
+        "comp.channels" => json(session.comp_channels(&args(arguments)?)?),
+        "comp.run" => json(session.comp_run(&args(arguments)?)?),
+        "comp.apply" => json(session.comp_apply(args(arguments)?)?),
+        "comp.assign" => json(session.comp_assign(&args(arguments)?)?),
+        "comp.remove" => json(session.comp_remove(&args(arguments)?)?),
+        "comp.list" => json(session.comp_list()?),
+        "comp.get" => json(session.comp_get(&args(arguments)?)?),
         other => Err(AppError::invalid(format!("FlowGo has no command named {other}."))),
     }
 }
