@@ -1,12 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
-import { decodePlot, type GridFrame } from "../engine/frame";
-import { errorMessage, type Panel, type PanelParameter, type SampleRow } from "../engine/types";
+import "../plot/plot.css";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { decodePlot, type PlotFrame } from "../engine/frame";
+import { errorMessage, type PopulationRow, type SampleRow, type ScaleRow } from "../engine/types";
 import { defaultAxes, scaleName } from "../plot/axes";
-import type { Probe } from "../plot/paint";
-import { PlotSurface } from "../plot/PlotSurface";
+import { GateNamer } from "../plot/GateNamer";
+import { ToolIcon } from "../plot/icons";
+import type { HistogramY, PlotKind, Probe } from "../plot/paint";
+import { PlotSurface, type Tool } from "../plot/PlotSurface";
+import { ScaleEditor } from "../plot/ScaleEditor";
+import { editsOf, freshName, type PlotAxes, type PlotGate, plotGates, type Shape, specOf } from "../plot/shapes";
 import { useAppState, useStore } from "../state/store";
+import { childrenOf } from "../state/tree";
 
-function parameterTitle(parameter: PanelParameter): string {
+function parameterTitle(parameter: { name: string; label?: string }): string {
   return parameter.label && parameter.label !== parameter.name
     ? `${parameter.name} · ${parameter.label}`
     : parameter.name;
@@ -17,28 +23,72 @@ function readable(value: number): string {
   return value.toLocaleString("en-US", { maximumFractionDigits: size >= 100 ? 0 : size >= 1 ? 1 : 3 });
 }
 
+/** The plot types. The first three are pictures of the same grid of counts. */
+const KINDS: { kind: PlotKind; name: string }[] = [
+  { kind: "density", name: "Density" },
+  { kind: "dot", name: "Dot" },
+  { kind: "contour", name: "Contour" },
+  { kind: "histogram", name: "Histogram" },
+];
+
+const TOOLS: { tool: Tool; name: string; hint: string }[] = [
+  { tool: "select", name: "Select", hint: "Click a gate to pick it, drag to move or reshape it, double-click to look inside." },
+  { tool: "polygon", name: "Polygon gate", hint: "Click each corner. Double-click, or click the first corner, to finish." },
+  { tool: "rectangle", name: "Rectangle gate", hint: "Drag from one corner to the opposite one." },
+  { tool: "ellipse", name: "Ellipse gate", hint: "Drag across the events to enclose." },
+  { tool: "quadrant", name: "Quadrant gate", hint: "Click where the four quadrants meet." },
+  { tool: "range", name: "Range gate", hint: "Drag across the part of the histogram to enclose." },
+];
+
+/** Whether a tool draws on this kind of plot. */
+function toolFits(tool: Tool, kind: PlotKind): boolean {
+  return tool === "select" || (tool === "range") === (kind === "histogram");
+}
+
+/** The populations from the top of the tree down to `id`. */
+function lineage(populations: readonly PopulationRow[], id: number | null): PopulationRow[] {
+  const byId = new Map(populations.map((population) => [population.id, population]));
+  const path: PopulationRow[] = [];
+  let next = id === null ? undefined : byId.get(id);
+  for (let steps = 0; next !== undefined && steps <= populations.length; steps++) {
+    path.unshift(next);
+    next = next.parent === null ? undefined : byId.get(next.parent);
+  }
+  return path;
+}
+
 type Loaded =
   | { state: "idle" }
   | { state: "loading" }
-  | { state: "ready"; frame: GridFrame }
+  /** `ms` is how long the engine and the way here took. */
+  | { state: "ready"; frame: PlotFrame; ms: number }
   | { state: "failed"; message: string };
 
 function Plot({ sample }: { sample: SampleRow }) {
   const store = useStore();
-  const { workspace, view } = useAppState();
-  const [panel, setPanel] = useState<{ id: string; value: Panel } | null>(null);
-  // The axes are remembered per panel, so stepping through a plate keeps them.
-  const [axes, setAxes] = useState<Record<string, [number, number]>>({});
+  const { workspace, view, picked, tree } = useAppState();
+  // What can go on an axis: the file's parameters, then the compensated or
+  // unmixed ones of the sample's matrix. The list is the sample's own.
+  const [listed, setListed] = useState<{ sample: number; rows: ScaleRow[] } | null>(null);
+  // The axes are remembered per panel and by name, so stepping through a
+  // plate keeps them wherever the next sample has parameters of those names.
+  const [axes, setAxes] = useState<Record<string, [string, string]>>({});
   const [loaded, setLoaded] = useState<Loaded>({ state: "idle" });
   const [probe, setProbe] = useState<Probe | null>(null);
+  const [kind, setKind] = useState<PlotKind>("density");
+  const [histogramY, setHistogramY] = useState<HistogramY>("count");
+  const [tool, setTool] = useState<Tool>("select");
+  // A gate that has been drawn and waits for its name.
+  const [pending, setPending] = useState<{ shape: Shape; anchor: { left: number; top: number } } | null>(null);
+  // The axis whose scale editor is open: 0 for x, 1 for y.
+  const [editing, setEditing] = useState<0 | 1 | null>(null);
 
   useEffect(() => {
-    if (panel?.id === sample.panel) return;
     let stale = false;
     store.host
-      .call<Panel>("panel.get", { id: sample.panel })
-      .then((value) => {
-        if (!stale) setPanel({ id: sample.panel, value });
+      .call<ScaleRow[]>("scales.list", { sample: sample.id })
+      .then((rows) => {
+        if (!stale) setListed({ sample: sample.id, rows });
       })
       .catch((error: unknown) => {
         if (!stale) setLoaded({ state: "failed", message: errorMessage(error) });
@@ -46,15 +96,25 @@ function Plot({ sample }: { sample: SampleRow }) {
     return () => {
       stale = true;
     };
-  }, [store, sample.panel, panel?.id]);
+    // The revision is here because a matrix given to the sample adds parameters.
+  }, [store, sample.id, workspace.revision]);
 
-  const parameters = panel?.id === sample.panel ? panel.value.parameters : null;
-  const chosen = useMemo(
-    () => (parameters === null ? null : (axes[sample.panel] ?? defaultAxes(parameters))),
-    [parameters, axes, sample.panel],
-  );
-  const x = chosen?.[0];
-  const y = chosen?.[1];
+  // Until the sample's own list arrives, the last one stands in the pickers,
+  // but nothing is asked of the engine with it.
+  const parameters = listed?.rows ?? null;
+  const known = listed !== null && listed.sample === sample.id;
+  const chosen = useMemo<[number, number] | null>(() => {
+    if (parameters === null || parameters.length === 0) return null;
+    const usual = defaultAxes(parameters);
+    const remembered = axes[sample.panel];
+    const at = (axis: 0 | 1): number =>
+      parameters.find((row) => row.name === remembered?.[axis])?.index ?? parameters[usual[axis]]?.index ?? 0;
+    return [at(0), at(1)];
+  }, [parameters, axes, sample.panel]);
+  const x = known ? chosen?.[0] : undefined;
+  const y = known ? chosen?.[1] : undefined;
+  // Dot, density and contour are drawn from one grid; a histogram is its own request.
+  const single = kind === "histogram";
 
   useEffect(() => {
     if (x === undefined || y === undefined) return;
@@ -64,11 +124,12 @@ function Plot({ sample }: { sample: SampleRow }) {
     }
     let stale = false;
     setLoaded((current) => (current.state === "ready" ? current : { state: "loading" }));
+    const started = performance.now();
     store.host
-      .frame("plot.frame", { sample: sample.id, x, y, population: view })
+      .frame("plot.frame", single ? { sample: sample.id, x, population: view } : { sample: sample.id, x, y, population: view })
       .then((bytes) => {
         const frame = decodePlot(bytes);
-        if (!stale && frame.header.kind === "grid") setLoaded({ state: "ready", frame: frame as GridFrame });
+        if (!stale) setLoaded({ state: "ready", frame, ms: performance.now() - started });
       })
       .catch((error: unknown) => {
         if (!stale) setLoaded({ state: "failed", message: errorMessage(error) });
@@ -78,15 +139,68 @@ function Plot({ sample }: { sample: SampleRow }) {
       stale = true;
     };
     // The revision is here so that an undone or changed scale or gate is drawn.
-  }, [store, sample.id, sample.missing, sample.name, sample.path, x, y, view, workspace.revision]);
+  }, [store, sample.id, sample.missing, sample.name, sample.path, x, y, single, view, workspace.revision]);
+
+  // A drawing does not outlive the plot it was made on.
+  useEffect(() => setPending(null), [sample.id, x, y, single, view]);
 
   const choose = (axis: 0 | 1, index: number) => {
-    if (chosen === null) return;
-    const next: [number, number] = axis === 0 ? [index, chosen[1]] : [chosen[0], index];
+    if (chosen === null || parameters === null) return;
+    const name = (at: number) => parameters.find((row) => row.index === at)?.name ?? "";
+    const next: [string, string] = axis === 0 ? [name(index), name(chosen[1])] : [name(chosen[0]), name(index)];
     setAxes((current) => ({ ...current, [sample.panel]: next }));
   };
 
+  const chooseKind = (next: PlotKind) => {
+    setKind(next);
+    if (!toolFits(tool, next)) setTool("select");
+    if (next === "histogram" && editing === 1) setEditing(null);
+  };
+
   const frame = loaded.state === "ready" ? loaded.frame : null;
+  const header = frame?.header ?? null;
+  const plotAxes = useMemo<PlotAxes | null>(
+    () => (header === null ? null : { x: header.x, y: header.kind === "grid" ? header.y : null }),
+    [header],
+  );
+  const populations = tree !== null && tree.sample === sample.id ? tree.populations : null;
+  // Gates are drawn only on the plot of the population they are gated from.
+  const current = header !== null && header.sample === sample.id && (header.population ?? null) === view;
+  const gates = useMemo<PlotGate[]>(
+    () => (populations === null || plotAxes === null || !current ? [] : plotGates(populations, view, plotAxes)),
+    [populations, plotAxes, current, view],
+  );
+  const path = populations === null ? [] : lineage(populations, view);
+
+  const drawn = (shape: Shape, anchor: { left: number; top: number }) => {
+    if (plotAxes === null) return;
+    if (shape.type === "quadrant") {
+      // The four quadrants name themselves.
+      setTool("select");
+      void store.addGate(specOf(shape, plotAxes));
+    } else {
+      setPending({ shape, anchor });
+    }
+  };
+
+  const named = (name: string) => {
+    if (pending === null || plotAxes === null) return;
+    const gate = specOf(pending.shape, plotAxes);
+    setPending(null);
+    setTool("select");
+    void store.addGate(gate, name);
+  };
+
+  const suggestion = (): string => {
+    if (plotAxes === null) return "";
+    const base = plotAxes.y === null ? `${plotAxes.x.name} subset` : `${plotAxes.x.name}, ${plotAxes.y.name} subset`;
+    const taken = populations === null ? [] : childrenOf(populations, view).map((population) => population.name);
+    return freshName(base, taken);
+  };
+
+  const closeEditor = useCallback(() => setEditing(null), []);
+  const kindName = KINDS.find((entry) => entry.kind === (header?.kind === "histogram" ? "histogram" : kind))?.name ?? "";
+  const activeTool = TOOLS.find((entry) => entry.tool === tool);
 
   return (
     <>
@@ -99,47 +213,181 @@ function Plot({ sample }: { sample: SampleRow }) {
         </div>
         {parameters !== null && chosen !== null && (
           <div className="axes">
-            {(["X", "Y"] as const).map((name, axis) => (
-              <label key={name} className="axis-pick">
-                <span>{name}</span>
-                <select
-                  aria-label={`${name} axis parameter`}
-                  value={chosen[axis]}
-                  onChange={(event) => choose(axis as 0 | 1, Number(event.target.value))}
-                >
-                  {parameters.map((parameter, index) => (
-                    <option key={parameter.name} value={index}>
-                      {parameterTitle(parameter)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
+            {(["X", "Y"] as const).map((name, index) => {
+              const side = index as 0 | 1;
+              const axis = plotAxes === null ? null : side === 0 ? plotAxes.x : plotAxes.y;
+              if (side === 1 && single) {
+                return (
+                  <label key={name} className="axis-pick">
+                    <span>{name}</span>
+                    <select
+                      aria-label="Histogram height"
+                      value={histogramY}
+                      onChange={(event) => setHistogramY(event.target.value as HistogramY)}
+                    >
+                      <option value="count">Count</option>
+                      <option value="peak">% of peak</option>
+                    </select>
+                  </label>
+                );
+              }
+              return (
+                <div key={name} className="axis-pick">
+                  <label className="axis-pick">
+                    <span>{name}</span>
+                    <select
+                      aria-label={`${name} axis parameter`}
+                      value={chosen[side]}
+                      onChange={(event) => choose(side, Number(event.target.value))}
+                    >
+                      {parameters.map((parameter) => (
+                        <option key={parameter.index} value={parameter.index}>
+                          {parameterTitle(parameter)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {axis !== null && (
+                    <div className="axis-scale">
+                      <button
+                        type="button"
+                        className="scale-button"
+                        aria-label={`${name} axis scale`}
+                        aria-expanded={editing === side}
+                        title={`Change the ${name} axis scale`}
+                        onClick={() => setEditing(editing === side ? null : side)}
+                      >
+                        {scaleName(axis)}
+                      </button>
+                      {editing === side && (
+                        <ScaleEditor
+                          side={name}
+                          axis={axis}
+                          onApply={(scale, all) => void store.setScale(axis.index, scale, all)}
+                          onClose={closeEditor}
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
-      <div className="plot-body">
+      <div className="plot-tools">
+        <div className="tool-group" role="radiogroup" aria-label="Gate tools">
+          {TOOLS.map((entry) => (
+            <button
+              key={entry.tool}
+              type="button"
+              role="radio"
+              className="tool"
+              aria-checked={tool === entry.tool}
+              aria-label={entry.name}
+              title={`${entry.name}. ${entry.hint}`}
+              disabled={frame === null || !toolFits(entry.tool, single ? "histogram" : "density")}
+              onClick={() => setTool(entry.tool)}
+            >
+              <ToolIcon tool={entry.tool} />
+            </button>
+          ))}
+        </div>
+        <nav className="plot-path" aria-label="Population shown">
+          {path.length === 0 ? (
+            <span className="here">All events</span>
+          ) : (
+            <>
+              <button type="button" onClick={() => store.showPopulation(null)}>
+                All events
+              </button>
+              {path.map((population, index) => (
+                <span key={population.id} style={{ display: "contents" }}>
+                  <span className="step">›</span>
+                  {index === path.length - 1 ? (
+                    <span className="here" aria-current="page">
+                      {population.name}
+                    </span>
+                  ) : (
+                    <button type="button" onClick={() => store.showPopulation(population.id)}>
+                      {population.name}
+                    </button>
+                  )}
+                </span>
+              ))}
+            </>
+          )}
+        </nav>
+        <div className="tool-group" role="radiogroup" aria-label="Plot type">
+          {KINDS.map((entry) => (
+            <button
+              key={entry.kind}
+              type="button"
+              role="radio"
+              className="tool"
+              aria-checked={kind === entry.kind}
+              onClick={() => chooseKind(entry.kind)}
+            >
+              {entry.name}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="plot-body" data-frame-ms={loaded.state === "ready" ? loaded.ms.toFixed(1) : undefined}>
         <PlotSurface
           frame={frame}
+          kind={kind}
+          histogramY={histogramY}
+          gates={gates}
+          picked={picked}
+          tool={toolFits(tool, header?.kind === "histogram" ? "histogram" : "density") ? tool : "select"}
+          pending={pending?.shape ?? null}
           onProbe={setProbe}
-          label={frame ? `Density plot of ${frame.header.x.name} against ${frame.header.y.name}` : "Plot"}
-        />
+          onPick={(id) => store.pickPopulation(id)}
+          onOpen={(id) => store.showPopulation(id)}
+          onDrawn={drawn}
+          onEdit={(gate, shape, nudge) =>
+            plotAxes === null ? undefined : store.editGates(editsOf(gate, shape, plotAxes), nudge)
+          }
+          onRemove={(id) => void store.removeGates([id])}
+          label={
+            header === null
+              ? "Plot"
+              : header.kind === "grid"
+                ? `${kindName} plot of ${header.x.name} against ${header.y.name}`
+                : `Histogram of ${header.x.name}`
+          }
+        >
+          {pending !== null && (
+            <GateNamer
+              anchor={pending.anchor}
+              suggestion={suggestion()}
+              onName={named}
+              onCancel={() => setPending(null)}
+            />
+          )}
+        </PlotSurface>
         {loaded.state === "loading" && <div className="plot-note">Reading events…</div>}
         {loaded.state === "failed" && <div className="plot-note failed">{loaded.message}</div>}
       </div>
       <div className="plot-foot">
-        {frame !== null && probe !== null ? (
+        {header !== null && probe !== null ? (
           <span className="tabular" data-testid="probe">
-            {frame.header.x.name} {readable(probe.x)} · {frame.header.y.name} {readable(probe.y)} ·{" "}
+            {header.x.name} {readable(probe.x)}
+            {header.kind === "grid" && probe.y !== null ? ` · ${header.y.name} ${readable(probe.y)}` : ""} ·{" "}
             {probe.count.toLocaleString("en-US")} {probe.count === 1 ? "event" : "events"} in this bin
           </span>
-        ) : frame !== null ? (
+        ) : header !== null ? (
           <span>
-            {frame.header.shown.toLocaleString("en-US")} {frame.header.shown === 1 ? "event" : "events"} ·{" "}
-            {frame.header.x.name} {scaleName(frame.header.x)} · {frame.header.y.name} {scaleName(frame.header.y)}
+            {header.shown.toLocaleString("en-US")} {header.shown === 1 ? "event" : "events"} · {header.x.name}{" "}
+            {scaleName(header.x)}
+            {header.kind === "grid" ? ` · ${header.y.name} ${scaleName(header.y)}` : ""}
           </span>
         ) : (
           <span />
+        )}
+        {header !== null && tool !== "select" && activeTool !== undefined && (
+          <span className="plot-hint">{activeTool.hint}</span>
         )}
       </div>
     </>

@@ -1,7 +1,7 @@
-import type { Axis, PanelParameter } from "../engine/types";
+import type { Axis } from "../engine/types";
 
-/** The parameters a first look at a sample starts with: scatter, area. */
-export function defaultAxes(parameters: readonly PanelParameter[]): [number, number] {
+/** The parameters a first look at a sample starts with: scatter, area. Positions in the list. */
+export function defaultAxes(parameters: readonly { name: string }[]): [number, number] {
   const find = (pattern: RegExp) => parameters.findIndex((parameter) => pattern.test(parameter.name));
   const x = find(/^FSC.*-A$/i) >= 0 ? find(/^FSC.*-A$/i) : find(/^FSC/i);
   const y = find(/^SSC.*-A$/i) >= 0 ? find(/^SSC.*-A$/i) : find(/^SSC/i);
