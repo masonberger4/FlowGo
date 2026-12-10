@@ -311,3 +311,148 @@ fn a_page_with_missing_pieces_is_still_drawn() {
     assert!(warnings.iter().any(|w| w.contains("No such parameter")));
     assert!(warnings.iter().all(|w| w.ends_with('.')));
 }
+
+#[test]
+fn a_layout_is_repeated_over_a_group() {
+    let (dir, s, ids, names) = workspace("batch");
+    let gate = |sample: u64| {
+        call(
+            &s,
+            "gates.add",
+            json!({ "sample": sample, "name": "Low", "gate": {
+                "type": "polygon", "x": 0, "y": 1,
+                "vertices": [[-1e9, -1e9], [1e9, -1e9], [1e9, 60000.0], [-1e9, 60000.0]],
+            } }),
+        )["ids"][0]
+            .as_u64()
+            .unwrap()
+    };
+    // The first and second sample have the gate, the third does not.
+    let population = gate(ids[0]);
+    gate(ids[1]);
+    let group = call(&s, "groups.create", json!({ "name": "Plate", "samples": ids }))["ids"][0]
+        .as_u64()
+        .unwrap();
+    let empty = call(&s, "groups.create", json!({ "name": "Empty" }))["ids"][0]
+        .as_u64()
+        .unwrap();
+    let id = call(&s, "layouts.create", json!({ "name": "Page" }))["ids"][0]
+        .as_u64()
+        .unwrap();
+    let layout = json!({
+        "name": "Page",
+        "items": [
+            { "id": 1, "kind": "text", "x": 72.0, "y": 60.0, "text": "Batch", "size": 14.0 },
+            with_id(2, plot(72.0, 72.0, &names[0], None, json!([
+                { "sample": ids[0], "population": population, "color": "#3b6fd4" },
+                { "sample": ids[2], "color": "#999999", "control": true },
+            ]))),
+        ],
+    });
+    let stored = call(&s, "layouts.update", json!({ "id": id, "layout": layout }));
+    assert_eq!(stored["layouts"][0]["items"][1]["layers"][1]["control"], true);
+    assert!(
+        stored["layouts"][0]["items"][1]["layers"][0]
+            .get("control")
+            .is_none()
+    );
+
+    // The editor's picture of one sample's page.
+    let (plain, _) = picture(&s, json!({ "id": id, "scale": 1.0 }));
+    assert_eq!(plain["warnings"], json!([]));
+    let (second, file) = picture(&s, json!({ "id": id, "scale": 1.0, "sample": ids[1] }));
+    assert_eq!(second["warnings"], json!([]));
+    assert_eq!(png_size(&file), (612, 792));
+    let (third, _) = picture(&s, json!({ "id": id, "scale": 1.0, "sample": ids[2] }));
+    assert_eq!(third["warnings"].as_array().unwrap().len(), 1, "{third}");
+
+    // A page per sample.
+    let report = call(
+        &s,
+        "layouts.batch",
+        json!({ "id": id, "group": group, "path": dir.join("pages"), "dpi": 72 }),
+    );
+    assert_eq!(report["samples"], 3);
+    let files = report["files"].as_array().unwrap();
+    let names_written: Vec<String> = files
+        .iter()
+        .map(|f| {
+            Path::new(f["path"].as_str().unwrap())
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(names_written, ["pages-1-a.png", "pages-2-b.png", "pages-3-c.png"]);
+    for written in files {
+        let bytes = fs::read(written["path"].as_str().unwrap()).unwrap();
+        assert_eq!(png_size(&bytes), (612, 792));
+        assert_eq!(written["bytes"].as_u64().unwrap(), bytes.len() as u64);
+    }
+    // The pages differ: each shows its own sample.
+    let page = |at: usize| fs::read(files[at]["path"].as_str().unwrap()).unwrap();
+    assert_ne!(page(0), page(2));
+    assert_eq!(
+        report["warnings"],
+        json!(["c.fcs has no population Low, which the layout shows."])
+    );
+
+    // A grid: a tile per sample, two in a row, cut to the items.
+    let grid = call(
+        &s,
+        "layouts.batch",
+        json!({ "id": id, "group": group, "path": dir.join("grid.png"), "dpi": 72, "arrange": "grid", "columns": 2 }),
+    );
+    let files = grid["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    let (width, height) = (
+        files[0]["width"].as_u64().unwrap(),
+        files[0]["height"].as_u64().unwrap(),
+    );
+    assert!(width < 612 && width > 400, "{width}");
+    assert!(height < 792 && height > 400, "{height}");
+    assert_eq!(width % 2, 0);
+
+    // A row per sample at a resolution where one image cannot hold all
+    // three: the batch goes on in a second image.
+    let mut tall = layout.clone();
+    tall["items"][0]["y"] = json!(760.0);
+    call(&s, "layouts.update", json!({ "id": id, "layout": tall }));
+    let rows = call(
+        &s,
+        "layouts.batch",
+        json!({ "id": id, "group": group, "path": dir.join("rows.png"), "dpi": 1200, "arrange": "grid" }),
+    );
+    let files = rows["files"].as_array().unwrap();
+    assert!(files.len() > 1, "{rows}");
+    assert!(files[0]["path"].as_str().unwrap().ends_with("rows-1.png"));
+    assert!(files.iter().all(|f| f["height"].as_u64().unwrap() <= 30_000));
+    assert!(!dir.join("rows.png").exists());
+
+    // What cannot be repeated says so.
+    let batch = |group: u64, extra: Value| {
+        let mut arguments = json!({ "id": id, "group": group, "path": dir.join("no.png") });
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        code(&s, "layouts.batch", arguments)
+    };
+    assert_eq!(batch(empty, json!({})), "invalid");
+    assert_eq!(batch(999_999, json!({})), "not_found");
+    assert_eq!(batch(group, json!({ "columns": 0 })), "invalid");
+    assert_eq!(batch(group, json!({ "dpi": 5000 })), "invalid");
+    let bare = call(&s, "layouts.create", json!({ "name": "Bare" }))["ids"][0]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        code(
+            &s,
+            "layouts.batch",
+            json!({ "id": bare, "group": group, "path": dir.join("no.png") })
+        ),
+        "invalid"
+    );
+    assert!(!dir.join("no.png").exists());
+}

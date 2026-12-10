@@ -195,6 +195,45 @@ test("text is added, and the page is exported as a PNG at the chosen resolution"
   expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1275, 1650]);
 });
 
+test("a layout is repeated over a group, page by page, and exported as a batch", async ({ page }) => {
+  const samples = await engine<{ id: number }[]>(page, "samples.list");
+  await engine(page, "groups.create", { name: "Pair", live: false, samples: samples.map((row) => row.id) });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Layouts", exact: true }).click();
+  await expect(plotBox(page)).toBeVisible();
+
+  const step = page.locator(".layouts-step-name");
+  await page.getByLabel("Group to repeat over").selectOption({ label: "Pair (2)" });
+  await expect(step).toHaveText("1 of 2: Layout A.fcs");
+  await expect(page.getByRole("button", { name: "Previous sample" })).toBeDisabled();
+  await page.getByRole("button", { name: "Next sample" }).click();
+  await expect(step).toHaveText("2 of 2: Layout B.fcs");
+  await expect(page.getByRole("button", { name: "Next sample" })).toBeDisabled();
+  await expect.poll(() => pictureWidth(page)).toBe(1224);
+
+  // A page for each sample, named after it.
+  page.once("dialog", (dialog) => void dialog.accept(join(folder, "Batch.png")));
+  await page.getByLabel("Export resolution").selectOption("72");
+  await page.getByRole("button", { name: "Export batch" }).click();
+  await expect(page.locator(".toast", { hasText: "Exported Figure 1 for 2 samples of Pair: 2 images at 72 dpi." })).toBeVisible();
+  for (const name of ["Batch-1-Layout_A.png", "Batch-2-Layout_B.png"]) {
+    const png = readFileSync(join(folder, name));
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([612, 792]);
+  }
+
+  // A grid: one image, two tiles across.
+  await page.getByLabel("Batch arrangement").selectOption("grid");
+  await page.getByLabel("Tiles in a row").fill("2");
+  page.once("dialog", (dialog) => void dialog.accept(join(folder, "Grid.png")));
+  await page.getByRole("button", { name: "Export batch" }).click();
+  await expect(page.locator(".toast", { hasText: "Exported Figure 1 for 2 samples of Pair: 1 image at 72 dpi." })).toBeVisible();
+  expect(existsSync(join(folder, "Grid.png"))).toBe(true);
+
+  // Back to the layout as it is stored.
+  await page.getByLabel("Group to repeat over").selectOption({ label: "No group" });
+  await expect(step).toHaveCount(0);
+});
+
 test("a layout is removed, and undo brings it back", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Layouts", exact: true }).click();

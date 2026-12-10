@@ -15,19 +15,25 @@
 //! A layer whose sample, population or parameter is gone does not stop the
 //! page: the rest is drawn and the reply lists what was left out.
 //!
-//! Not here yet: layouts are not read from or written to FlowJo workspaces,
-//! and there is no batch over a group.
+//! A batch repeats a layout over the samples of a group, FlowJo's
+//! iteration by sample: on each sample's page every layer that is not a
+//! control shows that sample, with the population of the same name path.
+//! The pages are counted and written one at a time (or one sheet of tiles
+//! at a time), so a batch over a whole plate takes the memory of one.
+//!
+//! Not here yet: layouts are not read from or written to FlowJo workspaces.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use flowgo_journal::{CommandError, Edit, Effect, Step};
 use flowgo_layout::model::parse_color;
+use flowgo_layout::render::{MAX_PIXELS, below_box};
 use flowgo_layout::{
-    AxisScene, Body, ItemKind, LayerScene, LayoutRecord, Options, PlotItem, PlotScene, RenderError, Scene,
-    SceneItem, TextScene, TickScene, render_png,
+    AxisScene, Body, ItemKind, LayerScene, LayoutRecord, Options, PlotItem, PlotScene, RenderError, Rendered,
+    Scene, SceneItem, TextScene, TickScene, render_png,
 };
 use serde::{Deserialize, Serialize};
 
@@ -112,6 +118,10 @@ pub struct RenderArgs {
     /// Pixels per point of the picture, 0.25 to 4. 1.5 when left out.
     #[serde(default)]
     pub scale: Option<f64>,
+    /// Draw the page a batch makes for this sample instead of the layout
+    /// as stored.
+    #[serde(default)]
+    pub sample: Option<u64>,
 }
 
 /// The arguments of `layouts.export`.
@@ -139,6 +149,264 @@ pub struct ExportReport {
     pub bytes: u64,
     /// What was left out of the page and why, one sentence each.
     pub warnings: Vec<String>,
+}
+
+/// How a batch puts its samples into images.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Arrange {
+    /// One image of the whole page per sample.
+    #[default]
+    Pages,
+    /// One image of tiles, a tile per sample, each the part of the page
+    /// that holds the items. A new image starts when one is full.
+    Grid,
+}
+
+/// The arguments of `layouts.batch`.
+#[derive(Debug, Deserialize)]
+pub struct BatchArgs {
+    /// The layout.
+    pub id: u64,
+    /// The group whose samples the layout is repeated over.
+    pub group: u64,
+    /// The file to write. With more than one image, each gets this name
+    /// with a number (and, for pages, the sample's name) before `.png`.
+    pub path: PathBuf,
+    /// Dots per inch, 36 to 1200. 300 when left out.
+    #[serde(default)]
+    pub dpi: Option<f64>,
+    /// Pages or a grid of tiles. Pages when left out.
+    #[serde(default)]
+    pub arrange: Arrange,
+    /// The tiles in a row of the grid, 1 to 24. 1 when left out, which
+    /// gives a row per sample.
+    #[serde(default)]
+    pub columns: Option<u32>,
+}
+
+/// One image a batch wrote.
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchFile {
+    /// The file.
+    pub path: PathBuf,
+    /// Its width in pixels.
+    pub width: u32,
+    /// Its height in pixels.
+    pub height: u32,
+    /// Its size in bytes.
+    pub bytes: u64,
+}
+
+/// The reply of `layouts.batch`.
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchReport {
+    /// The images written, in the order of the samples.
+    pub files: Vec<BatchFile>,
+    /// How many samples were drawn.
+    pub samples: usize,
+    /// What was left out and why, one sentence each.
+    pub warnings: Vec<String>,
+}
+
+/// The most warnings a batch reports.
+const BATCH_WARNINGS: usize = 50;
+
+/// The names from the top of the tree down to a population.
+fn name_path(sample: &Sampled, id: u64) -> Option<Vec<String>> {
+    let def = sample.def.as_ref()?;
+    let mut path = Vec::new();
+    let mut at = Some(id);
+    while let Some(id) = at {
+        let (_, stored) = def.populations().find(|(other, _)| other.0 == id)?;
+        path.push(stored.name.clone());
+        at = stored.parent.map(|parent| parent.0);
+        if path.len() > 1024 {
+            return None;
+        }
+    }
+    path.reverse();
+    Some(path)
+}
+
+/// The population of a sample that has this path of names.
+fn at_name_path(sample: &Sampled, path: &[String]) -> Option<u64> {
+    let def = sample.def.as_ref()?;
+    let mut parent = None;
+    for name in path {
+        let (id, _) = def
+            .populations()
+            .find(|(_, stored)| stored.parent.map(|p| p.0) == parent && stored.name == *name)?;
+        parent = Some(id.0);
+    }
+    parent
+}
+
+/// A sample's name as part of a file name.
+fn file_part(name: &str) -> String {
+    let stem = name
+        .strip_suffix(".fcs")
+        .or_else(|| name.strip_suffix(".FCS"))
+        .unwrap_or(name);
+    let part: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(60)
+        .collect();
+    part.trim_matches(['_', '.']).to_owned()
+}
+
+/// `path` with `-suffix` before its extension.
+fn numbered(path: &Path, suffix: &str) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = match path.extension() {
+        Some(extension) => format!("{stem}-{suffix}.{}", extension.to_string_lossy()),
+        None => format!("{stem}-{suffix}"),
+    };
+    path.with_file_name(name)
+}
+
+/// The part of a page its items take, as left, top, right, bottom in
+/// points: what a tile of a grid shows.
+fn extent(scene: &Scene) -> Option<[f64; 4]> {
+    let mut bounds: Option<[f64; 4]> = None;
+    for item in &scene.items {
+        let [left, top, right, bottom] = match item {
+            SceneItem::Plot(plot) => {
+                let longest = plot
+                    .layers()
+                    .iter()
+                    .map(|layer| layer.label.chars().count())
+                    .max()
+                    .unwrap_or(0);
+                let legend = if plot.legend {
+                    24.0 + 5.5 * longest as f64
+                } else {
+                    0.0
+                };
+                [
+                    plot.x - 50.0,
+                    plot.y - 10.0,
+                    plot.x + (plot.width + 14.0).max(legend),
+                    plot.y + plot.height + below_box(plot),
+                ]
+            }
+            SceneItem::Text(text) => {
+                let lines = text.text.lines().count().max(1) as f64;
+                let longest = text
+                    .text
+                    .lines()
+                    .map(|line| line.chars().count())
+                    .max()
+                    .unwrap_or(0) as f64;
+                [
+                    text.x,
+                    text.y - text.size,
+                    text.x + longest * text.size * 0.62,
+                    text.y + text.size * 1.3 * lines,
+                ]
+            }
+        };
+        bounds = Some(match bounds {
+            Some([l, t, r, b]) => [l.min(left), t.min(top), r.max(right), b.max(bottom)],
+            None => [left, top, right, bottom],
+        });
+    }
+    let [left, top, right, bottom] = bounds?;
+    const PAD: f64 = 6.0;
+    let (left, top) = ((left - PAD).max(0.0), (top - PAD).max(0.0));
+    let (right, bottom) = ((right + PAD).min(scene.width), (bottom + PAD).min(scene.height));
+    (right > left && bottom > top).then_some([left, top, right, bottom])
+}
+
+/// A scene's items moved by `dx`, `dy` points.
+fn moved(items: Vec<SceneItem>, dx: f64, dy: f64) -> impl Iterator<Item = SceneItem> {
+    items.into_iter().map(move |item| match item {
+        SceneItem::Plot(mut plot) => {
+            plot.x += dx;
+            plot.y += dy;
+            SceneItem::Plot(plot)
+        }
+        SceneItem::Text(mut text) => {
+            text.x += dx;
+            text.y += dy;
+            SceneItem::Text(text)
+        }
+    })
+}
+
+fn checked_dpi(dpi: Option<f64>) -> Result<f64, AppError> {
+    let dpi = dpi.unwrap_or(EXPORT_DPI);
+    if dpi.is_finite() && DPI_RANGE.contains(&dpi) {
+        Ok(dpi)
+    } else {
+        Err(AppError::invalid(format!(
+            "An image has {} to {} dots per inch.",
+            DPI_RANGE.start(),
+            DPI_RANGE.end()
+        )))
+    }
+}
+
+fn checked_path(path: &Path) -> Result<PathBuf, AppError> {
+    let mut path = path.to_path_buf();
+    if path.as_os_str().is_empty() {
+        return Err(AppError::invalid("The image needs a file name."));
+    }
+    if path.extension().is_none() {
+        path.set_extension("png");
+    }
+    Ok(path)
+}
+
+/// Writes a scene to a PNG file and gives the image's size and the file's.
+///
+/// The image is written beside the target and moved into place when it is
+/// complete, so a failed export never leaves half a file under the name
+/// asked for.
+fn write_png(scene: &Scene, dpi: f64, path: &Path) -> Result<(Rendered, u64), AppError> {
+    let mut part = path.to_path_buf().into_os_string();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let io = |error: std::io::Error| {
+        AppError::new("io", format!("{} could not be written: {error}.", path.display()))
+    };
+    let written = (|| -> Result<Rendered, AppError> {
+        let mut out = BufWriter::new(File::create(&part).map_err(io)?);
+        let done = render_png(
+            scene,
+            Options {
+                dpi,
+                band_bytes: BAND_BYTES,
+            },
+            &mut out,
+        )
+        .map_err(render_error)?;
+        out.flush().map_err(io)?;
+        out.get_ref().sync_all().map_err(io)?;
+        Ok(done)
+    })();
+    let done = match written {
+        Ok(done) => done,
+        Err(error) => {
+            let _ = fs::remove_file(&part);
+            return Err(error);
+        }
+    };
+    if let Err(error) = fs::rename(&part, path) {
+        let _ = fs::remove_file(&part);
+        return Err(io(error));
+    }
+    Ok((done, fs::metadata(path).map_or(0, |meta| meta.len())))
 }
 
 /// Every layout of the workspace by id.
@@ -524,7 +792,15 @@ impl Session {
                 "A layout's picture is drawn at 0.25 to 4 pixels per point.",
             ));
         }
-        let (scene, warnings) = self.layout_scene(&layout);
+        let layout = match arguments.sample {
+            Some(sample) => {
+                let target = self.sampled(sample)?;
+                self.iterated(&layout, &target, &mut BTreeMap::new())
+            }
+            None => (layout, Vec::new()),
+        };
+        let (scene, mut warnings) = self.layout_scene(&layout.0);
+        warnings.splice(0..0, layout.1);
         let mut data = Vec::new();
         let done = render_png(
             &scene,
@@ -548,65 +824,184 @@ impl Session {
     }
 
     /// Writes a layout to a PNG file.
-    ///
-    /// The image is written beside the target and moved into place when it
-    /// is complete, so a failed export never leaves half a file under the
-    /// name asked for.
     pub fn export_layout(&self, arguments: &ExportArgs) -> Result<ExportReport, AppError> {
         let layout = self.layout(arguments.id)?;
-        let dpi = arguments.dpi.unwrap_or(EXPORT_DPI);
-        if !(dpi.is_finite() && DPI_RANGE.contains(&dpi)) {
-            return Err(AppError::invalid(format!(
-                "An image has {} to {} dots per inch.",
-                DPI_RANGE.start(),
-                DPI_RANGE.end()
-            )));
-        }
-        let mut path = arguments.path.clone();
-        if path.as_os_str().is_empty() {
-            return Err(AppError::invalid("The image needs a file name."));
-        }
-        if path.extension().is_none() {
-            path.set_extension("png");
-        }
+        let dpi = checked_dpi(arguments.dpi)?;
+        let path = checked_path(&arguments.path)?;
         let (scene, warnings) = self.layout_scene(&layout);
-        let mut part = path.clone().into_os_string();
-        part.push(".part");
-        let part = PathBuf::from(part);
-        let io = |error: std::io::Error| {
-            AppError::new("io", format!("{} could not be written: {error}.", path.display()))
-        };
-        let written = (|| -> Result<flowgo_layout::Rendered, AppError> {
-            let mut out = BufWriter::new(File::create(&part).map_err(io)?);
-            let done = render_png(
-                &scene,
-                Options {
-                    dpi,
-                    band_bytes: BAND_BYTES,
-                },
-                &mut out,
-            )
-            .map_err(render_error)?;
-            out.flush().map_err(io)?;
-            out.get_ref().sync_all().map_err(io)?;
-            Ok(done)
-        })();
-        let done = match written {
-            Ok(done) => done,
-            Err(error) => {
-                let _ = fs::remove_file(&part);
-                return Err(error);
-            }
-        };
-        if let Err(error) = fs::rename(&part, &path) {
-            let _ = fs::remove_file(&part);
-            return Err(io(error));
-        }
+        let (done, bytes) = write_png(&scene, dpi, &path)?;
         Ok(ExportReport {
-            bytes: fs::metadata(&path).map_or(0, |meta| meta.len()),
+            bytes,
             path,
             width: done.width,
             height: done.height,
+            warnings,
+        })
+    }
+
+    /// The layout as a batch shows it for one sample: every layer that is
+    /// not a control is on `target`, with the population that has the same
+    /// path of names there. `templates` keeps the layout's own samples
+    /// between pages. A layer whose population `target` lacks is left
+    /// out of the page and named in the second result.
+    fn iterated(
+        &self,
+        layout: &LayoutRecord,
+        target: &Sampled,
+        templates: &mut BTreeMap<u64, Option<Sampled>>,
+    ) -> (LayoutRecord, Vec<String>) {
+        let mut missing = Vec::new();
+        let mut page = layout.clone();
+        for item in &mut page.items {
+            let ItemKind::Plot(plot) = &mut item.kind else {
+                continue;
+            };
+            plot.layers.retain_mut(|layer| {
+                if layer.control || layer.sample == target.id {
+                    return true;
+                }
+                if let Some(population) = layer.population {
+                    let template = templates
+                        .entry(layer.sample)
+                        .or_insert_with(|| self.sampled(layer.sample).ok());
+                    let path = template
+                        .as_ref()
+                        .and_then(|template| name_path(template, population));
+                    match path.as_ref().and_then(|path| at_name_path(target, path)) {
+                        Some(found) => layer.population = Some(found),
+                        None => {
+                            missing.push(match path {
+                                Some(path) => format!(
+                                    "{} has no population {}, which the layout shows.",
+                                    target.record.name,
+                                    path.join("/")
+                                ),
+                                None => "A population the layout shows is no longer in its sample's gates."
+                                    .to_owned(),
+                            });
+                            return false;
+                        }
+                    }
+                }
+                layer.sample = target.id;
+                true
+            });
+        }
+        (page, missing)
+    }
+
+    /// Repeats a layout over the samples of a group and writes the result
+    /// as PNG files: a page per sample, or sheets of tiles.
+    ///
+    /// One page (or one sheet) is counted, drawn and written before the
+    /// next is begun, so the batch takes the memory of its largest image's
+    /// bins and one band of pixels, however many samples the group has.
+    pub fn batch_layout(&self, arguments: &BatchArgs) -> Result<BatchReport, AppError> {
+        let layout = self.layout(arguments.id)?;
+        let dpi = checked_dpi(arguments.dpi)?;
+        let path = checked_path(&arguments.path)?;
+        let columns = arguments.columns.unwrap_or(1);
+        if !(1..=24).contains(&columns) {
+            return Err(AppError::invalid("A grid has 1 to 24 tiles in a row."));
+        }
+        let group = self
+            .groups()?
+            .into_iter()
+            .find(|group| group.id == arguments.group)
+            .ok_or_else(|| AppError::not_found(format!("The workspace has no group {}.", arguments.group)))?;
+        if group.members.is_empty() {
+            return Err(AppError::invalid(format!(
+                "The group {} has no samples to repeat the layout over.",
+                group.name
+            )));
+        }
+        if !layout.items.iter().any(|item| match &item.kind {
+            ItemKind::Plot(plot) => plot.layers.iter().any(|layer| !layer.control),
+            ItemKind::Text(_) => false,
+        }) {
+            return Err(AppError::invalid(
+                "The layout has no layer to repeat: add a plot with a population that is not a control.",
+            ));
+        }
+
+        let mut templates = BTreeMap::new();
+        let mut warnings: Vec<String> = Vec::new();
+        let mut warn = |new: Vec<String>| {
+            for warning in new {
+                if warnings.len() < BATCH_WARNINGS && !warnings.contains(&warning) {
+                    warnings.push(warning);
+                }
+            }
+        };
+        let mut files = Vec::new();
+        let mut file = |scene: &Scene, path: PathBuf| -> Result<(), AppError> {
+            let (done, bytes) = write_png(scene, dpi, &path)?;
+            files.push(BatchFile {
+                path,
+                width: done.width,
+                height: done.height,
+                bytes,
+            });
+            Ok(())
+        };
+        let mut page_of = |sample: u64| -> Result<(String, Scene), AppError> {
+            let target = self.sampled(sample)?;
+            let (page, missing) = self.iterated(&layout, &target, &mut templates);
+            let (scene, new) = self.layout_scene(&page);
+            warn(missing);
+            warn(new);
+            Ok((target.record.name.clone(), scene))
+        };
+        let digits = group.members.len().to_string().len();
+
+        match arguments.arrange {
+            Arrange::Pages => {
+                for (at, sample) in group.members.iter().enumerate() {
+                    let (name, scene) = page_of(*sample)?;
+                    let suffix = format!("{:0digits$}-{}", at + 1, file_part(&name));
+                    file(&scene, numbered(&path, suffix.trim_end_matches('-')))?;
+                }
+            }
+            Arrange::Grid => {
+                // The tile is measured on the first sample's page; every
+                // page has the same items in the same places.
+                let (_, first) = page_of(group.members[0])?;
+                let [left, top, right, bottom] = extent(&first)
+                    .ok_or_else(|| AppError::invalid("The layout has nothing on its page to draw."))?;
+                drop(first);
+                let (tile_width, tile_height) = (right - left, bottom - top);
+                let rows_per_sheet =
+                    ((f64::from(MAX_PIXELS) * 72.0 / dpi / tile_height).floor() as usize).max(1);
+                let per_sheet = rows_per_sheet * columns as usize;
+                let sheets = group.members.len().div_ceil(per_sheet);
+                for (sheet, members) in group.members.chunks(per_sheet).enumerate() {
+                    let rows = members.len().div_ceil(columns as usize);
+                    let mut scene = Scene {
+                        width: tile_width * f64::from(columns.min(members.len() as u32)),
+                        height: tile_height * rows as f64,
+                        items: Vec::new(),
+                    };
+                    for (at, sample) in members.iter().enumerate() {
+                        let (_, page) = page_of(*sample)?;
+                        let (column, row) = (at % columns as usize, at / columns as usize);
+                        scene.items.extend(moved(
+                            page.items,
+                            tile_width * column as f64 - left,
+                            tile_height * row as f64 - top,
+                        ));
+                    }
+                    let target = if sheets == 1 {
+                        path.clone()
+                    } else {
+                        numbered(&path, &format!("{:0w$}", sheet + 1, w = sheets.to_string().len()))
+                    };
+                    file(&scene, target)?;
+                }
+            }
+        }
+        Ok(BatchReport {
+            files,
+            samples: group.members.len(),
             warnings,
         })
     }

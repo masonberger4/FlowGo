@@ -378,3 +378,45 @@
   margin: 4px 12px 0;
   color: var(--danger);
 }
+
+/* ---- batch over a group ---- */
+
+.layouts-batch {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 30px;
+  color: var(--text-soft);
+}
+
+.layouts-batch input[type="number"] {
+  width: 56px;
+}
+
+.layouts-batch-hint {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.layouts-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.layouts-step-name {
+  min-width: 120px;
+  max-width: 320px;
+  color: var(--text);
+  text-align: center;
+}
+
+.layout-layer-control {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-soft);
+}

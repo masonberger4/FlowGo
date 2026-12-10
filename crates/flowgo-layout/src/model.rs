@@ -78,6 +78,10 @@ pub struct Layer {
     /// names are shown.
     #[serde(default)]
     pub label: Option<String>,
+    /// Whether the layer stays on its own sample when the layout is
+    /// repeated over a group. FlowJo's "control" layer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub control: bool,
 }
 
 /// A plot on the page.
@@ -302,6 +306,7 @@ mod tests {
                 population: Some(9),
                 color: "#3b6fd4".to_owned(),
                 label: None,
+                control: false,
             }],
         }
     }

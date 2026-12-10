@@ -16,7 +16,7 @@ const ZOOMS = [0.5, 0.75, 1, 1.5, 2];
 export function LayoutsScreen() {
   const layouts = layoutStore(useStore());
   const state = useLayoutState(layouts);
-  const { workspace } = useAppState();
+  const { workspace, samples } = useAppState();
   const [zoom, setZoom] = useState(1);
   const [renaming, setRenaming] = useState<number | null>(null);
 
@@ -27,6 +27,9 @@ export function LayoutsScreen() {
 
   const layout = layouts.current();
   const item = layout?.items.find((entry) => entry.id === state.item) ?? null;
+  const group = layouts.batchGroup();
+  const batchSample = layouts.batchSample();
+  const batchName = samples.find((row) => row.id === batchSample)?.name ?? "";
   const warnings = state.picture && state.picture.layout === layout?.id ? state.picture.warnings : [];
 
   return (
@@ -73,6 +76,76 @@ export function LayoutsScreen() {
           <span>Export PNG</span>
         </button>
       </header>
+      <div className="layouts-batch" role="group" aria-label="Batch">
+        <label className="layouts-pick">
+          <span>Repeat over</span>
+          <select
+            aria-label="Group to repeat over"
+            value={state.batchGroup ?? ""}
+            disabled={!layout}
+            onChange={(event) => layouts.setBatchGroup(event.target.value === "" ? null : Number(event.target.value))}
+          >
+            <option value="">No group</option>
+            {state.groups.map((row) => (
+              <option key={row.id} value={row.id}>
+                {row.name} ({row.members.length})
+              </option>
+            ))}
+          </select>
+        </label>
+        {group === null ? (
+          <span className="layouts-batch-hint">
+            {state.groups.length === 0
+              ? "Make a group in the sample list to repeat a layout over its samples."
+              : "Pick a group to draw this layout once for each of its samples."}
+          </span>
+        ) : (
+          <>
+            <div className="layouts-step">
+              <button type="button" className="button quiet" aria-label="Previous sample" disabled={state.batchAt === 0} onClick={() => layouts.stepBatch(-1)}>
+                ‹
+              </button>
+              <span className="layouts-step-name clip" aria-live="polite" title={batchName}>
+                {group.members.length === 0 ? "No samples" : `${state.batchAt + 1} of ${group.members.length}: ${batchName}`}
+              </span>
+              <button
+                type="button"
+                className="button quiet"
+                aria-label="Next sample"
+                disabled={state.batchAt >= group.members.length - 1}
+                onClick={() => layouts.stepBatch(1)}
+              >
+                ›
+              </button>
+            </div>
+            <label className="layouts-pick">
+              <span>As</span>
+              <select aria-label="Batch arrangement" value={state.arrange} onChange={(event) => layouts.setArrange(event.target.value === "grid" ? "grid" : "pages")}>
+                <option value="pages">A page per sample</option>
+                <option value="grid">A grid of tiles</option>
+              </select>
+            </label>
+            {state.arrange === "grid" && (
+              <label className="layouts-pick">
+                <span>Across</span>
+                <input
+                  type="number"
+                  aria-label="Tiles in a row"
+                  min={1}
+                  max={24}
+                  value={state.columns}
+                  onChange={(event) => layouts.setColumns(Number(event.target.value))}
+                />
+              </label>
+            )}
+            <div className="layouts-space" />
+            <button type="button" className="button" disabled={!layout || group.members.length === 0} onClick={() => void layouts.exportBatch()}>
+              <ExportIcon />
+              <span>Export batch</span>
+            </button>
+          </>
+        )}
+      </div>
       <div className="layouts-body">
         <aside className="layouts-list">
           <div className="panel-head">

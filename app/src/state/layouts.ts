@@ -20,6 +20,8 @@ export interface Layer {
   color: string;
   /** The legend's text, when it is not the sample's and population's names. */
   label?: string | null;
+  /** The layer keeps its own sample when the layout is repeated over a group. */
+  control?: boolean;
 }
 
 /** A plot. Its box is the inner plot area, in points from the page's top left. */
@@ -83,6 +85,21 @@ export interface ExportReport {
   warnings: string[];
 }
 
+export type Arrange = "pages" | "grid";
+
+export interface BatchReport {
+  files: { path: string; width: number; height: number; bytes: number }[];
+  samples: number;
+  warnings: string[];
+}
+
+/** A group a layout can be repeated over. */
+export interface BatchGroup {
+  id: number;
+  name: string;
+  members: number[];
+}
+
 /** The picture of a layout's page, as the engine last drew it. */
 export interface Picture {
   layout: number;
@@ -104,6 +121,15 @@ export interface LayoutState {
   drawing: boolean;
   /** Dots per inch of the exported image. */
   dpi: number;
+  /** The workspace's groups. */
+  groups: BatchGroup[];
+  /** The group the layout is repeated over, when a batch is being set up. */
+  batchGroup: number | null;
+  /** Which of the group's samples the page shows, counted from 0. */
+  batchAt: number;
+  arrange: Arrange;
+  /** Tiles in a row of the grid. */
+  columns: number;
 }
 
 export const DPI_CHOICES = [72, 150, 300, 600] as const;
@@ -126,6 +152,11 @@ const START: LayoutState = {
   picture: null,
   drawing: false,
   dpi: 300,
+  groups: [],
+  batchGroup: null,
+  batchAt: 0,
+  arrange: "pages",
+  columns: 1,
 };
 
 /** An id no item of the layout has. */
@@ -239,10 +270,16 @@ export class LayoutStore {
     this.scales.clear();
     this.trees.clear();
     const asked = ++this.listAsked;
-    void this.main.host
-      .call<Layout[]>("layouts.list")
-      .then((layouts) => {
-        if (asked === this.listAsked) this.take(layouts, this.state.active);
+    void Promise.all([this.main.host.call<Layout[]>("layouts.list"), this.main.host.call<BatchGroup[]>("groups.list")])
+      .then(([layouts, groups]) => {
+        if (asked !== this.listAsked) return;
+        const group = groups.find((row) => row.id === this.state.batchGroup);
+        this.set({
+          groups,
+          batchGroup: group?.id ?? null,
+          batchAt: group ? Math.min(this.state.batchAt, Math.max(0, group.members.length - 1)) : 0,
+        });
+        this.take(layouts, this.state.active);
       })
       .catch((error: unknown) => {
         if (asked === this.listAsked) this.main.toast("error", errorMessage(error));
@@ -272,7 +309,8 @@ export class LayoutStore {
     }
     this.set({ drawing: true });
     try {
-      const bytes = await this.main.host.frame("layouts.render", { id, scale: PICTURE_SCALE });
+      const sample = this.batchSample();
+      const bytes = await this.main.host.frame("layouts.render", { id, scale: PICTURE_SCALE, ...(sample === null ? {} : { sample }) });
       if (asked !== this.drawAsked) return;
       const { header, data } = decodeFrame<PictureHeader>(bytes);
       if (header.kind !== "png") throw new Error("The page's picture is not a PNG.");
@@ -410,6 +448,60 @@ export class LayoutStore {
       this.trees.set(sample, tree);
     }
     return tree;
+  }
+
+  // ---- batch ----
+
+  /** The group the layout is being repeated over. */
+  batchGroup(): BatchGroup | null {
+    return this.state.groups.find((group) => group.id === this.state.batchGroup) ?? null;
+  }
+
+  /** The sample whose page of the batch is shown, when a batch is being set up. */
+  batchSample(): number | null {
+    return this.batchGroup()?.members[this.state.batchAt] ?? null;
+  }
+
+  /** Picks the group to repeat over, or none to show the layout as it is stored. */
+  setBatchGroup = (group: number | null): void => {
+    this.set({ batchGroup: group, batchAt: 0 });
+    void this.draw();
+  };
+
+  /** Shows the page of the next or the previous sample of the group. */
+  stepBatch = (by: number): void => {
+    const count = this.batchGroup()?.members.length ?? 0;
+    const at = Math.min(Math.max(this.state.batchAt + by, 0), Math.max(0, count - 1));
+    if (at === this.state.batchAt) return;
+    this.set({ batchAt: at });
+    void this.draw();
+  };
+
+  setArrange = (arrange: Arrange): void => this.set({ arrange });
+
+  setColumns = (columns: number): void => {
+    if (Number.isFinite(columns)) this.set({ columns: Math.min(24, Math.max(1, Math.round(columns))) });
+  };
+
+  /** Asks where to save, and writes the layout once for every sample of the group. */
+  async exportBatch(): Promise<void> {
+    const layout = this.current();
+    const group = this.batchGroup();
+    if (!layout || !group) return;
+    const { dpi, arrange, columns } = this.state;
+    const path = await this.main.host.pickSavePath({
+      title: arrange === "pages" ? "Export a PNG for every sample" : "Export the batch as a PNG",
+      defaultName: `${layout.name} ${group.name}.png`,
+      filters: [{ name: "PNG image", extensions: ["png"] }],
+    });
+    if (path === null) return;
+    await this.main.perform(`Exporting ${layout.name} over ${group.name}`, async () => {
+      const report = await this.main.host.call<BatchReport>("layouts.batch", { id: layout.id, group: group.id, path, dpi, arrange, columns });
+      const images = report.files.length === 1 ? "1 image" : `${report.files.length} images`;
+      const shown = report.files.slice(0, 3).map((file) => file.path);
+      if (report.files.length > shown.length) shown.push(`and ${report.files.length - shown.length} more beside them`);
+      this.main.toast("info", `Exported ${layout.name} for ${report.samples} samples of ${group.name}: ${images} at ${dpi} dpi.`, [...shown, ...report.warnings]);
+    });
   }
 
   // ---- export ----
