@@ -110,26 +110,163 @@ export interface Tick {
   label?: string;
 }
 
+/** An axis scale and its settings (crates/flowgo-app/src/gating.rs, `ScaleSpec`). */
+export type ScaleSpec =
+  | { type: "linear"; min: number; max: number }
+  | { type: "log"; offset: number; decades: number }
+  | { type: "biex"; pos: number; neg: number; width_basis: number; max_range: number }
+  | { type: "arcsinh"; t: number; m: number; a: number }
+  | { type: "logicle"; t: number; w: number; m: number; a: number }
+  | { type: "hyperlog"; t: number; w: number; m: number; a: number };
+
 export interface Axis {
+  /** The parameter's position in the sample. */
+  index: number;
   name: string;
   label?: string;
-  scale: string;
+  scale: ScaleSpec;
+  /** True when the scale is stored for the sample, false when it is FlowGo's default. */
+  stored: boolean;
+  /** The data values at the two ends of the axis. */
   min: number;
   max: number;
   ticks: Tick[];
+  /**
+   * The data value at evenly spaced positions from the start of the axis to
+   * its end. Values between two of them are found by a straight line, which
+   * is how the interface places a gate without knowing the scale.
+   */
+  curve: number[];
 }
 
-export interface DensityHeader {
-  kind: "density";
-  bins: [number, number];
+interface PlotHeader {
+  sample: number;
+  /** The population shown, or null for all events. */
+  population: number | null;
+  /** The workspace's revision the plot was made at. */
+  revision: number;
   /** Events in the sample. */
   events: number;
-  /** Events counted into the grid. */
+  /** Events counted: the population's events that have a value on every axis. */
   shown: number;
-  /** Of those, the events beyond an axis, which are counted on its edge. */
-  clipped: number;
   /** The largest count of any bin. */
   peak: number;
   x: Axis;
+}
+
+export interface GridHeader extends PlotHeader {
+  kind: "grid";
+  bins: [number, number];
   y: Axis;
+}
+
+export interface HistogramHeader extends PlotHeader {
+  kind: "histogram";
+  bins: [number];
+}
+
+/** The part of an axis inside a rectangle or range gate. A missing end has no limit. */
+export interface Span {
+  min?: number | null;
+  max?: number | null;
+  /** Whether events in the upper end's own bin are inside. True when left out. */
+  max_inclusive?: boolean;
+}
+
+/**
+ * The outline of a gate (crates/flowgo-app/src/gating.rs, `GateSpec`). `x`
+ * and `y` are positions of parameters in the sample. Polygons, rectangles
+ * and ranges are in data units; an ellipse is in grid units, 0 to 256 along
+ * each axis as drawn.
+ */
+export type GateSpec =
+  | { type: "polygon"; x: number; y: number; vertices: [number, number][] }
+  | { type: "rectangle"; x: number; y: number; x_range: Span; y_range: Span }
+  | { type: "ellipse"; x: number; y: number; foci: [[number, number], [number, number]]; distance: number }
+  | { type: "range"; x: number; range: Span }
+  /** Only for adding: it is stored as four rectangles. */
+  | { type: "quadrant"; x: number; y: number; split: [number, number] };
+
+export type PopulationKind = "polygon" | "rectangle" | "ellipse" | "range" | "not" | "and" | "or";
+
+/** One population of a sample's gating tree, with its count. */
+export interface PopulationRow {
+  id: number;
+  name: string;
+  /** The population it is gated from, or null for all events. */
+  parent: number | null;
+  kind: PopulationKind;
+  /** Null for a boolean rule, and for a gate on a parameter the sample lacks. */
+  gate: GateSpec | null;
+  inverted: boolean;
+  /** The names of the gate's parameters. */
+  parameters: string[];
+  operands?: number[];
+  /** Null when the population cannot be evaluated on this sample. */
+  count: number | null;
+  /** Percent of the parent's events. */
+  of_parent: number | null;
+  /** Percent of the sample's events. */
+  of_total: number | null;
+  /** Why the population cannot be evaluated on this sample. */
+  problem?: string;
+}
+
+/** The reply of `gates.tree`: parents come before their children. */
+export interface TreeReply {
+  sample: number;
+  events: number;
+  revision: number;
+  /** Why there are no counts, when the sample's events cannot be read. */
+  problem?: string;
+  populations: PopulationRow[];
+}
+
+/** The reply of every edit of gates or scales. */
+export interface GateReport {
+  done: boolean;
+  label: string | null;
+  /** The populations the step made, in order. */
+  ids: number[];
+  state: WorkspaceState;
+}
+
+/** One row of `scales.list`. */
+export interface ScaleRow {
+  index: number;
+  name: string;
+  label?: string;
+  scale: ScaleSpec;
+  stored: boolean;
+}
+
+export type StatName =
+  | "count"
+  | "freq_parent"
+  | "freq_grandparent"
+  | "freq_total"
+  | "freq_of"
+  | "mean"
+  | "geometric_mean"
+  | "median"
+  | "percentile"
+  | "mode"
+  | "sd"
+  | "cv"
+  | "robust_sd"
+  | "robust_cv"
+  | "mad"
+  | "mad_percent";
+
+/** One request of `stats.compute`, which answers `{ values }` in request order. */
+export interface StatSpec {
+  /** The population, or nothing for all events. */
+  population?: number | null;
+  stat: StatName;
+  /** The parameter's position, for a statistic of a parameter. */
+  parameter?: number;
+  /** 0 to 100, for `percentile`. */
+  percentile?: number;
+  /** The other population, for `freq_of`. */
+  of?: number;
 }

@@ -13,6 +13,9 @@
 //! * [`Evaluations`] keeps the latest evaluation of every sample that has
 //!   been looked at, charged to the same [`MemoryBudget`], and brings one
 //!   up to date after an edit by computing only what the edit changed.
+//! * The commands and the [`Model`] keep gates, scales and matrices in
+//!   the workspace file, where every edit can be undone. See
+//!   [Saving edits](#saving-edits).
 //!
 //! ```no_run
 //! use std::time::Duration;
@@ -61,18 +64,82 @@
 //! [`Evaluations::evaluate`] compute again exactly the gates on the
 //! parameters whose values changed, and the populations below them.
 //!
-//! # What is not here yet
+//! # Saving edits
 //!
-//! Saving gates, scales and matrices in the workspace file as undoable
-//! commands. The byte encoding of gates, rules, populations and scales is
-//! in `flowgo-gate` (`to_bytes` and `from_bytes`).
+//! Gates, axis scales and matrices live in the workspace file
+//! (`flowgo-journal`), one small object each, and change only through the
+//! commands of this crate, so every edit is on disk when it returns and
+//! can be undone:
+//!
+//! * [`AddPopulation`], [`SetRule`], [`RenamePopulation`] and
+//!   [`RemovePopulation`] edit one population of a sample's tree.
+//!   [`SetScale`] sets the axis scale of one parameter.
+//! * [`PutMatrix`], [`RemoveMatrix`] and [`AssignMatrix`] store matrices
+//!   and say which sample uses which.
+//! * [`CopyTree`] applies one sample's gates to others, [`RemoveTree`]
+//!   clears a sample, and [`Batch`] makes several commands one step.
+//!
+//! A stored gate names its parameters, not their positions, so it fits
+//! every sample that has parameters of those names ([`NamedRule`]).
+//!
+//! A [`Model`] is the file's gates, scales and matrices in memory. After
+//! a command, an undo or a redo it reads again what the step changed and
+//! names the samples to evaluate again:
+//!
+//! ```no_run
+//! use flowgo_analysis::{AddPopulation, Model, NamedRule, created_populations};
+//! use flowgo_gate::Gate;
+//! use flowgo_journal::WorkspaceFile;
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let mut file = WorkspaceFile::open("D:/experiment.flowgo")?;
+//! let mut model = Model::load(&file)?;
+//!
+//! // The sample's parameter names, in the sample's order.
+//! let names = vec!["FSC-A".to_owned(), "SSC-A".to_owned()];
+//! let outline = vec![[40_000.0, 20_000.0], [80_000.0, 20_000.0], [80_000.0, 60_000.0]];
+//! let add = AddPopulation {
+//!     tree: "7".into(), // the sample's id in the workspace
+//!     name: "Cells".into(),
+//!     parent: None,
+//!     rule: NamedRule::gate(Gate::polygon(0, 1, outline), &names)?,
+//! };
+//! if let Some(step) = file.execute(&add)? {
+//!     let cells = created_populations(&step)[0].1;
+//!     for tree in model.apply(&file, &step)?.trees {
+//!         let resolved = model.resolve(&tree, &names);
+//!         // resolved.tree and resolved.scales go to Evaluations::evaluate.
+//!         assert!(resolved.tree.get(cells).is_some() || resolved.unresolved.contains_key(&cells));
+//!     }
+//! }
+//! if let Some(step) = file.undo()? {
+//!     model.apply(&file, &step)?; // the population is gone again
+//! }
+//! # Ok(())
+//! # }
+//! ```
 //!
 //! [`MemoryBudget`]: flowgo_cache::MemoryBudget
 
+mod bytes;
+mod commands;
 mod error;
 mod evaluations;
+mod model;
 mod source;
+mod stored;
 
+pub use commands::{
+    AddPopulation, AssignMatrix, Batch, CopyTree, PutMatrix, RemoveMatrix, RemovePopulation, RemoveTree,
+    RenamePopulation, SetRule, SetScale,
+};
 pub use error::AnalysisError;
 pub use evaluations::{Evaluations, Held};
+pub use model::{Changes, Model, Resolved, TreeDef, Unresolved};
 pub use source::{CacheSource, gate_parameters, sample_parameters};
+pub use stored::{
+    MATRIX_KIND, MatrixId, NamedRule, POPULATION_KIND, SAMPLE_MATRIX_KIND, SCALE_KIND, StoredPopulation,
+    assignment_from_bytes, assignment_to_bytes, check_tree_key, created_matrices, created_populations,
+    matrix_from_bytes, matrix_key, matrix_to_bytes, parse_matrix_key, parse_population_key, parse_scale_key,
+    population_key, scale_key,
+};

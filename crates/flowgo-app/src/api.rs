@@ -21,7 +21,19 @@
 //! | `history.undo` | | `StepReport` |
 //! | `history.redo` | | `StepReport` |
 //! | `history.list` | `limit` (optional) | list of [`HistoryRow`](crate::HistoryRow) |
-//! | `plot.density` | `sample`, `x`, `y`, `bins` (optional) | [`Frame`] |
+//! | `gates.tree` | `sample` | [`TreeReply`](crate::TreeReply) |
+//! | `gates.add` | [`AddGate`](crate::analysis::AddGate) | [`GateReport`](crate::GateReport) |
+//! | `gates.edit` | [`EditGates`](crate::analysis::EditGates) | `GateReport` |
+//! | `gates.rename` | [`RenameGate`](crate::analysis::RenameGate) | `GateReport` |
+//! | `gates.remove` | [`RemoveGates`](crate::analysis::RemoveGates) | `GateReport` |
+//! | `gates.copy` | [`CopyGates`](crate::analysis::CopyGates) | `GateReport` |
+//! | `scales.list` | `sample` | list of [`ScaleRow`](crate::ScaleRow) |
+//! | `scales.set` | [`SetAxisScale`](crate::analysis::SetAxisScale) | `GateReport` |
+//! | `plot.frame` | [`PlotArgs`](crate::analysis::PlotArgs) | [`Frame`] |
+//! | `stats.compute` | [`StatArgs`](crate::analysis::StatArgs) | [`StatReply`](crate::analysis::StatReply) |
+//!
+//! Gates, scales and statistics name a parameter by its position in the
+//! sample, counted from 0, as `panel.get` lists them.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -70,12 +82,8 @@ struct HistoryArgs {
 }
 
 #[derive(Deserialize)]
-struct DensityArgs {
+struct SampleArgs {
     sample: u64,
-    x: usize,
-    y: usize,
-    #[serde(default)]
-    bins: Option<u32>,
 }
 
 fn args<T: DeserializeOwned>(value: Value) -> Result<T, AppError> {
@@ -122,15 +130,16 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "history.undo" => json(session.undo()?),
         "history.redo" => json(session.redo()?),
         "history.list" => json(session.history(args::<HistoryArgs>(arguments)?.limit.unwrap_or(100))?),
-        "plot.density" => {
-            let a: DensityArgs = args(arguments)?;
-            Ok(Reply::Frame(session.density(
-                a.sample,
-                a.x,
-                a.y,
-                a.bins.unwrap_or(256),
-            )?))
-        }
+        "gates.tree" => json(session.gate_tree(args::<SampleArgs>(arguments)?.sample)?),
+        "gates.add" => json(session.add_gate(args(arguments)?)?),
+        "gates.edit" => json(session.edit_gates(args(arguments)?)?),
+        "gates.rename" => json(session.rename_gate(args(arguments)?)?),
+        "gates.remove" => json(session.remove_gates(args(arguments)?)?),
+        "gates.copy" => json(session.copy_gates(args(arguments)?)?),
+        "scales.list" => json(session.scales(args::<SampleArgs>(arguments)?.sample)?),
+        "scales.set" => json(session.set_scale(args(arguments)?)?),
+        "plot.frame" => Ok(Reply::Frame(session.plot_frame(&args(arguments)?)?)),
+        "stats.compute" => json(session.statistics(&args(arguments)?)?),
         other => Err(AppError::invalid(format!("FlowGo has no command named {other}."))),
     }
 }

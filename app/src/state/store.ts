@@ -7,12 +7,17 @@ import {
   type AddReport,
   type AppInfo,
   errorMessage,
+  type GateReport,
+  type GateSpec,
   type MemoryReport,
   type SampleRow,
+  type ScaleSpec,
   type StepReport,
+  type TreeReply,
   type WorkspaceState,
 } from "../engine/types";
 import type { Host } from "../host";
+import { findPath, pathOf } from "./tree";
 
 export interface Toast {
   id: number;
@@ -33,6 +38,12 @@ export interface AppState {
   selected: ReadonlySet<number>;
   /** The sample the plot shows. */
   focus: number | null;
+  /** The gating tree of the sample in focus, with its counts. */
+  tree: TreeReply | null;
+  /** The population whose events the plot shows. Null is all events. */
+  view: number | null;
+  /** The population picked in the gating tree or on the plot. */
+  picked: number | null;
   /** What the engine is doing, when it takes long enough to say. */
   busy: string | null;
   toasts: Toast[];
@@ -67,6 +78,9 @@ export class Store {
     samples: [],
     selected: new Set(),
     focus: null,
+    tree: null,
+    view: null,
+    picked: null,
     busy: null,
     toasts: [],
     memory: null,
@@ -74,6 +88,8 @@ export class Store {
   };
   private listeners = new Set<() => void>();
   private nextToast = 1;
+  /** Counts the gating trees asked for, so a late answer is not shown. */
+  private treeAsked = 0;
 
   constructor(readonly host: Host) {}
 
@@ -138,6 +154,35 @@ export class Store {
     const focus = sameFile && this.state.focus !== null && ids.has(this.state.focus) ? this.state.focus : null;
     this.set({ workspace, samples, selected, focus });
     this.host.setTitle(workspace.name ? `${workspace.name} - FlowGo` : "FlowGo");
+    await this.loadTree();
+  }
+
+  /**
+   * Loads the gating tree of the sample in focus. The populations shown and
+   * picked are kept by their names, since each sample has ids of its own:
+   * stepping through a plate stays on "Cells / Singlets".
+   */
+  private async loadTree(): Promise<void> {
+    const asked = ++this.treeAsked;
+    const { focus, tree: before, view, picked } = this.state;
+    if (focus === null) {
+      this.set({ tree: null, view: null, picked: null });
+      return;
+    }
+    let tree: TreeReply;
+    try {
+      tree = await this.host.call<TreeReply>("gates.tree", { sample: focus });
+    } catch (error) {
+      if (asked === this.treeAsked) {
+        this.set({ tree: null, view: null, picked: null });
+        this.toast("error", errorMessage(error));
+      }
+      return;
+    }
+    if (asked !== this.treeAsked) return;
+    const keep = (id: number | null) =>
+      id === null || before === null ? null : findPath(tree.populations, pathOf(before.populations, id));
+    this.set({ tree, view: keep(view), picked: keep(picked) });
   }
 
   private async reload(): Promise<void> {
@@ -243,6 +288,7 @@ export class Store {
         // Show the first new sample, so there is something to look at.
         const first = report.added[0] ?? null;
         this.set({ selected: new Set(first === null ? [] : [first]), focus: first });
+        await this.loadTree();
       }
       const skipped = report.skipped.map((entry) => `${entry.path}: ${entry.reason}`);
       if (added === 0 && skipped.length === 0) {
@@ -289,6 +335,79 @@ export class Store {
     });
   }
 
+  // ---- gates and scales ----
+
+  /** Runs one edit of gates or scales and shows what it changed. */
+  private edit(command: string, args: Record<string, unknown>): Promise<GateReport | null> {
+    let report: GateReport | null = null;
+    return this.run(null, async () => {
+      report = await this.host.call<GateReport>(command, args);
+      await this.follow(report.state);
+    }).then(() => report);
+  }
+
+  /**
+   * Adds a gate to the sample in focus, on the population the plot shows.
+   * Resolves to the ids of the new populations: four for a quadrant, none
+   * when the gate was refused.
+   */
+  async addGate(gate: GateSpec, name?: string): Promise<number[]> {
+    const { focus, view } = this.state;
+    if (focus === null) return [];
+    const report = await this.edit("gates.add", { sample: focus, name, parent: view, gate });
+    const ids = report?.ids ?? [];
+    if (ids.length === 1) this.set({ picked: ids[0] ?? null });
+    return ids;
+  }
+
+  /**
+   * Changes outlines of gates of the sample in focus, as one step of undo.
+   * `nudge` is for small changes in a row, which are one step together.
+   */
+  async editGates(edits: { id: number; gate: GateSpec }[], nudge = false): Promise<void> {
+    const { focus } = this.state;
+    if (focus === null || edits.length === 0) return;
+    await this.edit("gates.edit", { sample: focus, edits, nudge });
+  }
+
+  async renameGate(id: number, name: string): Promise<void> {
+    const { focus } = this.state;
+    if (focus !== null) await this.edit("gates.rename", { sample: focus, id, name });
+  }
+
+  /** Removes populations of the sample in focus, each with what is gated from it. */
+  async removeGates(ids: number[]): Promise<void> {
+    const { focus } = this.state;
+    if (focus !== null && ids.length > 0) await this.edit("gates.remove", { sample: focus, ids });
+  }
+
+  /** Copies the gates and scales of the sample in focus to every other sample. */
+  async copyGates(): Promise<void> {
+    const { focus, samples } = this.state;
+    if (focus === null) return;
+    const report = await this.edit("gates.copy", { from: focus });
+    if (report?.done) this.toast("info", `Applied these gates to ${plural(samples.length - 1, "other sample", "other samples")}.`);
+  }
+
+  /**
+   * Sets the axis scale of a parameter of the sample in focus, or of every
+   * sample that has the parameter. Null goes back to FlowGo's default.
+   */
+  async setScale(parameter: number, scale: ScaleSpec | null, all = false, nudge = false): Promise<void> {
+    const { focus } = this.state;
+    if (focus !== null) await this.edit("scales.set", { sample: focus, parameter, scale, all, nudge });
+  }
+
+  /** Shows the events of a population in the plot. Null is all events. */
+  showPopulation(id: number | null): void {
+    this.set({ view: id });
+  }
+
+  /** Picks a population, in the gating tree or on the plot. */
+  pickPopulation(id: number | null): void {
+    this.set({ picked: id });
+  }
+
   // ---- selection ----
 
   /**
@@ -302,6 +421,7 @@ export class Store {
       if (next.has(id)) next.delete(id);
       else next.add(id);
       this.set({ selected: next, focus: next.has(id) ? id : (focus !== id ? focus : null) });
+      if (this.state.focus !== focus) void this.loadTree();
     } else if (mode === "range" && focus !== null && order.includes(focus)) {
       const from = order.indexOf(focus);
       const to = order.indexOf(id);
@@ -309,6 +429,7 @@ export class Store {
       this.set({ selected: new Set(order.slice(low, high + 1)) });
     } else {
       this.set({ selected: new Set([id]), focus: id });
+      if (id !== focus) void this.loadTree();
     }
   }
 
