@@ -312,19 +312,7 @@ impl Command for ImportWorkspace {
             let tree = id.to_string();
             edit.put(SAMPLE_KIND, &tree, &serde_json::to_vec(&sample.item.sample)?)?;
 
-            // A population names its parent and operands by their place in
-            // FlowJo's list; each gets its id here, a parent before its
-            // children. One whose parent or operand was left out is left
-            // out too.
-            let mut ids: BTreeMap<usize, PopulationId> = BTreeMap::new();
-            for (index, draft) in &sample.populations {
-                let Some(stored) = draft.stored(|at| ids.get(&at).copied()) else {
-                    continue;
-                };
-                let made = PopulationId(edit.new_id());
-                edit.put(POPULATION_KIND, &population_key(&tree, made), &stored.to_bytes())?;
-                ids.insert(*index, made);
-            }
+            let ids = put_populations(edit, &tree, &sample.populations)?;
             for (parameter, scale) in &sample.scales {
                 edit.put(SCALE_KIND, &scale_key(&tree, parameter), &scale.to_bytes())?;
             }
@@ -357,6 +345,31 @@ impl Command for ImportWorkspace {
         }
         Ok(())
     }
+}
+
+/// Writes the populations of one tree, each under a new id, and returns
+/// the id each place in FlowJo's list was given.
+///
+/// A population names its parent and operands by their place in that
+/// list; a parent comes before its children, so each has its id by the
+/// time it is named. One whose parent or operand was left out is left out
+/// too. `tree` is a sample's id, or any other key of a
+/// `flowgo_analysis` tree.
+pub(crate) fn put_populations(
+    edit: &mut Edit<'_>,
+    tree: &str,
+    populations: &[(usize, StoredDraft)],
+) -> Result<BTreeMap<usize, PopulationId>, CommandError> {
+    let mut ids: BTreeMap<usize, PopulationId> = BTreeMap::new();
+    for (index, draft) in populations {
+        let Some(stored) = draft.stored(|at| ids.get(&at).copied()) else {
+            continue;
+        };
+        let made = PopulationId(edit.new_id());
+        edit.put(POPULATION_KIND, &population_key(tree, made), &stored.to_bytes())?;
+        ids.insert(*index, made);
+    }
+    Ok(ids)
 }
 
 /// What the import stores for one sample of a FlowJo workspace.

@@ -569,69 +569,17 @@ impl Writer<'_> {
             }
         }
 
-        let mut nodes: Vec<PopulationNode> = Vec::new();
-        let mut place_of: BTreeMap<PopulationId, usize> = BTreeMap::new();
-        let mut rules = Vec::new();
-        for (population, now) in def.into_iter().flat_map(TreeDef::populations) {
-            let parent = match now.parent {
-                Some(parent) => match place_of.get(&parent) {
-                    Some(at) => Some(*at),
-                    None => continue,
-                },
-                None => None,
-            };
-            place_of.insert(population, nodes.len());
-            rules.push((nodes.len(), population, now));
-            nodes.push(PopulationNode {
-                name: now.name.clone(),
-                parent,
-                kind: PopulationKind::Other(String::new()),
-                count: None,
-                attributes: Vec::new(),
-                statistics: Vec::new(),
-                span: Span::default(),
-                spans: NodeSpans::default(),
-            });
-        }
-        let counts = if nodes.is_empty() {
-            HashMap::new()
-        } else {
+        let counts = if def.is_some_and(|def| def.populations().next().is_some()) {
             self.counts(id, &record.name)
+        } else {
+            HashMap::new()
         };
-        let mut unwritten = Vec::new();
-        for (at, population, now) in rules {
-            nodes[at].count = counts.get(&population.0).copied();
-            match kind_of(&now.rule, None, |other| {
-                place_of.get(&other).map(|at| path(&nodes, *at))
-            }) {
-                Ok(kind) => nodes[at].kind = kind,
-                Err(why) => {
-                    self.notes.push(format!(
-                        "{}: the population {} is not written, because {why}.",
-                        record.name, now.name
-                    ));
-                    unwritten.push(at);
-                }
-            }
-        }
-        if !unwritten.is_empty() {
-            // Taken out together with everything gated from them.
-            let mut gone = vec![false; nodes.len()];
-            for at in 0..nodes.len() {
-                gone[at] = unwritten.contains(&at) || nodes[at].parent.is_some_and(|parent| gone[parent]);
-            }
-            let mut place = vec![None; nodes.len()];
-            let mut kept = Vec::new();
-            for (at, node) in nodes.into_iter().enumerate() {
-                if !gone[at] {
-                    place[at] = Some(kept.len());
-                    kept.push(node);
-                }
-            }
-            for node in &mut kept {
-                node.parent = node.parent.and_then(|parent| place[parent]);
-            }
-            nodes = kept;
+        let (nodes, unwritten) = def.map(|def| nodes_of(def, &counts)).unwrap_or_default();
+        for (name, why) in unwritten {
+            self.notes.push(format!(
+                "{}: the population {name} is not written, because {why}.",
+                record.name
+            ));
         }
 
         self.new_files.insert(wsp_id.clone(), record.path.clone());
@@ -653,6 +601,72 @@ impl Writer<'_> {
             ..Sample::default()
         })
     }
+}
+
+/// The populations of a stored tree as FlowJo's, a parent before its
+/// children, with the counts `counts` gives by population id. Also the
+/// populations that cannot be written, by name, each with the reason; the
+/// populations gated from one of those are left out with it.
+pub(crate) fn nodes_of(
+    def: &TreeDef,
+    counts: &HashMap<u64, u64>,
+) -> (Vec<PopulationNode>, Vec<(String, String)>) {
+    let mut nodes: Vec<PopulationNode> = Vec::new();
+    let mut place_of: BTreeMap<PopulationId, usize> = BTreeMap::new();
+    let mut rules = Vec::new();
+    for (population, now) in def.populations() {
+        let parent = match now.parent {
+            Some(parent) => match place_of.get(&parent) {
+                Some(at) => Some(*at),
+                None => continue,
+            },
+            None => None,
+        };
+        place_of.insert(population, nodes.len());
+        rules.push((nodes.len(), now));
+        nodes.push(PopulationNode {
+            name: now.name.clone(),
+            parent,
+            kind: PopulationKind::Other(String::new()),
+            count: counts.get(&population.0).copied(),
+            attributes: Vec::new(),
+            statistics: Vec::new(),
+            span: Span::default(),
+            spans: NodeSpans::default(),
+        });
+    }
+    let mut unwritten = Vec::new();
+    let mut gone = vec![false; nodes.len()];
+    for (at, now) in rules {
+        match kind_of(&now.rule, None, |other| {
+            place_of.get(&other).map(|at| path(&nodes, *at))
+        }) {
+            Ok(kind) => nodes[at].kind = kind,
+            Err(why) => {
+                unwritten.push((now.name.clone(), why));
+                gone[at] = true;
+            }
+        }
+    }
+    if !unwritten.is_empty() {
+        // Taken out together with everything gated from them.
+        for at in 0..nodes.len() {
+            gone[at] = gone[at] || nodes[at].parent.is_some_and(|parent| gone[parent]);
+        }
+        let mut place = vec![None; nodes.len()];
+        let mut kept = Vec::new();
+        for (at, node) in nodes.into_iter().enumerate() {
+            if !gone[at] {
+                place[at] = Some(kept.len());
+                kept.push(node);
+            }
+        }
+        for node in &mut kept {
+            node.parent = node.parent.and_then(|parent| place[parent]);
+        }
+        nodes = kept;
+    }
+    (nodes, unwritten)
 }
 
 /// A `sampleID` no sample of the workspace has: one more than the largest
