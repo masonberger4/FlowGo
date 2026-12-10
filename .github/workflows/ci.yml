@@ -57,7 +57,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: browser-test-report
           path: |
@@ -91,10 +91,18 @@ jobs:
       # Tauri twice; the release build below compiles it.
       - run: cargo test --workspace --exclude flowgo-desktop
       - run: cargo clippy -p flowgo-desktop --all-targets -- -D warnings
+      # In December the installer carries the holiday icon; a build made from
+      # 1 January on has the regular one again.
       - name: Build the installer
-        run: npx tauri build
+        shell: pwsh
+        run: |
+          if ((Get-Date).ToUniversalTime().Month -eq 12) {
+            npx tauri build --config src-tauri/tauri.holiday.conf.json
+          } else {
+            npx tauri build
+          }
         working-directory: app
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: FlowGo-windows-installer
           path: target/release/bundle/nsis/*.exe

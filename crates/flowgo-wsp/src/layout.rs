@@ -45,6 +45,11 @@
 //! [`new_text`] and [`update_text`] read, make and change one; what was
 //! measured of it is in the notes of the `text` module's source.
 //!
+//! FlowJo 10 opened a workspace whose plots this module made and
+//! resized, and drew them at the sizes written: a plot FlowJo had saved,
+//! resized here to 240 by 180 points and another to 180 by 240, measured
+//! on FlowJo's screen at 72 pixels to the inch.
+//!
 //! The points count from the corner of the area FlowJo prints, which
 //! `PrintLayout` keeps as `imageableX` and `imageableY` inside the sheet
 //! (72 points in every layout seen), not from the corner of the sheet.
@@ -53,9 +58,8 @@
 //!
 //! What `sampleGMID` counts is not known: a new layer gets the place its
 //! caller gives. Fractions of a point are rounded, since FlowJo wrote
-//! none. FlowJo has not opened a plot that this module resized, only the
-//! other way round. What FlowJo calls a shape, an image or a table on a
-//! layout is not known, so those cannot be written.
+//! none. What FlowJo calls a shape, an image or a table on a layout is
+//! not known, so those cannot be written.
 //!
 //! [`Workspace::sections`]: crate::Workspace::sections
 

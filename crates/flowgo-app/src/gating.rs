@@ -319,6 +319,19 @@ pub enum GateSpec {
         /// The split point, `[x, y]` in data units.
         split: [f64; 2],
     },
+    /// Two halves split across parameter `x` at `split`. Only for adding
+    /// gates: it is stored as two range gates on a histogram (`y` is none),
+    /// or as two rectangles open along `y` on a plot of two parameters, as
+    /// FlowJo's bisector tool makes two adjacent range gates.
+    Bisector {
+        /// The parameter that is split.
+        x: usize,
+        /// The plot's other parameter, if it has one.
+        #[serde(default)]
+        y: Option<usize>,
+        /// Where the halves meet, in data units of `x`.
+        split: f64,
+    },
 }
 
 impl GateSpec {
@@ -405,6 +418,11 @@ impl GateSpec {
                     "Quadrants are four gates. Change each one, or add them together.",
                 ));
             }
+            GateSpec::Bisector { .. } => {
+                return Err(AppError::invalid(
+                    "A bisector is two gates. Change each one, or add them together.",
+                ));
+            }
         })
     }
 
@@ -416,6 +434,7 @@ impl GateSpec {
             | GateSpec::Ellipse { x, y, .. }
             | GateSpec::Quadrant { x, y, .. } => (*x, Some(*y)),
             GateSpec::Range { x, .. } => (*x, None),
+            GateSpec::Bisector { x, y, .. } => (*x, *y),
         }
     }
 }

@@ -42,8 +42,8 @@ export interface PlotItem {
 }
 
 /**
- * A text; `x` and `y` are its top left corner. With a width it is a text box: its words wrap inside the box,
- * `TEXT_BOX_PADDING` in from its edges. Without one it is a line of text as long as its words.
+ * A text in its box, as FlowJo draws a text box; `x` and `y` are the box's top left corner. The words start
+ * `TEXT_BOX_PADDING` inside it and do not wrap: the box is drawn no smaller than they need (`textBox`).
  */
 export interface TextItem {
   id: number;
@@ -53,11 +53,13 @@ export interface TextItem {
   text: string;
   /** Points. */
   size: number;
-  /** The box, in points. */
+  /** The box, in points. It is drawn larger where the words need more. */
   width?: number | null;
   height?: number | null;
   /** `#rrggbb`. Black when absent. */
   color?: string | null;
+  /** The colour of the line around the box, `#rrggbb`. No line when absent. */
+  border?: string | null;
 }
 
 export type Item = PlotItem | TextItem;
@@ -149,12 +151,35 @@ export const LAYER_COLOURS = ["#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467
 const NEW_LAYERS = 12;
 /** The smallest plot the engine draws, in points. */
 export const MIN_PLOT = 24;
-/** The shortest side of a text box, in points. */
-export const MIN_TEXT_BOX = 12;
-/** The room between a text box's edge and its words, in points: FlowJo's. */
-export const TEXT_BOX_PADDING = 5;
-/** The distance from one line of a text to the next, in letter heights, as the engine draws it. */
-export const LINE_PITCH = 1.25;
+/** The room between a text box's edge and its words, in points, as FlowJo draws it. */
+export const TEXT_BOX_PADDING = 8;
+/** The height of a line of text, in letter heights, as FlowJo and the engine draw it. */
+export const TEXT_LINE_HEIGHT = 1.42;
+
+let ruler: CanvasRenderingContext2D | null = null;
+
+/** How wide a line of text is drawn, in points. The engine's font has the widths of Arial. */
+function textWidth(text: string, size: number): number {
+  if (typeof document !== "undefined") ruler ??= document.createElement("canvas").getContext("2d");
+  if (ruler === null) return text.length * size * 0.5;
+  ruler.font = `${size}px "Liberation Sans", Arial, Helvetica, sans-serif`;
+  return ruler.measureText(text).width;
+}
+
+/** The least box around a text's words, as the engine draws it: its width and height in points. */
+export function leastTextBox(text: Pick<TextItem, "text" | "size">): [number, number] {
+  const lines = text.text.split("\n");
+  // A line break at the very end starts no line, for the engine and for FlowJo's file.
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const wide = Math.max(0, ...lines.map((line) => textWidth(line, text.size)));
+  return [wide + 2 * TEXT_BOX_PADDING, lines.length * text.size * TEXT_LINE_HEIGHT + 2 * TEXT_BOX_PADDING];
+}
+
+/** The size a text's box is drawn at: the one it holds, or what its words need where that is more. */
+export function textBox(text: TextItem): { width: number; height: number } {
+  const [wide, tall] = leastTextBox(text);
+  return { width: Math.max(text.width ?? 0, wide), height: Math.max(text.height ?? 0, tall) };
+}
 /** Pixels of the page's picture per point, for a sharp page on any screen. */
 const PICTURE_SCALE = 2;
 
@@ -224,7 +249,7 @@ function freePlace(layout: Layout, height: number): { x: number; y: number } {
   let below = 54;
   for (const item of layout.items) {
     // A plot's axis text and legend hang below its box.
-    const bottom = item.kind === "plot" ? item.y + item.height + 40 + (item.legend ? 11 * item.layers.length : 0) : item.y;
+    const bottom = item.kind === "plot" ? item.y + item.height + 40 + (item.legend ? 11 * item.layers.length : 0) : item.y + textBox(item).height;
     below = Math.max(below, bottom + 18);
   }
   return { x: 72, y: below + height > layout.page.height - 36 ? 54 : below };
@@ -424,7 +449,8 @@ export class LayoutStore {
     const width = 180;
     const height = 40;
     const place = freePlace(layout, height + 10);
-    const text: TextItem = { id, kind: "text", x: place.x, y: place.y, text: "Text", size: 14, width, height };
+    // A new text box has a black line around it, as FlowJo's has.
+    const text: TextItem = { id, kind: "text", x: place.x, y: place.y, text: "Text", size: 14, width, height, border: "#000000" };
     if (await this.store({ ...layout, items: [...layout.items, text] }, "Add text to layout")) this.set({ item: id });
   }
 

@@ -83,8 +83,8 @@ test("saves a workspace with a gate for FlowJo", async ({ page }) => {
           x_param: "FSC-A",
           layers: samples.map((sample, at) => ({ sample: sample.id, color: at === 0 ? "#3b6fd4" : "#d43b3b" })),
         },
-        // A text box, which FlowJo keeps as a StyledText figure.
-        { id: 2, kind: "text", x: 320, y: 72, width: 170, height: 48, text: "Both samples\nFSC-A", size: 11, color: "#d43b3b" },
+        // A text box with a line around it, which FlowJo keeps as a StyledText figure.
+        { id: 2, kind: "text", x: 320, y: 72, width: 170, height: 48, text: "Both samples\nFSC-A", size: 11, color: "#d43b3b", border: "#336699" },
       ],
     },
   });
@@ -140,6 +140,7 @@ test("opens the FlowJo workspace, finds its files and imports it with the same c
     text: "Both samples\nFSC-A",
     size: 11,
     color: "#d43b3b",
+    border: "#336699",
   });
   await page.getByRole("button", { name: "Layouts", exact: true }).click();
   const text = page.getByRole("button", { name: /^Text: Both samples/ });
@@ -171,4 +172,65 @@ test("an unchanged import saves as the file FlowJo wrote, and the original is ne
   // One undo takes the whole import back.
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(rows(page)).toHaveCount(0);
+});
+
+/** Closes the app's window the way the person does; true when it closed. */
+async function closeWindow(page: Page): Promise<boolean> {
+  return page.evaluate(async () => {
+    const hooks = window as unknown as { flowgoRequestClose: () => Promise<void>; flowgoClosed?: boolean };
+    hooks.flowgoClosed = false;
+    await hooks.flowgoRequestClose();
+    return (hooks.flowgoClosed as boolean | undefined) === true;
+  });
+}
+
+test("closing with changes not saved for FlowJo asks to save them first", async ({ page }) => {
+  await page.goto("/");
+  const ask = page.getByRole("alertdialog", { name: "Save changes for FlowJo before closing?" });
+  // The test before took the import back: bring it back.
+  await page.getByRole("button", { name: "Redo" }).click();
+  await expect(rows(page)).toHaveCount(files.length);
+
+  // Never saved for FlowJo: every change is in the FlowGo workspace, so it just closes.
+  expect(await closeWindow(page)).toBe(true);
+
+  const closeTest = join(scratch, "Close test.wsp");
+  await page.getByRole("button", { name: "For FlowJo" }).click();
+  answerPrompt(page, closeTest);
+  await page.getByRole("menuitem", { name: "Save for FlowJo…" }).click();
+  await expect(page.locator(".toast").filter({ hasText: "Saved Close test.wsp" })).toBeVisible();
+  // Nothing changed since the save.
+  expect(await closeWindow(page)).toBe(true);
+  await expect(ask).toBeHidden();
+
+  // A change after the save: the box asks, and Cancel keeps the app open.
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows(page)).toHaveCount(0);
+  expect(await closeWindow(page)).toBe(false);
+  await expect(ask).toBeVisible();
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  await expect(ask).toBeHidden();
+  expect(await page.evaluate(() => (window as unknown as { flowgoClosed?: boolean }).flowgoClosed)).toBe(false);
+
+  // Save… writes the FlowJo file again, offering the last one, then closes.
+  await page.getByRole("button", { name: "Redo" }).click();
+  await expect(rows(page)).toHaveCount(files.length);
+  expect(await closeWindow(page)).toBe(false);
+  page.once("dialog", (dialog) => {
+    expect(dialog.defaultValue()).toBe(closeTest);
+    void dialog.accept(closeTest);
+  });
+  await ask.getByRole("button", { name: "Save…" }).click();
+  await expect(ask).toBeHidden();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { flowgoClosed?: boolean }).flowgoClosed)).toBe(true);
+
+  // Don't save closes as it is.
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows(page)).toHaveCount(0);
+  expect(await closeWindow(page)).toBe(false);
+  await ask.getByRole("button", { name: "Don't save" }).click();
+  await expect(ask).toBeHidden();
+  expect(await page.evaluate(() => (window as unknown as { flowgoClosed?: boolean }).flowgoClosed)).toBe(true);
+  await page.getByRole("button", { name: "Redo" }).click();
+  await expect(rows(page)).toHaveCount(files.length);
 });

@@ -46,6 +46,11 @@ const TOOLS: { tool: Tool; name: string; hint: string }[] = [
   { tool: "rectangle", name: "Rectangle gate", hint: "Drag from one corner to the opposite one." },
   { tool: "ellipse", name: "Ellipse gate", hint: "Drag across the events to enclose." },
   { tool: "quadrant", name: "Quadrant gate", hint: "Click where the four quadrants meet." },
+  {
+    tool: "bisector",
+    name: "Bisector gate",
+    hint: "Click where to split the plot into two halves. On a dot plot, Shift-click splits top from bottom.",
+  },
   { tool: "range", name: "Range gate", hint: "Drag across the part of the histogram to enclose." },
   { tool: "auto", name: "Auto gate", hint: "Point at a population to see its outline, nearer its middle for a tighter one. Click to keep it." },
 ];
@@ -58,7 +63,7 @@ const HEIGHTS: { value: HistogramY; title: string }[] = [
 
 /** Whether a tool draws on this kind of plot. */
 function toolFits(tool: Tool, kind: PlotKind): boolean {
-  return tool === "select" || (tool === "range") === (kind === "histogram");
+  return tool === "select" || tool === "bisector" || (tool === "range") === (kind === "histogram");
 }
 
 /** The populations from the top of the tree down to `id`. */
@@ -254,8 +259,8 @@ function Plot({ sample }: { sample: SampleRow }) {
 
   const drawn = (shape: Shape, anchor: { left: number; top: number }) => {
     if (plotAxes === null) return;
-    if (shape.type === "quadrant") {
-      // The four quadrants name themselves.
+    if (shape.type === "quadrant" || shape.type === "bisector") {
+      // The four quadrants and the two halves name themselves.
       setTool("select");
       void store.addGate(specOf(shape, plotAxes));
     } else {

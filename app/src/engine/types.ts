@@ -188,7 +188,12 @@ export type GateSpec =
   | { type: "ellipse"; x: number; y: number; foci: [[number, number], [number, number]]; distance: number }
   | { type: "range"; x: number; range: Span }
   /** Only for adding: it is stored as four rectangles. */
-  | { type: "quadrant"; x: number; y: number; split: [number, number] };
+  | { type: "quadrant"; x: number; y: number; split: [number, number] }
+  /**
+   * Two halves split across parameter x at `split`: two range gates on a
+   * histogram (y null), or on a dot plot two rectangles open along y.
+   */
+  | { type: "bisector"; x: number; y: number | null; split: number };
 
 export type PopulationKind = "polygon" | "rectangle" | "ellipse" | "range" | "not" | "and" | "or";
 

@@ -7,6 +7,7 @@ import {
   editsOf,
   ellipseFrom,
   freshName,
+  halfAt,
   handles,
   hitTest,
   moveShape,
@@ -50,7 +51,7 @@ function row(id: number, gate: GateSpec, parent: number | null = null): Populati
     id,
     name: `G${id}`,
     parent,
-    kind: gate.type === "quadrant" ? "rectangle" : gate.type,
+    kind: gate.type === "quadrant" ? "rectangle" : gate.type === "bisector" ? "range" : gate.type,
     gate,
     inverted: false,
     parameters: [],
@@ -177,6 +178,60 @@ describe("gates on a plot", () => {
       y_range: { min: 50, max: 150 },
     });
     expect(specOf({ type: "quadrant", split: [0.5, 0.5] }, axes)).toEqual({ type: "quadrant", x: 0, y: 1, split: [500, 100] });
+  });
+});
+
+describe("bisectors", () => {
+  const low = (to: number) => ({ min: null, max: to, max_inclusive: false });
+  const high = (from: number) => ({ min: from, max: null });
+  const all = { min: null, max: null };
+  const histogram = { x: linear(0, 1000), y: null };
+
+  it("stores a new one across the axis it is drawn on", () => {
+    expect(specOf({ type: "bisector", at: 0.4, axis: "x" }, histogram)).toEqual({ type: "bisector", x: 0, y: null, split: 400 });
+    expect(specOf({ type: "bisector", at: 0.4, axis: "x" }, axes)).toEqual({ type: "bisector", x: 0, y: 1, split: 400 });
+    expect(specOf({ type: "bisector", at: 0.5, axis: "y" }, axes)).toEqual({ type: "bisector", x: 1, y: 0, split: 100 });
+  });
+
+  it("shows two range gates that meet on a histogram as one gate, and moves both", () => {
+    const rows = [row(1, { type: "range", x: 0, range: low(400) }), row(2, { type: "range", x: 0, range: high(400) })];
+    const [gate, ...rest] = plotGates(rows, null, histogram);
+    expect(rest).toHaveLength(0);
+    expect(gate?.shape).toEqual({ type: "bisector", at: 0.4, axis: "x" });
+    expect(gate?.parts.map((part) => part.id)).toEqual([1, 2]);
+    const edits = editsOf(gate as PlotGate, { type: "bisector", at: 0.6, axis: "x" }, histogram);
+    expect(edits).toEqual([
+      { id: 1, gate: { type: "range", x: 0, range: low(600) } },
+      { id: 2, gate: { type: "range", x: 0, range: high(600) } },
+    ]);
+  });
+
+  it("shows two rectangles open along one parameter as one gate, either way round", () => {
+    const halves: GateSpec[] = [
+      { type: "rectangle", x: 1, y: 0, x_range: high(50), y_range: all },
+      { type: "rectangle", x: 1, y: 0, x_range: low(50), y_range: all },
+    ];
+    // Parameter 1 is on the plot's y axis, so the line lies across the plot.
+    const [gate] = plotGates(halves.map((spec, index) => row(index + 1, spec)), null, axes);
+    expect(gate?.shape).toEqual({ type: "bisector", at: 0.25, axis: "y" });
+    expect(gate?.parts.map((part) => part.id)).toEqual([2, 1]);
+    const shape = gate?.shape as Extract<Shape, { type: "bisector" }>;
+    expect(halfAt(shape, [0.5, 0.1])).toBe(0);
+    expect(halfAt(shape, [0.5, 0.9])).toBe(1);
+    expect(strokes(shape)).toHaveLength(1);
+    expect(contains(shape, [0.9, 0.9])).toBe(true);
+    const moved = moveShape(shape, 0.3, 0.25);
+    expect(moved).toEqual({ type: "bisector", at: 0.5, axis: "y" });
+    const edits = editsOf(gate as PlotGate, moved, axes);
+    expect(edits.map((edit) => edit.gate)).toEqual([
+      { type: "rectangle", x: 1, y: 0, x_range: low(100), y_range: all },
+      { type: "rectangle", x: 1, y: 0, x_range: high(100), y_range: all },
+    ]);
+  });
+
+  it("draws a lone half as a rectangle", () => {
+    const [gate] = plotGates([row(1, { type: "rectangle", x: 0, y: 1, x_range: low(400), y_range: all })], null, axes);
+    expect(gate?.shape.type).toBe("rectangle");
   });
 });
 
