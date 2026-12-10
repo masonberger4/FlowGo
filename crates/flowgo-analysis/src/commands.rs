@@ -151,6 +151,58 @@ impl Command for AddPopulation {
     }
 }
 
+/// Adds a nested series of gated populations to a sample's tree: the first
+/// inside `parent`, each later one inside the one before it. It is how a
+/// series of automatic gates is stored, since the id of a new population is
+/// only known once it is added.
+///
+/// Read the new ids from the step with
+/// [`created_populations`](crate::created_populations): they come in the
+/// order of the series.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AddChain {
+    /// The tree, which is the sample's id.
+    pub tree: String,
+    /// The population the first one is gated from, or `None` for all events.
+    pub parent: Option<PopulationId>,
+    /// The name and the rule of each population, outermost first.
+    pub populations: Vec<(String, NamedRule)>,
+}
+
+impl Command for AddChain {
+    fn kind(&self) -> &str {
+        "population.chain"
+    }
+
+    fn label(&self) -> String {
+        match self.populations.as_slice() {
+            [(name, _)] => format!("Add population {name}"),
+            series => format!("Add {} nested populations", series.len()),
+        }
+    }
+
+    fn apply(&self, edit: &mut Edit<'_>) -> Result<(), CommandError> {
+        check_tree_key(&self.tree)?;
+        let mut parent = self.parent;
+        for (name, rule) in &self.populations {
+            let population = StoredPopulation {
+                name: name.clone(),
+                parent,
+                rule: rule.clone(),
+            };
+            require_populations(edit, &self.tree, population.depends_on())?;
+            let id = PopulationId(edit.new_id());
+            edit.put(
+                POPULATION_KIND,
+                &population_key(&self.tree, id),
+                &population.to_bytes(),
+            )?;
+            parent = Some(id);
+        }
+        Ok(())
+    }
+}
+
 /// Replaces the rule of a population: a moved or redrawn gate, or other
 /// operands of a boolean gate.
 #[derive(Debug, Clone, PartialEq)]

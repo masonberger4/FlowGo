@@ -1,14 +1,15 @@
 import "../plot/plot.css";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { decodePlot, type PlotFrame } from "../engine/frame";
-import { errorMessage, type PopulationRow, type SampleRow, type ScaleRow } from "../engine/types";
+import { type AutoPreview, errorMessage, type PopulationRow, type SampleRow, type ScaleRow } from "../engine/types";
+import { AutoPlate } from "../plot/AutoPlate";
 import { defaultAxes, scaleName } from "../plot/axes";
 import { GateNamer } from "../plot/GateNamer";
 import { ToolIcon } from "../plot/icons";
 import type { HistogramY, PlotKind, Probe } from "../plot/paint";
 import { PlotSurface, type Tool } from "../plot/PlotSurface";
 import { ScaleEditor } from "../plot/ScaleEditor";
-import { editsOf, freshName, type PlotAxes, type PlotGate, plotGates, type Shape, specOf } from "../plot/shapes";
+import { editsOf, freshName, type PlotAxes, type PlotGate, plotGates, type Shape, shapeOf, specOf } from "../plot/shapes";
 import { useAppState, useStore } from "../state/store";
 import { childrenOf } from "../state/tree";
 
@@ -38,6 +39,7 @@ const TOOLS: { tool: Tool; name: string; hint: string }[] = [
   { tool: "ellipse", name: "Ellipse gate", hint: "Drag across the events to enclose." },
   { tool: "quadrant", name: "Quadrant gate", hint: "Click where the four quadrants meet." },
   { tool: "range", name: "Range gate", hint: "Drag across the part of the histogram to enclose." },
+  { tool: "auto", name: "Auto gate", hint: "Point at a population to see its outline, nearer its middle for a tighter one. Click to keep it." },
 ];
 
 /** Whether a tool draws on this kind of plot. */
@@ -66,7 +68,7 @@ type Loaded =
 
 function Plot({ sample }: { sample: SampleRow }) {
   const store = useStore();
-  const { workspace, view, picked, tree } = useAppState();
+  const { workspace, view, picked, tree, samples, busy } = useAppState();
   // What can go on an axis: the file's parameters, then the compensated or
   // unmixed ones of the sample's matrix. The list is the sample's own.
   const [listed, setListed] = useState<{ sample: number; rows: ScaleRow[] } | null>(null);
@@ -82,6 +84,16 @@ function Plot({ sample }: { sample: SampleRow }) {
   const [pending, setPending] = useState<{ shape: Shape; anchor: { left: number; top: number } } | null>(null);
   // The axis whose scale editor is open: 0 for x, 1 for y.
   const [editing, setEditing] = useState<0 | 1 | null>(null);
+  // The auto gate tool's outline around what is under the pointer, with what it holds.
+  const [candidate, setCandidate] = useState<{ shape: Shape; inside: number; of: number } | null>(null);
+  // The point to ask about next, whether a question is on its way, and the plot the answers are for.
+  const seeking = useRef<{ next: [number, number] | null; over: boolean; busy: boolean; plot: string }>({
+    next: null,
+    over: false,
+    busy: false,
+    plot: "",
+  });
+  const [plating, setPlating] = useState(false);
 
   useEffect(() => {
     let stale = false;
@@ -172,6 +184,57 @@ function Plot({ sample }: { sample: SampleRow }) {
   );
   const path = populations === null ? [] : lineage(populations, view);
 
+  // An outline belongs to the plot it was found on and to the tool.
+  const autoPlot = `${sample.id}|${x}|${y}|${view}|${workspace.revision}|${tool === "auto" && !single}`;
+  useEffect(() => {
+    seeking.current.plot = autoPlot;
+    seeking.current.next = null;
+    setCandidate(null);
+  }, [autoPlot]);
+
+  // Asks the engine for the outline under the pointer: one question at a
+  // time, and always about the latest point.
+  const point = (found: Probe | null) => {
+    setProbe(found);
+    if (tool !== "auto" || plotAxes === null || plotAxes.y === null || pending !== null) return;
+    const state = seeking.current;
+    if (found === null || found.y === null) {
+      state.next = null;
+      state.over = false;
+      setCandidate(null);
+      return;
+    }
+    state.next = [found.x, found.y];
+    state.over = true;
+    if (state.busy) return;
+    state.busy = true;
+    const axes = plotAxes;
+    const asked = state.plot;
+    void (async () => {
+      try {
+        while (state.next !== null && state.plot === asked) {
+          const at = state.next;
+          state.next = null;
+          const preview = await store.host.call<AutoPreview>("gates.auto.preview", {
+            sample: sample.id,
+            parent: view,
+            x: axes.x.index,
+            y: (axes.y ?? axes.x).index,
+            point: at,
+          });
+          if (state.plot !== asked) break;
+          const shape = preview.gate === null ? null : (shapeOf(preview.gate, axes)?.shape ?? null);
+          // An answer that comes after the pointer has left is dropped.
+          if (state.over) setCandidate(shape === null ? null : { shape, inside: preview.inside, of: preview.of });
+        }
+      } catch {
+        setCandidate(null);
+      } finally {
+        state.busy = false;
+      }
+    })();
+  };
+
   const drawn = (shape: Shape, anchor: { left: number; top: number }) => {
     if (plotAxes === null) return;
     if (shape.type === "quadrant") {
@@ -179,6 +242,7 @@ function Plot({ sample }: { sample: SampleRow }) {
       setTool("select");
       void store.addGate(specOf(shape, plotAxes));
     } else {
+      setCandidate(null);
       setPending({ shape, anchor });
     }
   };
@@ -199,6 +263,17 @@ function Plot({ sample }: { sample: SampleRow }) {
   };
 
   const closeEditor = useCallback(() => setEditing(null), []);
+  const closePlate = useCallback(() => setPlating(false), []);
+  // "The plate" is the samples recorded from the same plate with the same
+  // parameters; a sample that names no plate stands for all of its panel.
+  const plateSamples = useMemo(
+    () =>
+      samples
+        .filter((other) => other.panel === sample.panel && other.plate === sample.plate && !other.missing)
+        .map((other) => other.id),
+    [samples, sample.panel, sample.plate],
+  );
+  const plateWhere = sample.plate === null ? "the samples with these parameters" : `plate ${sample.plate}`;
   const kindName = KINDS.find((entry) => entry.kind === (header?.kind === "histogram" ? "histogram" : kind))?.name ?? "";
   const activeTool = TOOLS.find((entry) => entry.tool === tool);
 
@@ -293,6 +368,31 @@ function Plot({ sample }: { sample: SampleRow }) {
             </button>
           ))}
         </div>
+        <div className="auto-plate-anchor">
+          <button
+            type="button"
+            className="tool"
+            aria-expanded={plating}
+            aria-haspopup="dialog"
+            title={`Place gates on ${plateWhere}, fitted to each sample's own events.`}
+            disabled={parameters === null || !known || busy !== null}
+            onClick={() => setPlating(!plating)}
+          >
+            Auto gate plate
+          </button>
+          {plating && parameters !== null && (
+            <AutoPlate
+              parameters={parameters}
+              count={plateSamples.length}
+              where={plateWhere}
+              onClose={closePlate}
+              onRun={(steps) => {
+                setPlating(false);
+                void store.autoGatePlate(plateSamples, steps);
+              }}
+            />
+          )}
+        </div>
         <nav className="plot-path" aria-label="Population shown">
           {path.length === 0 ? (
             <span className="here">All events</span>
@@ -342,7 +442,8 @@ function Plot({ sample }: { sample: SampleRow }) {
           picked={picked}
           tool={toolFits(tool, header?.kind === "histogram" ? "histogram" : "density") ? tool : "select"}
           pending={pending?.shape ?? null}
-          onProbe={setProbe}
+          candidate={candidate?.shape ?? null}
+          onProbe={point}
           onPick={(id) => store.pickPopulation(id)}
           onOpen={(id) => store.showPopulation(id)}
           onDrawn={drawn}
@@ -386,8 +487,13 @@ function Plot({ sample }: { sample: SampleRow }) {
         ) : (
           <span />
         )}
-        {header !== null && tool !== "select" && activeTool !== undefined && (
-          <span className="plot-hint">{activeTool.hint}</span>
+        {header !== null && tool === "auto" && candidate !== null ? (
+          <span className="plot-hint" data-testid="auto-candidate">
+            Click to keep: {candidate.inside.toLocaleString("en-US")} of {candidate.of.toLocaleString("en-US")} events
+            {candidate.of > 0 ? ` (${((100 * candidate.inside) / candidate.of).toFixed(1)}%)` : ""}
+          </span>
+        ) : (
+          header !== null && tool !== "select" && activeTool !== undefined && <span className="plot-hint">{activeTool.hint}</span>
         )}
       </div>
     </>

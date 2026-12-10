@@ -1,0 +1,187 @@
+//! Automatic gates through the interface's commands, on a public FCS file.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use flowgo_app::{Reply, Session, SessionConfig, dispatch};
+use flowgo_fcs::FcsFile;
+use serde_json::{Value, json};
+
+const SAMPLE: &str = "fortessa_fcs3.0_float_be.fcs";
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../flowgo-fcs/tests/data/public")
+        .join(name)
+}
+
+fn call(session: &Session, command: &str, arguments: Value) -> Value {
+    match dispatch(session, command, arguments) {
+        Ok(Reply::Json(value)) => value,
+        other => panic!("{command} gave {other:?}"),
+    }
+}
+
+/// A workspace with the sample in it, and the sample's id.
+fn workspace(name: &str) -> (Session, PathBuf, u64) {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "flowgo-auto-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let session = Session::new(SessionConfig::under(dir.join("app")));
+    call(
+        &session,
+        "workspace.create",
+        json!({ "path": dir.join("w.flowgo") }),
+    );
+    let report = call(&session, "samples.add", json!({ "paths": [fixture(SAMPLE)] }));
+    let id = report["added"][0].as_u64().unwrap();
+    (session, dir, id)
+}
+
+/// The positions of the sample's parameters shown on a scale of this kind.
+fn shown(session: &Session, sample: u64, kind: &str) -> Vec<usize> {
+    call(session, "scales.list", json!({ "sample": sample }))
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["scale"]["type"] == kind && row["name"] != "Time")
+        .map(|row| row["index"].as_u64().unwrap() as usize)
+        .collect()
+}
+
+fn median(index: usize) -> f64 {
+    let mut column = FcsFile::open(fixture(SAMPLE))
+        .unwrap()
+        .read_column(index)
+        .unwrap();
+    column.sort_by(f64::total_cmp);
+    column[column.len() / 2]
+}
+
+fn populations(session: &Session, sample: u64) -> Vec<Value> {
+    call(session, "gates.tree", json!({ "sample": sample }))["populations"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn the_outline_under_a_point_is_shown_and_then_kept() {
+    let (s, _dir, id) = workspace("preview");
+    let linear = shown(&s, id, "linear");
+    let (x, y) = (linear[0], linear[1]);
+    let point = [median(x), median(y)];
+
+    // Just off the middle of the events there is a cluster to outline.
+    let near = [point[0] * 1.15, point[1] * 1.15];
+    let preview = call(
+        &s,
+        "gates.auto.preview",
+        json!({ "sample": id, "x": x, "y": y, "point": near }),
+    );
+    assert_eq!(preview["gate"]["type"], "polygon");
+    assert_eq!(preview["gate"]["x"], x);
+    assert_eq!(preview["gate"]["y"], y);
+    let inside = preview["inside"].as_u64().unwrap();
+    assert!(inside > 0 && inside < preview["of"].as_u64().unwrap());
+
+    // Nothing is stored by looking.
+    assert!(populations(&s, id).is_empty());
+    let undo = call(&s, "workspace.state", json!({}))["undo"].clone();
+    assert!(undo.as_str().unwrap().starts_with("Add sample"), "{undo}");
+
+    // The outline is an ordinary gate once added, and counts what it said.
+    let added = call(
+        &s,
+        "gates.add",
+        json!({ "sample": id, "name": "Picked", "gate": preview["gate"] }),
+    );
+    let listed = populations(&s, id);
+    assert_eq!(listed[0]["id"], added["ids"][0]);
+    assert_eq!(listed[0]["count"], inside);
+
+    // Inside that population the tool works too.
+    let nested = call(
+        &s,
+        "gates.auto.preview",
+        json!({ "sample": id, "parent": added["ids"][0], "x": x, "y": y, "point": point }),
+    );
+    assert_eq!(nested["of"], inside);
+    assert!(nested["inside"].as_u64().unwrap() <= inside);
+}
+
+#[test]
+fn a_plate_is_gated_as_one_step_of_undo() {
+    let (s, _dir, id) = workspace("plate");
+    let linear = shown(&s, id, "linear");
+    let biex = shown(&s, id, "biex");
+    let steps = json!([
+        { "kind": "cells", "x": linear[0], "y": linear[1] },
+        { "kind": "live", "name": " Dim ", "x": biex[0], "y": linear[0] },
+    ]);
+    let arguments = json!({ "like": id, "samples": [id, id], "steps": steps });
+
+    let report = call(&s, "gates.auto.plate", arguments.clone());
+    assert_eq!(report["done"], true);
+    assert_eq!(report["label"], "Auto gate 1 sample");
+    assert_eq!(report["gated"], 1);
+    assert_eq!(report["skipped"], json!([]));
+    assert_eq!(report["ids"].as_array().unwrap().len(), 2);
+
+    // The second gate is inside the first, and both count events.
+    let listed = populations(&s, id);
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["name"], "Cells");
+    assert_eq!(listed[0]["parent"], Value::Null);
+    assert_eq!(listed[1]["name"], "Dim");
+    assert_eq!(listed[1]["parent"], listed[0]["id"]);
+    let (cells, dim) = (
+        listed[0]["count"].as_u64().unwrap(),
+        listed[1]["count"].as_u64().unwrap(),
+    );
+    assert!(cells > 0 && dim > 0 && dim <= cells);
+    // The axes the gates count on are stored with them.
+    let stored = call(&s, "scales.list", json!({ "sample": id }))
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["stored"] == true)
+        .count();
+    assert_eq!(stored, 3);
+
+    // A sample that has the first gate already is left alone and named.
+    let again = call(&s, "gates.auto.plate", arguments.clone());
+    assert_eq!(again["done"], false);
+    assert_eq!(again["gated"], 0);
+    assert_eq!(again["skipped"][0]["sample"], id);
+    assert!(
+        again["skipped"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("already has")
+    );
+    assert_eq!(populations(&s, id).len(), 2);
+
+    // One undo takes the whole plate's gates away, and redo brings them back.
+    call(&s, "history.undo", json!({}));
+    assert!(populations(&s, id).is_empty());
+    call(&s, "history.redo", json!({}));
+    assert_eq!(populations(&s, id).len(), 2);
+
+    // Nothing to place, or the same parameter twice, is refused.
+    for bad in [
+        json!({ "like": id, "samples": [id], "steps": [] }),
+        json!({ "like": id, "samples": [id], "steps": [{ "kind": "cells", "x": linear[0], "y": linear[0] }] }),
+    ] {
+        let error = dispatch(&s, "gates.auto.plate", bad).expect_err("refused");
+        assert_eq!(error.code, "invalid");
+    }
+}

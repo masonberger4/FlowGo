@@ -1,0 +1,372 @@
+//! Automatic gates: the outline under the pointer, and a plate gated well
+//! by well.
+//!
+//! Both come from [`flowgo_gate`]'s automatic placement and end as ordinary
+//! polygon gates, stored, edited and undone like gates drawn by hand.
+//!
+//! * `gates.auto.preview` is FlowJo's Autogate tool: the outline of the
+//!   cluster under a point, passing through that point. Nothing is stored;
+//!   the interface shows the outline while the pointer moves and sends it
+//!   to `gates.add` on a click.
+//! * `gates.auto.plate` places a nested series of gates on many samples,
+//!   each sample's gates fitted to its own events, as one step of undo.
+
+use std::collections::BTreeMap;
+
+use flowgo_analysis::{AddChain, CacheSource, NamedRule};
+use flowgo_gate::{
+    AutoGate, AutoMethod, AutoSample, AutoStep, EventSource, GateError, OWN_FIT_EVENTS, ParameterId,
+    Placement, PopulationId, Scales, Side, auto_gate, auto_gate_each,
+};
+use flowgo_journal::Command;
+use serde::{Deserialize, Serialize};
+
+use crate::analysis::{Sampled, execute};
+use crate::error::AppError;
+use crate::gating::{GateReport, GateSpec};
+use crate::session::Session;
+
+/// The arguments of `gates.auto.preview`.
+#[derive(Debug, Deserialize)]
+pub struct AutoPreviewArgs {
+    /// The sample.
+    pub sample: u64,
+    /// The population shown on the plot, or nothing for all events.
+    #[serde(default)]
+    pub parent: Option<u64>,
+    /// The parameter on the x axis.
+    pub x: usize,
+    /// The parameter on the y axis.
+    pub y: usize,
+    /// The point under the pointer, in data units.
+    pub point: [f64; 2],
+}
+
+/// The reply of `gates.auto.preview`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AutoPreview {
+    /// The outline, ready for `gates.add`. Nothing when no gate can be
+    /// placed there, such as where there are no events.
+    pub gate: Option<GateSpec>,
+    /// Events the outline selects.
+    pub inside: u64,
+    /// Events of the population it is placed in.
+    pub of: u64,
+}
+
+/// What a step of `gates.auto.plate` looks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoKind {
+    /// The main cluster, without debris: cells on two scatter areas.
+    Cells,
+    /// The main band, without doublets: scatter area against its width or
+    /// height.
+    SingleCells,
+    /// The dim side of a viability dye on the x axis.
+    Live,
+}
+
+/// One gate of the series `gates.auto.plate` places.
+#[derive(Debug, Deserialize)]
+pub struct AutoStepSpec {
+    /// What to look for.
+    pub kind: AutoKind,
+    /// The population's name. The kind's usual name when left out.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The parameter on the x axis, by its position in the sample `like`.
+    pub x: usize,
+    /// The parameter on the y axis, by its position in the sample `like`.
+    pub y: usize,
+}
+
+/// The arguments of `gates.auto.plate`.
+#[derive(Debug, Deserialize)]
+pub struct AutoPlateArgs {
+    /// The sample whose parameter positions the steps use. The other
+    /// samples are gated on their parameters of the same names.
+    pub like: u64,
+    /// The samples to gate.
+    pub samples: Vec<u64>,
+    /// The gates, outermost first. Each is placed inside the one before.
+    pub steps: Vec<AutoStepSpec>,
+}
+
+/// A sample `gates.auto.plate` left as it was.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AutoSkipped {
+    /// The sample.
+    pub sample: u64,
+    /// Its name.
+    pub name: String,
+    /// Why it was not gated.
+    pub reason: String,
+}
+
+/// The reply of `gates.auto.plate`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AutoPlateReport {
+    /// The step, as every edit of gates reports it.
+    #[serde(flatten)]
+    pub report: GateReport,
+    /// Samples that were given gates.
+    pub gated: usize,
+    /// Of those, the samples that had too few events for a fit of their
+    /// own somewhere in the series and share the gate fitted to all the
+    /// samples together.
+    pub shared: usize,
+    /// Of those, the samples whose live gate sits beside a lone cluster,
+    /// with nothing on the far side to place it by. Worth a look.
+    pub lone: usize,
+    /// Samples left as they were, and why.
+    pub skipped: Vec<AutoSkipped>,
+}
+
+/// The stored scales of a sample with FlowGo's defaults for `positions`
+/// that have none.
+fn scales_for(session: &Session, sample: &Sampled, positions: &[usize]) -> Result<Scales, AppError> {
+    let mut scales = sample.resolved.scales.clone();
+    for position in positions {
+        if scales.get(*position).is_none() {
+            scales = scales.with(*position, session.scale_at(sample, *position)?.0);
+        }
+    }
+    Ok(scales)
+}
+
+/// A sample ready to be gated with the others of its group.
+struct Ready {
+    sample: Sampled,
+    scales: Scales,
+    source: CacheSource,
+}
+
+impl Session {
+    /// The outline of the cluster under a point of a plot, passing through
+    /// that point. Nothing is stored.
+    pub fn auto_preview(&self, arguments: &AutoPreviewArgs) -> Result<AutoPreview, AppError> {
+        let sample = self.sampled(arguments.sample)?;
+        let (x, y) = (arguments.x, arguments.y);
+        sample.check(x)?;
+        sample.check(y)?;
+        if x == y {
+            return Err(AppError::invalid(
+                "An automatic gate needs two different parameters.",
+            ));
+        }
+        let scales = scales_for(self, &sample, &[x, y])?;
+        let (held, mut source) = match arguments.parent {
+            Some(_) => {
+                let (held, source) = self.evaluate(&sample, &[x, y])?;
+                (Some(held), source)
+            }
+            None => (None, self.source(&sample, &[x, y])?),
+        };
+        let parent = match (arguments.parent, &held) {
+            (Some(id), Some(held)) => Some(held.mask(PopulationId(id)).ok_or_else(|| {
+                AppError::not_found(format!(
+                    "That population cannot be gated on {}.",
+                    sample.record.name
+                ))
+            })?),
+            _ => None,
+        };
+        let step = AutoStep::new("", x, y, AutoMethod::contour_through(arguments.point));
+        let mut samples = [AutoSample {
+            scales: &scales,
+            source: &mut source,
+            parent,
+        }];
+        match auto_gate(&step, &mut samples) {
+            Ok(found) => Ok(AutoPreview {
+                gate: Some(GateSpec::of(&found.gate.shape)),
+                inside: found.fit.inside_events,
+                of: found.fit.parent_events,
+            }),
+            // No gate fits there: an empty part of the plot, or too few events.
+            Err(GateError::AutoGate(_)) => Ok(AutoPreview {
+                gate: None,
+                inside: 0,
+                of: parent.map_or(source.event_count(), |mask| mask.count()),
+            }),
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    /// Places a nested series of automatic gates on each of the samples,
+    /// fitted to that sample's own events, as one step of undo.
+    ///
+    /// Every gate is first fitted to all the samples together and then to
+    /// each sample around that result, so a sparse well cannot land on a
+    /// different population than the rest of the plate. A sample is left as
+    /// it was, and listed with the reason, when it lacks a parameter, when
+    /// its file cannot be read, or when it already has a population at the
+    /// top of its tree with the name of the first gate.
+    pub fn auto_plate(&self, arguments: AutoPlateArgs) -> Result<AutoPlateReport, AppError> {
+        if arguments.steps.is_empty() {
+            return Err(AppError::invalid("Choose at least one gate to place."));
+        }
+        // What each step is called and which parameters it is on, by name.
+        let like = self.sampled(arguments.like)?;
+        let mut named: Vec<(String, String, String, AutoKind)> = Vec::new();
+        for step in &arguments.steps {
+            like.check(step.x)?;
+            like.check(step.y)?;
+            if step.x == step.y {
+                return Err(AppError::invalid(
+                    "An automatic gate needs two different parameters.",
+                ));
+            }
+            let usual = match step.kind {
+                AutoKind::Cells => "Cells",
+                AutoKind::SingleCells => "Single Cells",
+                AutoKind::Live => "Live",
+            };
+            let name = step
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .unwrap_or(usual);
+            named.push((
+                name.to_owned(),
+                like.names[step.x].clone(),
+                like.names[step.y].clone(),
+                step.kind,
+            ));
+        }
+
+        // The samples are copied out so that the workspace is not held
+        // while events are read. Samples whose parameters sit at the same
+        // positions are fitted together.
+        let mut skipped: Vec<AutoSkipped> = Vec::new();
+        let mut groups: BTreeMap<Vec<(ParameterId, ParameterId)>, Vec<Ready>> = BTreeMap::new();
+        let mut ids = arguments.samples.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let sample = self.sampled(id)?;
+            let mut skip = |reason: String| {
+                skipped.push(AutoSkipped {
+                    sample: id,
+                    name: sample.record.name.clone(),
+                    reason,
+                });
+            };
+            let first = &named[0].0;
+            let taken = sample.def.as_ref().is_some_and(|def| {
+                def.populations()
+                    .any(|(_, population)| population.parent.is_none() && &population.name == first)
+            });
+            if taken {
+                skip(format!("It already has a population named {first}."));
+                continue;
+            }
+            let mut positions = Vec::with_capacity(named.len());
+            let mut missing = None;
+            for (_, x, y, _) in &named {
+                match (sample.position(x), sample.position(y)) {
+                    (Some(x), Some(y)) => positions.push((x, y)),
+                    (None, _) => missing = Some(x),
+                    (_, None) => missing = Some(y),
+                }
+            }
+            if let Some(name) = missing {
+                skip(format!("It has no parameter named {name}."));
+                continue;
+            }
+            let wanted: Vec<ParameterId> = positions.iter().flat_map(|(x, y)| [*x, *y]).collect();
+            let ready = scales_for(self, &sample, &wanted)
+                .and_then(|scales| Ok((scales, self.source(&sample, &wanted)?)));
+            match ready {
+                Ok((scales, source)) => groups.entry(positions).or_default().push(Ready {
+                    sample,
+                    scales,
+                    source,
+                }),
+                Err(error) => skip(error.message.clone()),
+            }
+        }
+
+        let mut commands: Vec<Box<dyn Command + Send>> = Vec::new();
+        let (mut gated, mut shared, mut lone) = (0, 0, 0);
+        for (positions, mut group) in groups {
+            let steps: Vec<AutoStep> = named
+                .iter()
+                .zip(&positions)
+                .map(|((name, _, _, kind), (x, y))| {
+                    let method = match kind {
+                        AutoKind::Cells => AutoMethod::cluster(AutoMethod::CELLS_LEVEL),
+                        AutoKind::SingleCells => AutoMethod::cluster(AutoMethod::SINGLETS_LEVEL),
+                        AutoKind::Live => AutoMethod::split(Side::Low),
+                    };
+                    AutoStep::new(name, *x, *y, method)
+                })
+                .collect();
+            let fitted: Result<Vec<Vec<AutoGate>>, GateError> = {
+                let mut samples: Vec<AutoSample<'_, CacheSource>> = group
+                    .iter_mut()
+                    .map(|ready| AutoSample {
+                        scales: &ready.scales,
+                        source: &mut ready.source,
+                        parent: None,
+                    })
+                    .collect();
+                auto_gate_each(&steps, &mut samples, OWN_FIT_EVENTS)
+            };
+            let series = match fitted {
+                Ok(series) => series,
+                Err(GateError::AutoGate(why)) => {
+                    for ready in &group {
+                        skipped.push(AutoSkipped {
+                            sample: ready.sample.id,
+                            name: ready.sample.record.name.clone(),
+                            reason: format!("No gate could be placed: {why}."),
+                        });
+                    }
+                    continue;
+                }
+                Err(other) => return Err(other.into()),
+            };
+            let wanted: Vec<ParameterId> = positions.iter().flat_map(|(x, y)| [*x, *y]).collect();
+            for (ready, gates) in group.iter().zip(series) {
+                self.store_scales(&ready.sample, &wanted, &mut commands)?;
+                gated += 1;
+                shared += usize::from(gates.iter().any(|gate| gate.fit.pooled));
+                lone += usize::from(gates.iter().any(|gate| gate.fit.placement == Placement::Spread));
+                let populations = gates
+                    .into_iter()
+                    .map(|found| Ok((found.name, NamedRule::gate(found.gate, &ready.sample.names)?)))
+                    .collect::<Result<Vec<_>, AppError>>()?;
+                commands.push(Box::new(AddChain {
+                    tree: ready.sample.key.clone(),
+                    parent: None,
+                    populations,
+                }));
+            }
+        }
+
+        let label = match gated {
+            1 => "Auto gate 1 sample".to_owned(),
+            count => format!("Auto gate {count} samples"),
+        };
+        let mut guard = self.lock();
+        let open = guard.as_mut().ok_or_else(AppError::no_workspace)?;
+        // One command would keep its own label, so the step is always a batch.
+        let report = if commands.is_empty() {
+            execute(open, commands, label, None)?
+        } else {
+            let batch: Box<dyn Command + Send> =
+                Box::new(flowgo_analysis::Batch::new(label.clone(), commands));
+            execute(open, vec![batch], label, None)?
+        };
+        Ok(AutoPlateReport {
+            report,
+            gated,
+            shared,
+            lone,
+            skipped,
+        })
+    }
+}

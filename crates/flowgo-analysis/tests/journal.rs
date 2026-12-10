@@ -11,11 +11,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use flowgo_analysis::{
-    AddPopulation, AnalysisError, AssignMatrix, Batch, Changes, CopyTree, MATRIX_KIND, MatrixId, Model,
-    NamedRule, POPULATION_KIND, PutMatrix, RemoveMatrix, RemovePopulation, RemoveTree, RenamePopulation,
-    SAMPLE_MATRIX_KIND, SCALE_KIND, SetRule, SetScale, StoredPopulation, Unresolved, assignment_from_bytes,
-    assignment_to_bytes, check_tree_key, created_matrices, created_populations, matrix_from_bytes,
-    matrix_to_bytes, parse_population_key, parse_scale_key, population_key, scale_key,
+    AddChain, AddPopulation, AnalysisError, AssignMatrix, Batch, Changes, CopyTree, MATRIX_KIND, MatrixId,
+    Model, NamedRule, POPULATION_KIND, PutMatrix, RemoveMatrix, RemovePopulation, RemoveTree,
+    RenamePopulation, SAMPLE_MATRIX_KIND, SCALE_KIND, SetRule, SetScale, StoredPopulation, Unresolved,
+    assignment_from_bytes, assignment_to_bytes, check_tree_key, created_matrices, created_populations,
+    matrix_from_bytes, matrix_to_bytes, parse_population_key, parse_scale_key, population_key, scale_key,
 };
 use flowgo_comp::{Output, SpilloverMatrix};
 use flowgo_gate::{BiexSettings, Columns, Gate, Interval, PopulationId, Rule, Scale};
@@ -601,6 +601,38 @@ fn every_command_undoes_and_redoes() {
     let step = file.undo().unwrap().unwrap();
     assert_eq!(reopened.apply(&file, &step).unwrap().trees, ["s4"]);
     assert!(reopened.tree("s4").is_none());
+}
+
+#[test]
+fn a_chain_nests_each_population_in_the_one_before() {
+    let mut w = Workspace::new("chain");
+    let outer = w.add("s1", "Outer", None, gate(0, 1));
+    let (step, _) = w.run(&AddChain {
+        tree: "s1".into(),
+        parent: Some(outer),
+        populations: vec![
+            ("Cells".into(), gate(0, 1)),
+            ("Single Cells".into(), gate(0, 2)),
+            ("Live".into(), gate(1, 2)),
+        ],
+    });
+    let created: Vec<PopulationId> = created_populations(&step).into_iter().map(|(_, id)| id).collect();
+    assert_eq!(created.len(), 3);
+    let stored: BTreeMap<PopulationId, (String, Option<PopulationId>)> = w
+        .model
+        .tree("s1")
+        .into_iter()
+        .flat_map(|def| def.populations())
+        .map(|(id, population)| (id, (population.name.clone(), population.parent)))
+        .collect();
+    let mut parent = outer;
+    for (id, name) in created.iter().zip(["Cells", "Single Cells", "Live"]) {
+        assert_eq!(stored[id], (name.to_owned(), Some(parent)));
+        parent = *id;
+    }
+    // One undo takes the whole series away.
+    w.undo();
+    assert_eq!(w.names_of("s1"), [(outer, "Outer".to_owned())]);
 }
 
 #[test]

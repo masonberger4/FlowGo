@@ -34,6 +34,7 @@
 
 pub mod analysis;
 pub mod api;
+pub mod auto;
 pub mod comp;
 mod error;
 pub mod flowjo;

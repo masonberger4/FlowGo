@@ -130,8 +130,8 @@ mod source;
 mod stored;
 
 pub use commands::{
-    AddPopulation, AssignMatrix, Batch, CopyTree, PutMatrix, RemoveMatrix, RemovePopulation, RemoveTree,
-    RenamePopulation, SetRule, SetScale,
+    AddChain, AddPopulation, AssignMatrix, Batch, CopyTree, PutMatrix, RemoveMatrix, RemovePopulation,
+    RemoveTree, RenamePopulation, SetRule, SetScale,
 };
 pub use error::AnalysisError;
 pub use evaluations::{Evaluations, Held};

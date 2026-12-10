@@ -231,6 +231,35 @@ export interface GateReport {
   state: WorkspaceState;
 }
 
+/** The reply of `gates.auto.preview`: the outline under a point, not stored. */
+export interface AutoPreview {
+  /** Null where no gate can be placed, such as an empty part of the plot. */
+  gate: GateSpec | null;
+  inside: number;
+  of: number;
+}
+
+/** What a step of `gates.auto.plate` looks for. */
+export type AutoKind = "cells" | "single_cells" | "live";
+
+/** One gate of the series `gates.auto.plate` places. `x` and `y` are positions in the sample in focus. */
+export interface AutoStepSpec {
+  kind: AutoKind;
+  name?: string;
+  x: number;
+  y: number;
+}
+
+/** The reply of `gates.auto.plate`. */
+export interface AutoPlateReport extends GateReport {
+  gated: number;
+  /** Samples with too few events for a fit of their own, given the gate of all the samples together. */
+  shared: number;
+  /** Samples whose live gate sits beside a lone cluster. Worth a look. */
+  lone: number;
+  skipped: { sample: number; name: string; reason: string }[];
+}
+
 /** One row of `scales.list`. */
 export interface ScaleRow {
   index: number;
