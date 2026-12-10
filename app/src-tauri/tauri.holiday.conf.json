@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "icon": [
+      "icons/holiday/32x32.png",
+      "icons/holiday/128x128.png",
+      "icons/holiday/128x128@2x.png",
+      "icons/holiday/icon.ico"
+    ]
+  }
+}
