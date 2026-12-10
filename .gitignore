@@ -12,6 +12,8 @@
 *.xlsx
 *.cef
 *.cvw
+*.tif
+*.tiff
 *.flowgo
 *.flowgo-wal
 *.flowgo-shm
