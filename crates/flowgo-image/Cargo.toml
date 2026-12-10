@@ -1,0 +1,13 @@
+[package]
+name = "flowgo-image"
+description = "Lazy, defensive reader for the per-event cell image TIFFs of a BD FACSDiscover A8"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

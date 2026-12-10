@@ -23,6 +23,7 @@ under way.
 | [`crates/flowgo-analysis`](crates/flowgo-analysis) | Where the gating engine meets the event cache. A sample's events, including its compensated and unmixed parameters, are read for the engine from the cache one block at a time, and the evaluations of the open samples are kept inside the same memory budget. After a gate or a matrix is edited, only the gates the edit reaches are computed again. Gates, axis scales and matrices are saved in the workspace file through undoable commands (add, change, rename and delete a population, set a scale, store and assign a matrix, apply a tree to a group), and a model in memory follows every command, undo and redo and names the samples to evaluate again. A stored gate names its parameters, so it fits any sample that has them. |
 | [`crates/flowgo-wsp`](crates/flowgo-wsp) | Opens the workspaces FlowJo 10 writes (`.wsp`). Reads samples, groups, gating trees, axis scales, the cytometer rescale, compensation and spectral matrices and statistics in one streaming pass, and hands the gates to the gating engine. Tables, layouts and every other section are kept whole. The copied FCS keywords, most of a FlowJo workspace, are passed over and stay in the file, so a 137 MB workspace opens in under a second in about 20 MB. FCS files are found again by what is in them, not by path or name, and every part remembers where it came from. Saves for FlowJo: an edited workspace is written back with only the changed elements replaced (a moved gate replaces its `Gate` element and nothing else), in FlowJo's own XML style, and a workspace made in FlowGo is written whole. |
 | [`crates/flowgo-table`](crates/flowgo-table) | Statistics tables and their export to Excel (`.xlsx`) and CSV. A table has one row per sample and one column per statistic of a population, with FlowJo's column names, number format and Mean and SD rows, so an export equals FlowJo's cell for cell. Rows are computed and written one sample at a time, so a table of a thousand samples takes the memory of a table of one, and an export file appears complete or not at all. |
+| [`crates/flowgo-image`](crates/flowgo-image) | Reads the cell images of a BD FACSDiscover A8: the TIFF that BD CellView Image Extractor writes for each event, with one page per imaging channel. Opening a file reads its page directories only, about 1.5 KB of 194 KB, and a channel's pixels are read when that channel is asked for, so showing a few events of a sample never loads the sample's images. Never panics on bad input. Linking an image to its row in the FCS file is not built yet. |
 
 The reader has been checked value for value against the open-source reader
 FlowIO on BD FACSDiscover A8 (FCS 3.2, mixed data types), Bio-Rad ZE5
@@ -188,8 +189,8 @@ cd crates/flowgo-fcs && cargo +nightly fuzz run read_fcs -- -max_total_time=300 
 
 ## Lab data stays out of this repository
 
-FCS files, FlowJo workspaces and table exports from the lab are private.
-`.gitignore` blocks `.fcs`, `.wsp`, `.xls` and `.flowgo` files everywhere except the
+FCS files, cell images, FlowJo workspaces and table exports from the lab are private.
+`.gitignore` blocks `.fcs`, `.wsp`, `.xls`, `.tiff` and `.flowgo` files everywhere except the
 public fixtures in `crates/flowgo-fcs/tests/data/public/`. Do not commit
 digests, logs or screenshots made from private files either: keywords can
 carry operator names, project names and instrument serial numbers.
