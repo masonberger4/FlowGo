@@ -175,8 +175,10 @@ fn read(html: &str) -> Words {
                 rest[1..*end].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!')
             });
         let Some(end) = tag else {
-            // Words, up to the next tag.
-            let until = rest[1..].find('<').map_or(rest.len(), |at| at + 1);
+            // Words, up to the next tag. The first letter is a word's
+            // even when it is a "<" that starts no tag.
+            let first = rest.chars().next().map_or(1, char::len_utf8);
+            let until = rest[first..].find('<').map_or(rest.len(), |at| at + first);
             if hidden.is_none() {
                 for c in plain(&rest[..until]).chars() {
                     if matches!(c, ' ' | '\t' | '\n' | '\r') {
@@ -546,6 +548,62 @@ mod tests {
     }
 
     #[test]
+    fn no_markup_makes_reading_fail() {
+        // Pieces of markup in every order a simple generator gives: the
+        // reader must take whatever a file holds.
+        const PIECES: [&str; 24] = [
+            "<",
+            ">",
+            "&",
+            ";",
+            "\"",
+            "'",
+            "/",
+            "=",
+            " ",
+            "\n",
+            "p",
+            "font",
+            "br",
+            "style",
+            "head",
+            "color",
+            "#",
+            "x41",
+            "amp",
+            "µ",
+            "日",
+            "<!--",
+            "-->",
+            "font-size:9pt",
+        ];
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        for _ in 0..4000 {
+            let mut markup = String::new();
+            for _ in 0..(state % 23) {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                markup.push_str(PIECES[(state % 24) as usize]);
+            }
+            state = state.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let words = read(&markup);
+            assert!(words.text.chars().count() <= markup.chars().count());
+            let mut node = flowjo_box(&markup);
+            let spec = TextSpec::of(&node);
+            // What was read can be written, and reads back the same.
+            update_text(
+                &mut node,
+                &TextSpec {
+                    size: 12.0,
+                    ..spec.clone()
+                },
+            );
+            assert_eq!(TextSpec::of(&node).text, spec.text, "{markup:?}");
+        }
+    }
+
+    #[test]
     fn markup_other_than_flowjos_plain_paragraph_is_read_as_words() {
         let words = read(concat!(
             "<html><head><title>no</title><style>p { color: red }</style></head><body>",
@@ -577,5 +635,11 @@ mod tests {
         assert_eq!(TextSpec::of(&bare), spec("now with words"));
         // A lone "<" is a letter, not a tag.
         assert_eq!(read("a < b and c <").text, "a < b and c <");
+        // Letters outside ASCII that are written as themselves are read
+        // too, wherever they stand.
+        assert_eq!(read("<p>µm <b>α</b>β</p>é<br>日本").text, "µm αβ\né\n日本");
+        assert_eq!(read("µ").text, "µ");
+        let raw = flowjo_box("&lt;p&gt;5 µm &amp;amp; ½&lt;/p&gt;");
+        assert_eq!(TextSpec::of(&raw).text, "5 µm & ½");
     }
 }
