@@ -1,0 +1,861 @@
+//! Gates, axis scales, plots and statistics of the open workspace.
+//!
+//! Every edit here is a command of `flowgo-analysis` run on the workspace
+//! file, so it is on disk when the call returns and undo takes it back. The
+//! workspace's lock is held while a command runs and while a sample is
+//! looked up, and never while events are read.
+
+use std::path::Path;
+use std::sync::{Arc, PoisonError};
+
+use flowgo_analysis::{
+    AddPopulation, Batch, CacheSource, CopyTree, Held, NamedRule, RemovePopulation, RenamePopulation,
+    Resolved, SetRule, SetScale, TreeDef, Unresolved, created_populations, gate_parameters,
+};
+use flowgo_cache::SourceId;
+use flowgo_fcs::FcsFile;
+use flowgo_fcs::scale::flowjo_rescale;
+use flowgo_gate::{EventSource, Gate, ParameterId, PopulationId, Rule, Scale, StatRequest};
+use flowgo_journal::{Command, Step};
+use serde::{Deserialize, Serialize};
+
+use crate::error::AppError;
+use crate::gating::{
+    GateReport, GateSpec, PopulationRow, ScaleRow, ScaleSpec, StatSpec, TreeReply, reshaped, rule_kind,
+    rule_operands,
+};
+use crate::plot::{self, Axis, Frame, Placer};
+use crate::sample::{PanelRecord, SampleRecord};
+use crate::session::{Open, Session, run};
+
+/// Bins along each axis of a two-parameter plot, unless the interface asks
+/// for another number.
+const GRID_BINS: u32 = 512;
+
+/// Bins of a histogram, unless the interface asks for another number.
+const HISTOGRAM_BINS: u32 = 256;
+
+/// The arguments of `gates.add`.
+#[derive(Debug, Deserialize)]
+pub struct AddGate {
+    /// The sample.
+    pub sample: u64,
+    /// The new population's name. Quadrants name themselves.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The population the gate is drawn on, or nothing for all events.
+    #[serde(default)]
+    pub parent: Option<u64>,
+    /// The outline.
+    pub gate: GateSpec,
+}
+
+/// One changed outline of `gates.edit`.
+#[derive(Debug, Deserialize)]
+pub struct GateEdit {
+    /// The population.
+    pub id: u64,
+    /// Its new outline.
+    pub gate: GateSpec,
+}
+
+/// The arguments of `gates.edit`.
+#[derive(Debug, Deserialize)]
+pub struct EditGates {
+    /// The sample.
+    pub sample: u64,
+    /// The changed outlines. Several are one step of undo, as when the
+    /// split point of four quadrants moves.
+    pub edits: Vec<GateEdit>,
+    /// True for one of many small changes in a row, such as the presses of
+    /// an arrow key, which are then one step of undo together.
+    #[serde(default)]
+    pub nudge: bool,
+}
+
+/// The arguments of `gates.rename`.
+#[derive(Debug, Deserialize)]
+pub struct RenameGate {
+    /// The sample.
+    pub sample: u64,
+    /// The population.
+    pub id: u64,
+    /// Its new name.
+    pub name: String,
+}
+
+/// The arguments of `gates.remove`.
+#[derive(Debug, Deserialize)]
+pub struct RemoveGates {
+    /// The sample.
+    pub sample: u64,
+    /// The populations. Each goes with everything gated from it.
+    pub ids: Vec<u64>,
+}
+
+/// The arguments of `gates.copy`.
+#[derive(Debug, Deserialize)]
+pub struct CopyGates {
+    /// The sample whose gates are copied.
+    pub from: u64,
+    /// The samples to copy them to, or nothing for every other sample.
+    #[serde(default)]
+    pub to: Option<Vec<u64>>,
+    /// False to add the copies next to the gates a sample already has. By
+    /// default they replace them.
+    #[serde(default)]
+    pub keep: bool,
+}
+
+/// The arguments of `scales.set`.
+#[derive(Debug, Deserialize)]
+pub struct SetAxisScale {
+    /// The sample.
+    pub sample: u64,
+    /// The parameter's position in the sample.
+    pub parameter: usize,
+    /// The scale, or nothing to go back to FlowGo's default.
+    #[serde(default)]
+    pub scale: Option<ScaleSpec>,
+    /// True for one of many small changes in a row.
+    #[serde(default)]
+    pub nudge: bool,
+    /// True to set the scale on every sample that has a parameter of this
+    /// name.
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// The arguments of `plot.frame`.
+#[derive(Debug, Deserialize)]
+pub struct PlotArgs {
+    /// The sample.
+    pub sample: u64,
+    /// The parameter on the x axis.
+    pub x: usize,
+    /// The parameter on the y axis, or nothing for a histogram of `x`.
+    #[serde(default)]
+    pub y: Option<usize>,
+    /// The population to show, or nothing for all events.
+    #[serde(default)]
+    pub population: Option<u64>,
+    /// Bins along each axis.
+    #[serde(default)]
+    pub bins: Option<u32>,
+}
+
+/// The arguments of `stats.compute`.
+#[derive(Debug, Deserialize)]
+pub struct StatArgs {
+    /// The sample.
+    pub sample: u64,
+    /// The statistics.
+    pub requests: Vec<StatSpec>,
+}
+
+/// The reply of `stats.compute`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StatReply {
+    /// The value of each request, in order. Nothing where a statistic has
+    /// no value, such as the median of no events.
+    pub values: Vec<Option<f64>>,
+}
+
+/// What the engine needs of one sample to gate and plot it, copied out of
+/// the workspace so that the lock can be let go.
+struct Sampled {
+    id: u64,
+    /// The sample's key in the stored model: its id as text.
+    key: String,
+    record: SampleRecord,
+    panel: Arc<PanelRecord>,
+    /// The parameter names, by position.
+    names: Vec<String>,
+    /// The cytometer's FlowJo rescale.
+    rescale: f64,
+    revision: u64,
+    /// The stored populations and scales, when the sample has any.
+    def: Option<TreeDef>,
+    /// The stored tree on this sample's parameter positions.
+    resolved: Resolved,
+}
+
+impl Sampled {
+    fn of(open: &Open, sample: u64) -> Result<Sampled, AppError> {
+        let record = open
+            .samples
+            .get(&sample)
+            .cloned()
+            .ok_or_else(|| AppError::not_found(format!("The workspace has no sample {sample}.")))?;
+        let panel = open
+            .panels
+            .get(&record.panel)
+            .cloned()
+            .ok_or_else(|| AppError::not_found("The sample's parameter list is missing."))?;
+        let names: Vec<String> = panel.parameters.iter().map(|p| p.name.clone()).collect();
+        let key = sample.to_string();
+        let rescale = record.cytometer().map_or(1.0, flowjo_rescale);
+        Ok(Sampled {
+            id: sample,
+            def: open.model.tree(&key).cloned(),
+            resolved: open.model.resolve(&key, &names),
+            revision: open.file.revision(),
+            key,
+            record,
+            panel,
+            names,
+            rescale,
+        })
+    }
+
+    fn check(&self, position: usize) -> Result<(), AppError> {
+        if position < self.names.len() {
+            Ok(())
+        } else {
+            Err(AppError::invalid(format!(
+                "{} has no parameter {}.",
+                self.record.name,
+                position + 1
+            )))
+        }
+    }
+
+    /// The first position of the parameter of this name.
+    fn position(&self, name: &str) -> Option<ParameterId> {
+        self.names.iter().position(|other| other == name)
+    }
+
+    /// FlowGo's default scale for the parameter at `position`.
+    fn default_spec(&self, position: usize) -> ScaleSpec {
+        let parameter = &self.panel.parameters[position];
+        ScaleSpec::default_for(
+            &parameter.name,
+            parameter.range / self.rescale,
+            self.record.cytometer(),
+        )
+    }
+
+    /// What a parameter is called on an axis: its label, or else its name.
+    fn title(&self, position: usize) -> &str {
+        let parameter = &self.panel.parameters[position];
+        parameter.label.as_deref().unwrap_or(&parameter.name)
+    }
+
+    /// True when a stored gate of the sample is on the parameter `name`.
+    fn gated_on(&self, name: &str) -> bool {
+        self.def.as_ref().is_some_and(|def| {
+            def.populations()
+                .any(|(_, stored)| stored.rule.parameters().iter().any(|p| p == name))
+        })
+    }
+
+    fn explain(&self, why: &Unresolved) -> String {
+        let named = |id: PopulationId| {
+            self.def
+                .as_ref()
+                .and_then(|def| def.population(id))
+                .map_or_else(|| format!("population {}", id.0), |stored| stored.name.clone())
+        };
+        match why {
+            Unresolved::MissingParameter(name) => format!("This sample has no parameter named {name}."),
+            Unresolved::MissingScale(name) => format!("The parameter {name} has no axis scale."),
+            Unresolved::MissingPopulation(_) => "It names a population that is no longer there.".to_owned(),
+            Unresolved::DependsOn(id) => format!("It depends on {}, which cannot be evaluated.", named(*id)),
+            Unresolved::Refused(reason) => format!("The gate cannot be used: {reason}."),
+            _ => "It cannot be evaluated on this sample.".to_owned(),
+        }
+    }
+}
+
+fn percent(count: Option<u64>, of: Option<u64>) -> Option<f64> {
+    match (count, of) {
+        (Some(count), Some(of)) if of > 0 => Some(count as f64 / of as f64 * 100.0),
+        _ => None,
+    }
+}
+
+fn gate_report(open: &Open, step: Option<Step>) -> Result<GateReport, AppError> {
+    let ids = step
+        .as_ref()
+        .map(|step| {
+            created_populations(step)
+                .into_iter()
+                .map(|(_, id)| id.0)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(GateReport {
+        done: step.is_some(),
+        label: step.map(|s| s.label),
+        ids,
+        state: open.state()?,
+    })
+}
+
+/// Runs the commands as one step: alone when there is one, so that it keeps
+/// its own label, and as a batch otherwise.
+fn execute(
+    open: &mut Open,
+    mut commands: Vec<Box<dyn Command + Send>>,
+    label: String,
+    merge_key: Option<String>,
+) -> Result<GateReport, AppError> {
+    let step = match commands.len() {
+        0 => None,
+        1 => {
+            let command = commands.remove(0);
+            run(open, |file| file.execute(&*command))?
+        }
+        _ => {
+            let batch = Batch {
+                label,
+                merge_key,
+                commands,
+            };
+            run(open, |file| file.execute(&batch))?
+        }
+    };
+    gate_report(open, step)
+}
+
+impl Session {
+    fn sampled(&self, sample: u64) -> Result<Sampled, AppError> {
+        let guard = self.lock();
+        let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+        Sampled::of(open, sample)
+    }
+
+    /// The scale with these settings, from the ones built before when it
+    /// is among them.
+    fn built(&self, spec: ScaleSpec) -> Result<Scale, AppError> {
+        let key = format!("{spec:?}");
+        let mut built = self.default_scales.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(scale) = built.get(&key) {
+            return Ok(scale.clone());
+        }
+        let scale = spec.scale()?;
+        built.insert(key, scale.clone());
+        Ok(scale)
+    }
+
+    /// The scale the parameter at `position` is shown on, and whether it is
+    /// stored for the sample.
+    fn scale_at(&self, sample: &Sampled, position: usize) -> Result<(Scale, bool), AppError> {
+        sample.check(position)?;
+        match sample.resolved.scales.get(position) {
+            Some(scale) => Ok((scale.clone(), true)),
+            None => Ok((self.built(sample.default_spec(position))?, false)),
+        }
+    }
+
+    /// The commands that store FlowGo's default scale for each of the
+    /// parameters that has no stored one. A gate counts on its axes' scales,
+    /// so they are stored with the first gate drawn on them.
+    fn store_scales(
+        &self,
+        sample: &Sampled,
+        positions: &[usize],
+        commands: &mut Vec<Box<dyn Command + Send>>,
+    ) -> Result<(), AppError> {
+        let mut done: Vec<usize> = Vec::new();
+        for position in positions {
+            sample.check(*position)?;
+            if done.contains(position) || sample.position(&sample.names[*position]) != Some(*position) {
+                continue;
+            }
+            done.push(*position);
+            if sample.resolved.scales.get(*position).is_none() {
+                commands.push(Box::new(SetScale {
+                    tree: sample.key.clone(),
+                    parameter: sample.names[*position].clone(),
+                    scale: Some(self.built(sample.default_spec(*position))?),
+                    nudge: false,
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// The sample's events for the parameters `wanted`, through the cache.
+    fn source(&self, sample: &Sampled, wanted: &[ParameterId]) -> Result<CacheSource, AppError> {
+        let record = &sample.record;
+        let path = Path::new(&record.path);
+        if !path.is_file() {
+            return Err(AppError::not_found(format!(
+                "{} is no longer at {}.",
+                record.name, record.path
+            )));
+        }
+        let file = FcsFile::open(path).map_err(|e| AppError::fcs(path, &e))?;
+        if file.parameters().len() != sample.panel.parameters.len() {
+            return Err(AppError::new(
+                "changed",
+                format!("{} has changed since it was added to the workspace.", record.name),
+            ));
+        }
+        // Computed from the file as it is now, so the cache can never hand
+        // back the columns of an older version of the file.
+        let id = SourceId::of(&file)?;
+        Ok(CacheSource::for_sample(
+            &self.cache()?,
+            &file,
+            id,
+            None,
+            wanted,
+            sample.rescale,
+        )?)
+    }
+
+    /// The sample's gates evaluated, and its events for the gates'
+    /// parameters and `extra`. After an edit only what changed is computed.
+    fn evaluate(&self, sample: &Sampled, extra: &[ParameterId]) -> Result<(Held, CacheSource), AppError> {
+        let mut wanted = gate_parameters(&sample.resolved.tree);
+        for parameter in extra {
+            if !wanted.contains(parameter) {
+                wanted.push(*parameter);
+            }
+        }
+        let mut source = self.source(sample, &wanted)?;
+        let (held, _) = self.evaluations.evaluate(
+            &sample.key,
+            &sample.resolved.tree,
+            &sample.resolved.scales,
+            &mut source,
+        )?;
+        Ok((held, source))
+    }
+
+    /// A sample's gating tree with the count of every population.
+    ///
+    /// A population that cannot be evaluated on this sample, such as a gate
+    /// on a parameter the sample lacks, is listed without a count and with
+    /// the reason. When the sample's file cannot be read, the tree is still
+    /// listed, without counts, and the reply says why.
+    pub fn gate_tree(&self, sample: u64) -> Result<TreeReply, AppError> {
+        let sample = self.sampled(sample)?;
+        let mut reply = TreeReply {
+            sample: sample.id,
+            events: sample.record.events,
+            revision: sample.revision,
+            problem: None,
+            populations: Vec::new(),
+        };
+        let Some(def) = &sample.def else {
+            return Ok(reply);
+        };
+        let evaluation = if sample.resolved.tree.is_empty() {
+            None
+        } else {
+            match self.evaluate(&sample, &[]) {
+                Ok((held, _)) => Some(held),
+                Err(error) => {
+                    reply.problem = Some(error.message);
+                    None
+                }
+            }
+        };
+        let count = |id: PopulationId| evaluation.as_ref().and_then(|held| held.count(id));
+        for (id, stored) in def.populations() {
+            let rule = stored.rule.on(|name| sample.position(name));
+            let gate = match &rule {
+                Ok(Rule::Gate(gate)) => Some(gate),
+                _ => None,
+            };
+            let parent = match stored.parent {
+                Some(parent) => count(parent),
+                None => evaluation.as_ref().map(|_| sample.record.events),
+            };
+            reply.populations.push(PopulationRow {
+                id: id.0,
+                name: stored.name.clone(),
+                parent: stored.parent.map(|parent| parent.0),
+                kind: rule_kind(stored.rule.rule()),
+                gate: gate.map(|gate| GateSpec::of(&gate.shape)),
+                inverted: matches!(stored.rule.rule(), Rule::Gate(gate) if gate.inverted),
+                parameters: stored.rule.parameters().to_vec(),
+                operands: rule_operands(stored.rule.rule()),
+                count: count(id),
+                of_parent: percent(count(id), parent),
+                of_total: percent(count(id), Some(sample.record.events)),
+                problem: sample.resolved.unresolved.get(&id).map(|why| sample.explain(why)),
+            });
+        }
+        Ok(reply)
+    }
+
+    /// Adds a gate to a sample as a new population, as one step of undo.
+    /// A quadrant adds four.
+    pub fn add_gate(&self, arguments: AddGate) -> Result<GateReport, AppError> {
+        let mut guard = self.lock();
+        let open = guard.as_mut().ok_or_else(AppError::no_workspace)?;
+        let sample = Sampled::of(open, arguments.sample)?;
+        let parent = arguments.parent.map(PopulationId);
+        let (x, y) = arguments.gate.parameters();
+        let mut commands: Vec<Box<dyn Command + Send>> = Vec::new();
+        self.store_scales(&sample, &[x, y.unwrap_or(x)], &mut commands)?;
+
+        let mut add = |name: String, gate: Gate| -> Result<(), AppError> {
+            commands.push(Box::new(AddPopulation {
+                tree: sample.key.clone(),
+                name,
+                parent,
+                rule: NamedRule::gate(gate, &sample.names)?,
+            }));
+            Ok(())
+        };
+        let label = match &arguments.gate {
+            GateSpec::Quadrant { x, y, split } => {
+                if !split.iter().all(|v| v.is_finite()) {
+                    return Err(AppError::invalid(
+                        "A quadrant's split point must be made of numbers.",
+                    ));
+                }
+                let (across, up) = (sample.title(*x), sample.title(*y));
+                // FlowJo's order and its names.
+                let names = [
+                    format!("Q1: {across}- , {up}+"),
+                    format!("Q2: {across}+ , {up}+"),
+                    format!("Q3: {across}+ , {up}-"),
+                    format!("Q4: {across}- , {up}-"),
+                ];
+                for (name, gate) in names.into_iter().zip(Gate::quadrants(*x, *y, split[0], split[1])) {
+                    add(name, gate)?;
+                }
+                "Add quadrant gates".to_owned()
+            }
+            outline => {
+                let name = arguments.name.as_deref().map(str::trim).unwrap_or_default();
+                if name.is_empty() {
+                    return Err(AppError::invalid("A gate needs a name."));
+                }
+                add(name.to_owned(), Gate::new(outline.shape()?))?;
+                format!("Add gate {name}")
+            }
+        };
+        execute(open, commands, label, None)
+    }
+
+    /// Changes the outlines of gates of a sample, as one step of undo. A
+    /// gate keeps its grid and whether it is inverted.
+    pub fn edit_gates(&self, arguments: EditGates) -> Result<GateReport, AppError> {
+        let mut guard = self.lock();
+        let open = guard.as_mut().ok_or_else(AppError::no_workspace)?;
+        let sample = Sampled::of(open, arguments.sample)?;
+        let mut scales: Vec<Box<dyn Command + Send>> = Vec::new();
+        let mut rules: Vec<Box<dyn Command + Send>> = Vec::new();
+        let mut ids = Vec::new();
+        let mut positions = Vec::new();
+        for edit in &arguments.edits {
+            let id = PopulationId(edit.id);
+            let stored = sample
+                .def
+                .as_ref()
+                .and_then(|def| def.population(id))
+                .ok_or_else(|| {
+                    AppError::not_found(format!("{} has no population {}.", sample.record.name, edit.id))
+                })?;
+            let (x, y) = edit.gate.parameters();
+            positions.extend([x, y.unwrap_or(x)]);
+            let gate = reshaped(stored.rule.rule(), edit.gate.shape()?)?;
+            rules.push(Box::new(SetRule {
+                tree: sample.key.clone(),
+                id,
+                rule: NamedRule::gate(gate, &sample.names)?,
+                // A batch merges as a whole, by its own key.
+                nudge: arguments.nudge && arguments.edits.len() == 1,
+            }));
+            ids.push(edit.id);
+        }
+        self.store_scales(&sample, &positions, &mut scales)?;
+        scales.append(&mut rules);
+        let label = if ids.len() == 1 {
+            "Change gate"
+        } else {
+            "Change gates"
+        };
+        let merge_key = arguments
+            .nudge
+            .then(|| format!("gates.edit|{}|{ids:?}", sample.key));
+        execute(open, scales, label.to_owned(), merge_key)
+    }
+
+    /// Renames a population.
+    pub fn rename_gate(&self, arguments: RenameGate) -> Result<GateReport, AppError> {
+        let mut guard = self.lock();
+        let open = guard.as_mut().ok_or_else(AppError::no_workspace)?;
+        let name = arguments.name.trim();
+        if name.is_empty() {
+            return Err(AppError::invalid("A gate needs a name."));
+        }
+        let command = RenamePopulation {
+            tree: arguments.sample.to_string(),
+            id: PopulationId(arguments.id),
+            name: name.to_owned(),
+        };
+        execute(open, vec![Box::new(command)], String::new(), None)
+    }
+
+    /// Removes populations of a sample, each with everything gated from
+    /// it, as one step of undo. Ids the sample does not have are ignored.
+    pub fn remove_gates(&self, arguments: RemoveGates) -> Result<GateReport, AppError> {
+        let mut guard = self.lock();
+        let open = guard.as_mut().ok_or_else(AppError::no_workspace)?;
+        let sample = Sampled::of(open, arguments.sample)?;
+        let Some(def) = &sample.def else {
+            return gate_report(open, None);
+        };
+        let mut ids: Vec<u64> = arguments
+            .ids
+            .iter()
+            .copied()
+            .filter(|id| def.population(PopulationId(*id)).is_some())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        // A population below another one in the list goes with it.
+        let under_another = |id: u64| {
+            let mut above = def.population(PopulationId(id)).and_then(|stored| stored.parent);
+            let mut steps = 0;
+            while let Some(parent) = above {
+                if ids.contains(&parent.0) {
+                    return true;
+                }
+                steps += 1;
+                if steps > 10_000 {
+                    break;
+                }
+                above = def.population(parent).and_then(|stored| stored.parent);
+            }
+            false
+        };
+        let commands: Vec<Box<dyn Command + Send>> = ids
+            .iter()
+            .filter(|id| !under_another(**id))
+            .map(|id| {
+                Box::new(RemovePopulation {
+                    tree: sample.key.clone(),
+                    id: PopulationId(*id),
+                }) as Box<dyn Command + Send>
+            })
+            .collect();
+        let label = format!("Remove {} gates", commands.len());
+        execute(open, commands, label, None)
+    }
+
+    /// Copies a sample's gates and scales to other samples, as one step of
+    /// undo.
+    pub fn copy_gates(&self, arguments: CopyGates) -> Result<GateReport, AppError> {
+        let mut guard = self.lock();
+        let open = guard.as_mut().ok_or_else(AppError::no_workspace)?;
+        if !open.samples.contains_key(&arguments.from) {
+            return Err(AppError::not_found(format!(
+                "The workspace has no sample {}.",
+                arguments.from
+            )));
+        }
+        let to: Vec<String> = match arguments.to {
+            Some(ids) => ids
+                .iter()
+                .filter(|id| open.samples.contains_key(id))
+                .map(u64::to_string)
+                .collect(),
+            None => open.samples.keys().map(u64::to_string).collect(),
+        };
+        let command = CopyTree {
+            from: arguments.from.to_string(),
+            to,
+            replace: !arguments.keep,
+            scales: true,
+        };
+        execute(open, vec![Box::new(command)], String::new(), None)
+    }
+
+    /// Every parameter of a sample with the scale it is shown on.
+    pub fn scales(&self, sample: u64) -> Result<Vec<ScaleRow>, AppError> {
+        let sample = self.sampled(sample)?;
+        sample
+            .panel
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(index, parameter)| {
+                let stored = sample.resolved.scales.get(index);
+                Ok(ScaleRow {
+                    index,
+                    name: parameter.name.clone(),
+                    label: parameter.label.clone(),
+                    scale: match stored {
+                        Some(scale) => ScaleSpec::of(scale)?,
+                        None => sample.default_spec(index),
+                    },
+                    stored: stored.is_some(),
+                })
+            })
+            .collect()
+    }
+
+    /// Sets the axis scale of a parameter, on one sample or on every sample
+    /// that has a parameter of that name, as one step of undo.
+    ///
+    /// Without a scale the parameter goes back to FlowGo's default. Where a
+    /// gate is on the parameter the default is stored, since a gate counts
+    /// on its scale.
+    pub fn set_scale(&self, arguments: SetAxisScale) -> Result<GateReport, AppError> {
+        let mut guard = self.lock();
+        let open = guard.as_mut().ok_or_else(AppError::no_workspace)?;
+        let first = Sampled::of(open, arguments.sample)?;
+        first.check(arguments.parameter)?;
+        let name = first.names[arguments.parameter].clone();
+        let chosen = arguments.scale.map(|spec| spec.scale()).transpose()?;
+
+        let mut samples = vec![first];
+        if arguments.all {
+            let others: Vec<u64> = open
+                .samples
+                .keys()
+                .copied()
+                .filter(|id| *id != arguments.sample)
+                .collect();
+            for id in others {
+                // A sample with a damaged parameter list is left as it is.
+                if let Ok(other) = Sampled::of(open, id)
+                    && other.position(&name).is_some()
+                {
+                    samples.push(other);
+                }
+            }
+        }
+        let mut commands: Vec<Box<dyn Command + Send>> = Vec::new();
+        for sample in &samples {
+            let scale = match (&chosen, sample.position(&name)) {
+                (Some(scale), _) => Some(scale.clone()),
+                (None, Some(position)) if sample.gated_on(&name) => {
+                    Some(self.built(sample.default_spec(position))?)
+                }
+                (None, _) => None,
+            };
+            commands.push(Box::new(SetScale {
+                tree: sample.key.clone(),
+                parameter: name.clone(),
+                scale,
+                nudge: arguments.nudge && samples.len() == 1,
+            }));
+        }
+        let merge_key = arguments.nudge.then(|| format!("scales.set|{name}|all"));
+        execute(open, commands, format!("Change the scale of {name}"), merge_key)
+    }
+
+    /// The counts of a plot of one population of a sample: a grid for two
+    /// parameters, a row of bins for one.
+    ///
+    /// Each axis is on the parameter's scale, stored or default, and the
+    /// frame's header carries the axes ready to draw.
+    pub fn plot_frame(&self, arguments: &PlotArgs) -> Result<Frame, AppError> {
+        let sample = self.sampled(arguments.sample)?;
+        let axis = |position: usize, bins: u32| -> Result<(Axis, Placer), AppError> {
+            let (scale, stored) = self.scale_at(&sample, position)?;
+            let parameter = &sample.panel.parameters[position];
+            Ok((
+                Axis::of(
+                    position,
+                    &parameter.name,
+                    parameter.label.as_deref(),
+                    &scale,
+                    stored,
+                )?,
+                Placer::new(&scale, bins)?,
+            ))
+        };
+        let bins = arguments.bins.unwrap_or(if arguments.y.is_some() {
+            GRID_BINS
+        } else {
+            HISTOGRAM_BINS
+        });
+        let (x_axis, x_placer) = axis(arguments.x, bins)?;
+        let y = arguments.y.map(|y| axis(y, bins)).transpose()?;
+
+        let mut wanted = vec![arguments.x];
+        wanted.extend(arguments.y.filter(|y| *y != arguments.x));
+        // All events need no gates, so none are evaluated for them.
+        let (held, mut source) = match arguments.population {
+            Some(_) => {
+                let (held, source) = self.evaluate(&sample, &wanted)?;
+                (Some(held), source)
+            }
+            None => (None, self.source(&sample, &wanted)?),
+        };
+        let mask = match (arguments.population, &held) {
+            (Some(id), Some(held)) => Some(held.mask(PopulationId(id)).ok_or_else(|| {
+                let why = sample.resolved.unresolved.get(&PopulationId(id)).map_or_else(
+                    || "It is not in the sample's gating tree.".to_owned(),
+                    |why| sample.explain(why),
+                );
+                AppError::not_found(format!(
+                    "That population cannot be shown on {}. {why}",
+                    sample.record.name
+                ))
+            })?),
+            _ => None,
+        };
+
+        let mut header = serde_json::json!({
+            "sample": sample.id,
+            "population": arguments.population,
+            "revision": sample.revision,
+            "events": source.event_count(),
+        });
+        let counts = match (&y, arguments.y) {
+            (Some((y_axis, y_placer)), Some(y)) => {
+                let counts = plot::grid(&mut source, (arguments.x, &x_placer), (y, y_placer), mask)?;
+                header["kind"] = "grid".into();
+                header["bins"] = serde_json::json!([bins, bins]);
+                header["y"] = serde_json::to_value(y_axis)?;
+                counts
+            }
+            _ => {
+                let counts = plot::histogram(&mut source, (arguments.x, &x_placer), mask)?;
+                header["kind"] = "histogram".into();
+                header["bins"] = serde_json::json!([bins]);
+                counts
+            }
+        };
+        header["x"] = serde_json::to_value(&x_axis)?;
+        header["shown"] = counts.shown.into();
+        header["peak"] = counts.peak().into();
+        Ok(Frame {
+            header,
+            data: counts.to_bytes(),
+        })
+    }
+
+    /// Statistics of populations of a sample, in request order.
+    pub fn statistics(&self, arguments: &StatArgs) -> Result<StatReply, AppError> {
+        let sample = self.sampled(arguments.sample)?;
+        let mut requests: Vec<StatRequest> = Vec::with_capacity(arguments.requests.len());
+        let mut parameters: Vec<ParameterId> = Vec::new();
+        for spec in &arguments.requests {
+            requests.push(spec.request()?);
+            if let Some(parameter) = spec.parameter {
+                sample.check(parameter)?;
+                if !parameters.contains(&parameter) {
+                    parameters.push(parameter);
+                }
+            }
+        }
+        // Some statistics are taken on the parameter's scale.
+        let mut scales = sample.resolved.scales.clone();
+        for parameter in &parameters {
+            if scales.get(*parameter).is_none() {
+                scales.set(*parameter, self.built(sample.default_spec(*parameter))?);
+            }
+        }
+        let (held, mut source) = self.evaluate(&sample, &parameters)?;
+        let values = held.statistics(&sample.resolved.tree, &scales, &mut source, &requests)?;
+        Ok(StatReply {
+            values: values
+                .into_iter()
+                .map(|value| value.filter(|v| v.is_finite()))
+                .collect(),
+        })
+    }
+}
