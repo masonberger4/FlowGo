@@ -3,8 +3,9 @@
 A flow cytometry analysis app for Windows 11, built so that it does not crash
 and does not run out of memory on large, multi-plate experiments.
 
-The engine is written in Rust. The desktop shell (Tauri) and the interface
-(TypeScript) come in later phases.
+The engine is written in Rust. The desktop shell is Tauri, and the interface
+is TypeScript and holds no event data: it asks the engine for small results
+and paints them.
 
 ## Status
 
@@ -55,6 +56,28 @@ biexponential and log), is read and written back unchanged. None of the
 workspaces gates on a log, arcsinh, Logicle or Hyperlog axis or holds an
 arcsinh, Logicle or Hyperlog element, so how FlowJo places gates on those
 four scales is not yet checked. The crate documentation says what is assumed.
+
+## The app
+
+| Part | What it does |
+|---|---|
+| [`crates/flowgo-app`](crates/flowgo-app) | The engine behind the window, with no window in it: one open workspace, its samples, undo and redo, the event cache and the memory budget, behind one command interface (`dispatch`). A sample is stored as its path, its content identity and a few keywords, not as a copy of the file's keywords, and the samples of a plate share one stored parameter list. Also plot frames: the engine counts events into a grid and sends the grid, so a plot costs the interface 256 KiB whatever the size of the file. |
+| [`app`](app) | The interface (TypeScript, React) and, in [`app/src-tauri`](app/src-tauri), the desktop shell. Open or create a workspace, add FCS files or folders (also by dropping them on the window), a sample list that only draws the rows on screen, undo and redo from the journal, and a plot surface that paints on a 2D canvas and so needs no graphics card. The shell is thin: one window, one command that passes everything to `flowgo-app`. |
+
+CI builds the Windows installer on every push: open the latest run of the
+`CI` workflow on GitHub and download the `FlowGo-windows-installer` artifact.
+It installs for the current user, without administrator rights. The build is
+not code-signed yet, so Windows SmartScreen asks before the first run.
+
+To work on the app, see [`app/README.md`](app/README.md). In short, with
+Node 22:
+
+```sh
+cd app
+npm ci
+npm run tauri dev      # on Windows: the app, reloading as the interface changes
+npm run build && npm test && npm run e2e   # anywhere: unit tests, and browser tests against the real engine
+```
 
 ## Build and test
 

@@ -1,0 +1,61 @@
+import { useEffect } from "react";
+import { useAppState, useStore } from "../state/store";
+import { PlotPanel } from "./PlotPanel";
+import { SampleList } from "./SampleList";
+import { StatusBar } from "./StatusBar";
+import { Toasts } from "./Toasts";
+import { TopBar } from "./TopBar";
+import { Welcome } from "./Welcome";
+
+export function App() {
+  const store = useStore();
+  const { ready, workspace, dropping } = useAppState();
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+      // Typing in a field keeps the field's own undo.
+      const target = event.target;
+      const typing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+      const key = event.key.toLowerCase();
+      if (key === "z" && !typing) {
+        event.preventDefault();
+        void (event.shiftKey ? store.redo() : store.undo());
+      } else if (key === "y" && !typing) {
+        event.preventDefault();
+        void store.redo();
+      } else if (key === "o") {
+        event.preventDefault();
+        void store.openWorkspace();
+      } else if (key === "n") {
+        event.preventDefault();
+        void store.newWorkspace();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [store]);
+
+  if (!ready) return <div className="app starting" />;
+
+  return (
+    <div className="app">
+      <TopBar />
+      {workspace.open ? (
+        <main className="workbench">
+          <SampleList />
+          <PlotPanel />
+        </main>
+      ) : (
+        <Welcome />
+      )}
+      <StatusBar />
+      <Toasts />
+      {dropping && (
+        <div className="drop-veil">
+          <div className="drop-card">{workspace.open ? "Drop to add to this workspace" : "Drop a workspace to open it"}</div>
+        </div>
+      )}
+    </div>
+  );
+}

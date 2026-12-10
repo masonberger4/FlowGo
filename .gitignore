@@ -22,3 +22,10 @@
 __pycache__/
 *.pyc
 .DS_Store
+
+# The interface: installed packages, builds and test output.
+node_modules/
+/app/dist/
+/app/test-results/
+/app/playwright-report/
+/app/src-tauri/gen/schemas/

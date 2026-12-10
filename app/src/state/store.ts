@@ -1,0 +1,334 @@
+// The interface's state, in one place. Components read it with
+// `useAppState` and change it only through the store's actions, each of
+// which is one engine command and what follows from its answer.
+
+import { useSyncExternalStore } from "react";
+import {
+  type AddReport,
+  type AppInfo,
+  errorMessage,
+  type MemoryReport,
+  type SampleRow,
+  type StepReport,
+  type WorkspaceState,
+} from "../engine/types";
+import type { Host } from "../host";
+
+export interface Toast {
+  id: number;
+  tone: "info" | "error";
+  text: string;
+  /** More lines, shown when the toast is opened. */
+  detail: string[];
+}
+
+export interface AppState {
+  /** The first answer from the engine has arrived. */
+  ready: boolean;
+  /** The engine could not be reached at all. */
+  fatal: string | null;
+  info: AppInfo | null;
+  workspace: WorkspaceState;
+  samples: SampleRow[];
+  selected: ReadonlySet<number>;
+  /** The sample the plot shows. */
+  focus: number | null;
+  /** What the engine is doing, when it takes long enough to say. */
+  busy: string | null;
+  toasts: Toast[];
+  memory: MemoryReport | null;
+  /** Files are being dragged over the window. */
+  dropping: boolean;
+}
+
+const CLOSED: WorkspaceState = {
+  open: false,
+  path: null,
+  name: null,
+  revision: 0,
+  samples: 0,
+  events: 0,
+  undo: null,
+  redo: null,
+};
+
+const FCS_FILTER = [{ name: "FCS files", extensions: ["fcs"] }];
+
+function plural(count: number, one: string, many: string): string {
+  return `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
+}
+
+export class Store {
+  private state: AppState = {
+    ready: false,
+    fatal: null,
+    info: null,
+    workspace: CLOSED,
+    samples: [],
+    selected: new Set(),
+    focus: null,
+    busy: null,
+    toasts: [],
+    memory: null,
+    dropping: false,
+  };
+  private listeners = new Set<() => void>();
+  private nextToast = 1;
+
+  constructor(readonly host: Host) {}
+
+  get = (): AppState => this.state;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  private set(patch: Partial<AppState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+
+  // ---- toasts ----
+
+  toast(tone: Toast["tone"], text: string, detail: string[] = []): void {
+    const toast: Toast = { id: this.nextToast++, tone, text, detail };
+    this.set({ toasts: [...this.state.toasts.slice(-3), toast] });
+    // A plain confirmation leaves by itself. Errors and anything with
+    // details stay until dismissed.
+    if (tone === "info" && detail.length === 0) {
+      window.setTimeout(() => this.dismiss(toast.id), 5000);
+    }
+  }
+
+  dismiss = (id: number): void => {
+    this.set({ toasts: this.state.toasts.filter((toast) => toast.id !== id) });
+  };
+
+  // ---- plumbing ----
+
+  /** Runs one action: shows what is happening, and shows what went wrong. */
+  private async run(busy: string | null, action: () => Promise<void>): Promise<void> {
+    if (this.state.busy !== null) return;
+    this.set({ busy });
+    try {
+      await action();
+    } catch (error) {
+      this.toast("error", errorMessage(error));
+      // The engine reloads a workspace that changed under it, so show that.
+      await this.reload().catch(() => {});
+    } finally {
+      this.set({ busy: null });
+      void this.refreshMemory();
+    }
+  }
+
+  /** Takes a new workspace state and loads the sample list when it changed. */
+  private async follow(workspace: WorkspaceState): Promise<void> {
+    const before = this.state.workspace;
+    const changed = workspace.path !== before.path || workspace.revision !== before.revision;
+    if (!changed) {
+      this.set({ workspace });
+      return;
+    }
+    const samples = workspace.open ? await this.host.call<SampleRow[]>("samples.list") : [];
+    const ids = new Set(samples.map((sample) => sample.id));
+    const sameFile = workspace.path === before.path;
+    const selected = new Set(sameFile ? [...this.state.selected].filter((id) => ids.has(id)) : []);
+    const focus = sameFile && this.state.focus !== null && ids.has(this.state.focus) ? this.state.focus : null;
+    this.set({ workspace, samples, selected, focus });
+    this.host.setTitle(workspace.name ? `${workspace.name} - FlowGo` : "FlowGo");
+  }
+
+  private async reload(): Promise<void> {
+    const workspace = await this.host.call<WorkspaceState>("workspace.state");
+    // Forces the list to load even when the revision is the one we hold.
+    this.state = { ...this.state, workspace: { ...this.state.workspace, revision: -1 } };
+    await this.follow(workspace);
+  }
+
+  async refreshMemory(): Promise<void> {
+    try {
+      this.set({ memory: await this.host.call<MemoryReport>("memory.stats") });
+    } catch {
+      // The meter is not worth an error message.
+    }
+  }
+
+  // ---- actions ----
+
+  async boot(): Promise<void> {
+    try {
+      const info = await this.host.call<AppInfo>("app.info");
+      this.set({ info, memory: info.memory });
+      await this.follow(info.state);
+      this.set({ ready: true });
+    } catch (error) {
+      this.set({ ready: true, fatal: errorMessage(error) });
+    }
+    this.host.onDrop(
+      (paths) => void this.dropped(paths),
+      (over) => this.set({ dropping: over }),
+    );
+  }
+
+  private async refreshRecent(): Promise<void> {
+    const info = await this.host.call<AppInfo>("app.info");
+    this.set({ info });
+  }
+
+  private workspaceFilter() {
+    const extension = this.state.info?.workspace_extension ?? "flowgo";
+    return [{ name: "FlowGo workspace", extensions: [extension] }];
+  }
+
+  newWorkspace = (): Promise<void> =>
+    this.run(null, async () => {
+      const extension = this.state.info?.workspace_extension ?? "flowgo";
+      let path = await this.host.pickSavePath({
+        title: "New workspace",
+        defaultName: `Untitled.${extension}`,
+        filters: this.workspaceFilter(),
+      });
+      if (path === null) return;
+      if (!path.toLowerCase().endsWith(`.${extension}`)) path += `.${extension}`;
+      await this.follow(await this.host.call<WorkspaceState>("workspace.create", { path }));
+      await this.refreshRecent();
+    });
+
+  openWorkspace = (path?: string): Promise<void> =>
+    this.run("Opening the workspace", async () => {
+      let target = path ?? null;
+      if (target === null) {
+        const picked = await this.host.pickFiles({
+          title: "Open workspace",
+          filters: this.workspaceFilter(),
+          multiple: false,
+        });
+        target = picked?.[0] ?? null;
+      }
+      if (target === null) return;
+      await this.follow(await this.host.call<WorkspaceState>("workspace.open", { path: target }));
+      await this.refreshRecent();
+    });
+
+  closeWorkspace = (): Promise<void> =>
+    this.run(null, async () => {
+      await this.follow(await this.host.call<WorkspaceState>("workspace.close"));
+      await this.refreshRecent();
+    });
+
+  forgetRecent = (path: string): Promise<void> =>
+    this.run(null, async () => {
+      await this.host.call("recent.forget", { path });
+      await this.refreshRecent();
+    });
+
+  addFiles = async (): Promise<void> => {
+    const paths = await this.host.pickFiles({ title: "Add FCS files", filters: FCS_FILTER, multiple: true });
+    if (paths !== null) await this.addPaths(paths);
+  };
+
+  addFolder = async (): Promise<void> => {
+    const folder = await this.host.pickFolder({ title: "Add every FCS file in a folder" });
+    if (folder !== null) await this.addPaths([folder]);
+  };
+
+  addPaths = (paths: string[]): Promise<void> =>
+    this.run("Adding samples", async () => {
+      const report = await this.host.call<AddReport>("samples.add", { paths });
+      await this.follow(report.state);
+      const added = report.added.length;
+      if (added > 0) {
+        // Show the first new sample, so there is something to look at.
+        const first = report.added[0] ?? null;
+        this.set({ selected: new Set(first === null ? [] : [first]), focus: first });
+      }
+      const skipped = report.skipped.map((entry) => `${entry.path}: ${entry.reason}`);
+      if (added === 0 && skipped.length === 0) {
+        this.toast("info", "No FCS files were found there.");
+      } else if (skipped.length === 0) {
+        this.toast("info", `Added ${plural(added, "sample", "samples")}.`);
+      } else {
+        this.toast(
+          added > 0 ? "info" : "error",
+          `Added ${plural(added, "sample", "samples")}. ${plural(skipped.length, "file was", "files were")} left out.`,
+          skipped,
+        );
+      }
+    });
+
+  /** Files dropped on the window: a workspace is opened, anything else is added. */
+  private async dropped(paths: string[]): Promise<void> {
+    const extension = `.${this.state.info?.workspace_extension ?? "flowgo"}`;
+    const workspace = paths.find((path) => path.toLowerCase().endsWith(extension));
+    if (workspace !== undefined) {
+      await this.openWorkspace(workspace);
+    } else if (this.state.workspace.open) {
+      await this.addPaths(paths);
+    } else {
+      this.toast("info", "Create or open a workspace first, then drop FCS files on it.");
+    }
+  }
+
+  removeSelected = (): Promise<void> =>
+    this.run(null, async () => {
+      const ids = [...this.state.selected];
+      if (ids.length === 0) return;
+      const report = await this.host.call<StepReport>("samples.remove", { ids });
+      await this.follow(report.state);
+    });
+
+  undo = (): Promise<void> => this.step("history.undo");
+  redo = (): Promise<void> => this.step("history.redo");
+
+  private step(command: "history.undo" | "history.redo"): Promise<void> {
+    return this.run(null, async () => {
+      const report = await this.host.call<StepReport>(command);
+      await this.follow(report.state);
+    });
+  }
+
+  // ---- selection ----
+
+  /**
+   * Selects in the sample list. `order` is the list as it is shown, which
+   * a range needs.
+   */
+  select(id: number, mode: "one" | "toggle" | "range", order: number[]): void {
+    const { selected, focus } = this.state;
+    if (mode === "toggle") {
+      const next = new Set(selected);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      this.set({ selected: next, focus: next.has(id) ? id : (focus !== id ? focus : null) });
+    } else if (mode === "range" && focus !== null && order.includes(focus)) {
+      const from = order.indexOf(focus);
+      const to = order.indexOf(id);
+      const [low, high] = from < to ? [from, to] : [to, from];
+      this.set({ selected: new Set(order.slice(low, high + 1)) });
+    } else {
+      this.set({ selected: new Set([id]), focus: id });
+    }
+  }
+
+  selectAll(order: number[]): void {
+    this.set({ selected: new Set(order) });
+  }
+}
+
+let current: Store | null = null;
+
+export function installStore(store: Store): void {
+  current = store;
+}
+
+export function useStore(): Store {
+  if (current === null) throw new Error("The store is not installed.");
+  return current;
+}
+
+export function useAppState(): AppState {
+  const store = useStore();
+  return useSyncExternalStore(store.subscribe, store.get);
+}
