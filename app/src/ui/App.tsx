@@ -1,9 +1,11 @@
 import { useEffect } from "react";
 import { compStore, useCompState } from "../state/comp";
+import { layoutStore, useLayoutState } from "../state/layouts";
 import { useAppState, useStore } from "../state/store";
 import { CompScreen } from "./comp/CompScreen";
 import { FlowJoImport } from "./flowjo/FlowJoImport";
 import { GateTreePanel } from "./GateTreePanel";
+import { LayoutsScreen } from "./layouts/LayoutsScreen";
 import { PlotPanel } from "./PlotPanel";
 import { SampleList } from "./SampleList";
 import { StatsPanel } from "./StatsPanel";
@@ -16,6 +18,7 @@ export function App() {
   const store = useStore();
   const { ready, workspace, dropping } = useAppState();
   const comp = useCompState(compStore(store));
+  const layouts = useLayoutState(layoutStore(store));
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -47,7 +50,9 @@ export function App() {
   return (
     <div className="app">
       <TopBar />
-      {workspace.open && comp.open ? (
+      {workspace.open && layouts.open ? (
+        <LayoutsScreen />
+      ) : workspace.open && comp.open ? (
         <CompScreen />
       ) : workspace.open ? (
         <main className="workbench">

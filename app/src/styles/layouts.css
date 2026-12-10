@@ -1,0 +1,380 @@
+/* The layouts screen: list, page and inspector. */
+
+.layouts-button.on {
+  background: var(--accent-soft);
+  border-color: var(--select-line);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.layouts-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  min-height: 0;
+  min-width: 0;
+}
+
+.layouts-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.layouts-head h1 {
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.layouts-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.layouts-space {
+  flex: 1;
+}
+
+.layouts-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.layouts-screen select,
+.layouts-screen input[type="text"],
+.layouts-screen input[type="number"],
+.layouts-screen input:not([type]) {
+  height: 28px;
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+}
+
+.layouts-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr) 320px;
+  gap: 10px;
+  min-height: 0;
+}
+
+.layouts-list,
+.layouts-page,
+.layouts-side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-large);
+  background: var(--panel);
+}
+
+.layouts-list .panel-head {
+  align-items: center;
+}
+
+.layouts-list ul {
+  flex: 1;
+  margin: 0;
+  padding: 0 6px 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.layout-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 0 4px 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.layout-row:hover {
+  background: var(--panel-soft);
+}
+
+.layout-row.active {
+  background: var(--select);
+  border-color: var(--select-line);
+}
+
+.layout-row .icon-button {
+  visibility: hidden;
+}
+
+.layout-row:hover .icon-button,
+.layout-row.active .icon-button,
+.layout-row .icon-button:focus-visible {
+  visibility: visible;
+}
+
+.layout-row input {
+  flex: 1;
+}
+
+.layout-name {
+  flex: 1;
+}
+
+.layout-count {
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The page sits on a desk, so its edge shows whatever the theme. */
+.layouts-page {
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.layout-scroll {
+  flex: 1;
+  display: grid;
+  padding: 20px;
+  overflow: auto;
+}
+
+.layout-page {
+  position: relative;
+  margin: auto;
+  background: #ffffff;
+  box-shadow: var(--shadow);
+  user-select: none;
+  touch-action: none;
+}
+
+.layout-picture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  transition: opacity 120ms;
+}
+
+.layout-page.drawing .layout-picture {
+  opacity: 0.6;
+}
+
+.layout-item {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  cursor: move;
+  outline: none;
+}
+
+.layout-item:hover {
+  border-color: var(--select-line);
+}
+
+.layout-item.picked {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.layout-item:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.layout-item.dragging {
+  background: rgb(15 125 140 / 12%);
+}
+
+.layout-handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--accent);
+  background: #ffffff;
+}
+
+.layout-handle.nw {
+  left: -5px;
+  top: -5px;
+  cursor: nwse-resize;
+}
+
+.layout-handle.ne {
+  right: -5px;
+  top: -5px;
+  cursor: nesw-resize;
+}
+
+.layout-handle.sw {
+  left: -5px;
+  bottom: -5px;
+  cursor: nesw-resize;
+}
+
+.layout-handle.se {
+  right: -5px;
+  bottom: -5px;
+  cursor: nwse-resize;
+}
+
+.layout-warnings {
+  margin: 0;
+  padding: 8px 12px;
+  max-height: 96px;
+  overflow-y: auto;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--warn);
+  list-style: none;
+}
+
+.layout-warnings li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.layouts-empty {
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-soft);
+}
+
+.layouts-side {
+  overflow-y: auto;
+}
+
+.layout-inspector {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 12px;
+}
+
+.layout-hint {
+  margin: 0;
+  padding: 12px;
+  color: var(--text-soft);
+}
+
+.layout-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 12px 8px;
+}
+
+.layout-fields > label {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.layout-fields > label > span {
+  color: var(--text-soft);
+}
+
+.layout-fields > .layout-check {
+  display: flex;
+}
+
+.layout-fields > .layout-check > span {
+  color: var(--text);
+}
+
+.layout-box-fields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.layout-box-fields label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-soft);
+}
+
+.layout-box-fields input {
+  width: 100%;
+}
+
+.layout-layers {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0 12px;
+  list-style: none;
+}
+
+.layout-layer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+}
+
+.layout-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.layout-layer-row select,
+.layout-layer-row input:not([type="color"]) {
+  flex: 1;
+  width: 0;
+}
+
+.layout-layer-name {
+  flex: 1;
+  font-weight: 600;
+}
+
+.layout-layer .icon-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.layouts-screen input.layout-swatch {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: none;
+  cursor: pointer;
+}
+
+.layout-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+}
+
+.layout-remove {
+  align-self: flex-start;
+  margin: 4px 12px 0;
+  color: var(--danger);
+}

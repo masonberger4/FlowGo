@@ -1,12 +1,14 @@
 import { useEffect } from "react";
 import { compStore, useCompState } from "../../state/comp";
+import { layoutStore } from "../../state/layouts";
 import { useAppState, useStore } from "../../state/store";
 import { MatrixIcon } from "./icons";
 import "../../styles/comp.css";
 
 /** The top bar's way into the compensation screen, and back out of it. */
 export function CompButton() {
-  const comp = compStore(useStore());
+  const store = useStore();
+  const comp = compStore(store);
   const { open } = useCompState(comp);
   const { workspace, selected } = useAppState();
 
@@ -28,7 +30,15 @@ export function CompButton() {
             ? "Build a compensation or unmixing matrix, starting with the selected samples as controls"
             : "Build a compensation or unmixing matrix from control samples"
       }
-      onClick={() => (open ? comp.hide() : comp.show())}
+      onClick={() => {
+        if (open) {
+          comp.hide();
+        } else {
+          // One screen at a time.
+          layoutStore(store).hide();
+          comp.show();
+        }
+      }}
     >
       <MatrixIcon />
       <span>Compensation</span>
