@@ -29,6 +29,52 @@ impl Span {
     }
 }
 
+/// An element that holds a list of child elements, such as `Subpopulations`,
+/// `Transformations` or `SampleList`, and where another can be added to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct ListSpan {
+    /// The whole element.
+    pub span: Span,
+    /// Its start tag. The same as `span` when the element is written empty
+    /// (`<Matrices/>`).
+    pub open: Span,
+    /// Just past its last child element, or past its start tag when it has
+    /// none.
+    pub last: u64,
+}
+
+impl ListSpan {
+    /// True when the element is one empty tag (`<Matrices/>`), which has to
+    /// be replaced whole to give it a child.
+    pub fn is_empty_tag(&self) -> bool {
+        self.open.end >= self.span.end
+    }
+}
+
+/// Where the parts of a population's element are in the file. The sample
+/// and group elements that hold a gating tree have the same parts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct NodeSpans {
+    /// The start tag, which holds the name and the event count.
+    pub open: Span,
+    /// The `Gate` element, or the `Dependents` of a boolean node.
+    pub gate: Option<Span>,
+    /// The `Subpopulations` element: the statistics and populations below.
+    pub children: Option<ListSpan>,
+    /// Just past the last child element, or past the start tag when there
+    /// is none.
+    pub last: u64,
+    /// Just past the element's end tag.
+    pub end: u64,
+}
+
+impl NodeSpans {
+    /// True when the element is one empty tag, with no room for a child.
+    pub fn is_empty_tag(&self) -> bool {
+        self.open.end >= self.end
+    }
+}
+
 /// An element kept whole: its name, attributes, children and text.
 ///
 /// The parts of a workspace FlowGo does not act on yet (layouts, tables,
@@ -130,6 +176,14 @@ pub struct Workspace {
     pub notes_dropped: usize,
     /// The length of the file in bytes.
     pub source_len: u64,
+    /// The start tag of the `Workspace` element.
+    pub open_span: Span,
+    /// The `Matrices` element.
+    pub matrices_list: Option<ListSpan>,
+    /// The `Groups` element.
+    pub groups_list: Option<ListSpan>,
+    /// The `SampleList` element.
+    pub samples_list: Option<ListSpan>,
 }
 
 impl Workspace {
@@ -305,6 +359,10 @@ pub struct Group {
     pub statistics: Vec<StatisticDef>,
     /// Where the group is in the file.
     pub span: Span,
+    /// The parts of its `GroupNode` element.
+    pub node: NodeSpans,
+    /// Its `Group` element, which holds the settings, rules and members.
+    pub members_span: Option<Span>,
 }
 
 /// One rule of a group: `keyword function value`.
@@ -373,6 +431,14 @@ pub struct Sample {
     pub other: Vec<(String, Span)>,
     /// Where the sample is in the file.
     pub span: Span,
+    /// Its `DataSet` element.
+    pub dataset_span: Option<Span>,
+    /// Its own copy of its matrix.
+    pub matrix_span: Option<Span>,
+    /// Its `Transformations` element.
+    pub transforms_list: Option<ListSpan>,
+    /// The parts of its `SampleNode` element.
+    pub node: NodeSpans,
 }
 
 impl Sample {
@@ -419,6 +485,9 @@ pub struct AxisTransform {
     pub parameter: Arc<str>,
     /// The scale. Equal scales are shared.
     pub transform: Arc<TransformDef>,
+    /// Where its element is in the file. Empty for a scale that was not
+    /// read from a file.
+    pub span: Span,
 }
 
 /// A transform element as FlowJo wrote it: `transforms:biex`,
@@ -461,8 +530,11 @@ pub struct PopulationNode {
     pub attributes: Vec<(String, String)>,
     /// The statistics FlowJo shows under it.
     pub statistics: Vec<StatisticDef>,
-    /// Where it is in the file, children included.
+    /// Where it is in the file, children included. Empty for a population
+    /// that was not read from a file.
     pub span: Span,
+    /// Where its parts are in the file.
+    pub spans: NodeSpans,
 }
 
 /// What selects the events of a population.
@@ -567,6 +639,9 @@ pub struct StatisticDef {
     pub value: Option<f64>,
     /// Every attribute of the element.
     pub attributes: Vec<(String, String)>,
+    /// Where it is in the file. Empty for a statistic that was not read
+    /// from a file.
+    pub span: Span,
 }
 
 /// A table of the table editor.

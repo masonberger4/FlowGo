@@ -39,16 +39,33 @@ pub struct Sample<'a> {
 /// the statistics are then read from.
 pub type Gating<'a> = dyn FnMut(&Sample<'_>) -> Result<(Evaluation, Box<dyn EventSource>), String> + 'a;
 
-/// How closely a statistic must agree with the value FlowJo stored.
+/// How closely a statistic must agree with the value FlowJo stored, when
+/// the engine does not claim FlowJo's digits for it.
 const TOLERANCE: f64 = 1e-6;
+
+/// Whether `value` is the number FlowJo wrote as `text` in the workspace.
+///
+/// FlowJo writes a single-precision statistic below 100,000 to 9 decimals,
+/// ties to even, without trailing zeros. From 100,000 up it writes 16
+/// digits, and the engine's value is the double nearest them
+/// (`flowgo_gate::flowjo_stored_value`).
+fn same_as_stored(value: f64, text: &str) -> bool {
+    if value.abs() < 1e5 {
+        let written = format!("{value:.9}");
+        written.trim_end_matches('0').trim_end_matches('.') == text
+    } else {
+        text.parse::<f64>().is_ok_and(|stored| stored == value)
+    }
+}
 
 #[derive(Default)]
 struct Tally {
     samples: usize,
     gates: usize,
     gates_exact: usize,
-    /// Per statistic name: compared, within tolerance, worst relative error.
-    statistics: BTreeMap<String, (usize, usize, f64)>,
+    /// Per statistic name: compared, equal to FlowJo's digits, within
+    /// tolerance, worst relative error.
+    statistics: BTreeMap<String, (usize, usize, usize, f64)>,
     /// Things the engine has no rule for, by kind.
     skipped: BTreeMap<String, usize>,
     problems: Vec<String>,
@@ -152,7 +169,8 @@ impl Parameters<'_> {
     }
 }
 
-type Wanted<'a> = Vec<(StatRequest, &'a str, f64)>;
+/// A statistic to compute, its name, FlowJo's value and FlowJo's text.
+type Wanted<'a> = Vec<(StatRequest, &'a str, f64, Option<&'a str>)>;
 
 fn note_statistics<'a>(
     owner: Option<PopulationId>,
@@ -172,6 +190,7 @@ fn note_statistics<'a>(
                 },
                 label,
                 value,
+                stat["text"].as_str(),
             )),
             None => *tally.skipped.entry(format!("statistic {label}")).or_default() += 1,
         }
@@ -272,26 +291,39 @@ fn check_sample(sample: &Value, tally: &mut Tally, gating: &mut Gating<'_>) -> R
         }
     }
 
-    let asked: Vec<StatRequest> = requests.iter().map(|(request, _, _)| *request).collect();
+    let asked: Vec<StatRequest> = requests.iter().map(|(request, ..)| *request).collect();
     let got = evaluation
         .statistics(&tree, &scales, &mut *source, &asked)
         .map_err(|e| format!("{name}: {e}"))?;
-    for ((_, label, want), got) in requests.iter().zip(got) {
+    for ((request, label, want, text), got) in requests.iter().zip(got) {
         let got = got.unwrap_or(f64::NAN);
         let error = ((got - want) / want).abs();
-        let entry = tally.statistics.entry((*label).to_owned()).or_insert((0, 0, 0.0));
+        let close = error <= TOLERANCE;
+        let exact = text.is_some_and(|text| same_as_stored(got, text));
+        // The geometric mean claims FlowJo's digits. A case file written
+        // before the text was kept can only be held to the tolerance.
+        let must_be_exact = matches!(request.statistic, Statistic::GeometricMean(_)) && text.is_some();
+        let entry = tally
+            .statistics
+            .entry((*label).to_owned())
+            .or_insert((0, 0, 0, 0.0));
         entry.0 += 1;
-        if error <= TOLERANCE {
-            entry.1 += 1;
-        } else {
+        entry.1 += usize::from(exact);
+        entry.2 += usize::from(close);
+        if must_be_exact && !exact {
+            let text = text.unwrap_or("?");
+            tally
+                .problems
+                .push(format!("{name}: {label} {got}, FlowJo wrote {text}"));
+        } else if !must_be_exact && !close {
             tally
                 .problems
                 .push(format!("{name}: {label} {got}, FlowJo has {want}"));
         }
-        entry.2 = if error.is_nan() {
+        entry.3 = if error.is_nan() {
             f64::INFINITY
         } else {
-            entry.2.max(error)
+            entry.3.max(error)
         };
     }
     Ok(())
@@ -323,8 +355,10 @@ pub fn run(gating: &mut Gating<'_>) {
             tally.gates_exact,
             tally.gates
         );
-        for (name, (compared, close, worst)) in &tally.statistics {
-            println!("  {name}: {close} of {compared} within {TOLERANCE:e} of FlowJo's (worst {worst:.1e})");
+        for (name, (compared, exact, close, worst)) in &tally.statistics {
+            println!(
+                "  {name}: {exact} of {compared} equal to the digits FlowJo wrote, {close} within {TOLERANCE:e} (worst {worst:.1e})"
+            );
         }
         for (what, count) in &tally.skipped {
             println!("  not checked, no rule yet: {what} ({count})");

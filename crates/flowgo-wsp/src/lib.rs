@@ -1,4 +1,5 @@
-//! Reads the workspaces FlowJo 10 writes (`.wsp`) into FlowGo.
+//! Reads the workspaces FlowJo 10 writes (`.wsp`) into FlowGo, and writes
+//! them back for FlowJo.
 //!
 //! A FlowJo workspace is one XML file with no published schema. It holds
 //! the samples and where their FCS files were, the groups, every sample's
@@ -64,12 +65,35 @@
 //! they are wanted. Parameter lists, parameter names and axis scales are
 //! shared between samples.
 //!
-//! # Writing back
+//! # Saving for FlowJo
 //!
 //! Every part of the model carries the [`Span`] of the file it came from.
-//! [`rewrite`] copies the file with chosen spans replaced, so a workspace
-//! can go back to FlowJo with everything FlowGo did not edit byte for byte
-//! as FlowJo wrote it. Writing the XML of an edited gate is not here yet.
+//! To save, clone the workspace, change the clone and hand both to
+//! [`save`]: it writes new XML, in FlowJo's own style, for the elements
+//! that differ and copies every other byte from the file, so layouts,
+//! tables, plot settings and whatever FlowGo does not model go back to
+//! FlowJo exactly as it wrote them. A moved gate replaces its `Gate`
+//! element and nothing else.
+//!
+//! ```no_run
+//! use std::fs::File;
+//! use flowgo_wsp::{read_file, save};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let original = read_file("experiment.wsp")?;
+//! let mut edited = original.clone();
+//! edited.samples[0].populations[0].name = "Live cells".into();
+//! let mut out = File::create("experiment edited.wsp")?;
+//! // The last argument but one gives the FCS keywords of a new sample.
+//! save(&mut File::open("experiment.wsp")?, &original, &edited, |_| Vec::new(), &mut out)?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! [`write_new`] writes a workspace made in FlowGo, with no file behind
+//! it. [`audit`] writes every element of a file from the model and counts
+//! the ones that do not come out as the file has them. [`rewrite`] is the
+//! copy with spans replaced that [`save`] is built on.
 //!
 //! # What has been checked
 //!
@@ -78,12 +102,19 @@
 //! ZE5 plates) give the event count FlowJo stored for every population and
 //! the value it stored for every statistic. See `tests/private_workspaces.rs`.
 //!
-//! Read from FlowJo's format as described by open-source readers, but **not
-//! checked against FlowJo**, because no workspace on hand holds them:
-//! ellipse gates, quadrant gates, inverted gates, boolean nodes and the
-//! path format of their dependents. `CurlyQuad` gates are kept but not
-//! evaluated. Elements are told apart by local name; namespaces are not
-//! resolved.
+//! Written from the model, every gate, statistic, axis scale, population,
+//! sample and group element of those three workspaces comes out byte for
+//! byte as FlowJo wrote it, an unedited save is identical to the file, and
+//! the workspaces saved with an edit or written whole give the same counts
+//! and statistics when read again. See `tests/private_save.rs`. **FlowJo
+//! itself has not opened a workspace FlowGo wrote.**
+//!
+//! Read and written in FlowJo's format as described by open-source readers,
+//! but **not checked against FlowJo**, because no workspace on hand holds
+//! them: ellipse gates, rectangle and quadrant gates, inverted gates,
+//! boolean nodes and the path format of their dependents, and matrices.
+//! `CurlyQuad` gates are kept but neither evaluated nor written. Elements
+//! are told apart by local name; namespaces are not resolved.
 
 mod bind;
 mod error;
@@ -91,15 +122,18 @@ mod model;
 mod read;
 mod relink;
 mod rewrite;
+mod save;
+mod write;
 mod xml;
 
 pub use bind::{Binder, Binding, BoundStatistic, statistic_key};
 pub use error::WspError;
 pub use model::{
     AxisTransform, Criterion, Cytometer, GateDef, GateDimension, GateShape, Group, Layout, LayoutChart,
-    Matrix, Note, ParameterName, PopulationKind, PopulationNode, Sample, Section, Span, StatisticDef, Table,
-    TableColumn, TransformDef, Workspace, XmlNode,
+    ListSpan, Matrix, NodeSpans, Note, ParameterName, PopulationKind, PopulationNode, Sample, Section, Span,
+    StatisticDef, Table, TableColumn, TransformDef, Workspace, XmlNode,
 };
 pub use read::{ReadOptions, read, read_file, read_keywords, read_with};
 pub use relink::{FileIdentity, Link, link, relink};
 pub use rewrite::{Edit, copy, rewrite};
+pub use save::{Audit, Difference, SaveReport, audit, edits, save, write_new};

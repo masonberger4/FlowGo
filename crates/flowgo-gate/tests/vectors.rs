@@ -9,7 +9,7 @@
 
 use flowgo_gate::{
     BiexSettings, BiexTable, Columns, Gate, GatingTree, PopulationId, Scale, Scales, StatRequest, Statistic,
-    in_flowjo_polygon,
+    flowjo_stored_value, in_flowjo_polygon,
 };
 use serde_json::Value;
 
@@ -160,8 +160,9 @@ fn whole_gates() {
 fn geometric_means() {
     let vectors = vectors();
     let cases = list(&vectors, "geometric_mean_cases");
-    assert_eq!(cases.len(), 3);
+    assert_eq!(cases.len(), 5);
     let mut saturated = 0;
+    let mut beyond_single_precision = 0;
     for case in cases {
         let scale = Scale::biex(biex_settings(case, "maxRange")).unwrap();
         let Scale::Biex(table) = &scale else {
@@ -177,6 +178,13 @@ fn geometric_means() {
             saturated += usize::from(*value >= table.values()[4096]);
         }
 
+        // The last cases use their values many times over, so that the sum
+        // of the channels is more than single precision holds exactly.
+        let repeat = usize::try_from(case["repeat"].as_u64().unwrap()).unwrap();
+        let sum = case["channel_sum"].as_u64().unwrap();
+        beyond_single_precision += usize::from(sum as f32 as u64 != sum);
+        let values = values.repeat(repeat);
+
         let scales = Scales::new().with(0, scale.clone());
         let mut source = Columns::new(vec![values]).unwrap();
         let tree = GatingTree::new();
@@ -185,9 +193,36 @@ fn geometric_means() {
         let got = evaluation
             .statistics(&tree, &scales, &mut source, &request)
             .unwrap();
-        assert_close(got[0].unwrap(), number(&case["geometric_mean"]), "geometric mean");
+        // Bit for bit: the reference follows FlowJo's single precision.
+        assert_eq!(got[0], Some(number(&case["geometric_mean"])), "geometric mean");
     }
     assert!(saturated >= 10, "the vectors exercise the top channel");
+    assert!(
+        beyond_single_precision >= 1,
+        "the vectors exercise a sum above 2^24"
+    );
+}
+
+#[test]
+fn stored_values() {
+    let vectors = vectors();
+    let case = &list(&vectors, "stored_cases")[0];
+    let values = list(case, "values");
+    let stored = list(case, "stored");
+    assert_eq!(values.len(), stored.len());
+    let mut changed = 0;
+    for (value, stored) in values.iter().zip(stored) {
+        let (value, stored) = (number(value), number(stored));
+        // Every value in the vectors is a single-precision number.
+        let single = value as f32;
+        assert_eq!(f64::from(single), value);
+        assert_eq!(flowjo_stored_value(single), stored, "stored form of {value}");
+        changed += usize::from(stored != value);
+    }
+    assert!(
+        changed > 150,
+        "the vectors exercise values FlowJo keeps differently"
+    );
 }
 
 #[test]

@@ -90,7 +90,7 @@ the reference readers. FlowGo's own defaults differ, on purpose:
 
 | File | What it is |
 |---|---|
-| `gating/flowjo_gate.py` | The rule in plain Python, standard library only: FlowJo's biexponential table, the two bin functions, the polygon test with FlowJo's on-edge rule, the single-precision rescale and the geometric mean. |
+| `gating/flowjo_gate.py` | The rule in plain Python, standard library only: FlowJo's biexponential table, the two bin functions, the polygon test with FlowJo's on-edge rule, the single-precision rescale, the single-precision geometric mean, and the digits FlowJo stores for a statistic (`flowjo_stored`, `flowjo_stored_text`). |
 | `gating/make_test_vectors.py` | Writes `crates/flowgo-gate/tests/data/test_vectors.json` from the reference. The vectors are synthetic, so they are committed. Run it again after any change to the rule. |
 | `gating/wsp_cases.py` | Copies the gates, axis scales and stored results out of a FlowJo workspace into a case file for the private check `crates/flowgo-gate/tests/private_workspaces.rs`. Needs `lxml`. |
 
@@ -150,3 +150,25 @@ FLOWGO_TABLE_CASES=/tmp/tables.json \
 ```
 
 The case file holds private lab data and is refused inside the repository.
+
+## Checking automatic compensation
+
+```sh
+.venv/bin/python tools/reference/autocomp_reference.py --synthetic /tmp/controls --slopes
+.venv/bin/python tools/reference/autocomp_reference.py --control "Unstained=/path/a.fcs" --control "PE=/path/b.fcs"
+```
+
+`flowgo_comp::auto` finds, in single-stain and unstained controls nobody
+gated, the unstained control, each stain's detector and the stained and
+unstained events, and builds the matrix from their medians. The script does
+the same with FlowIO and numpy and compares every number with FlowGo's (the
+`auto_digest` example of `crates/flowgo-comp`): roles, detectors, event
+counts, thresholds, medians and the matrix, within 1e-9. The method is
+shared, the code is not.
+
+`--synthetic` writes four made-up control files with known signatures first,
+so the error against the truth is reported too. `--slopes` adds two solvers
+that share nothing with the medians, a Theil-Sen fit (scipy) and a Huber
+regression (scikit-learn) of every detector against the stain's detector; it
+needs `pip install scipy scikit-learn`. The output names controls as given on
+the command line and detectors only.
