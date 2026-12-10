@@ -44,6 +44,11 @@ npm run tauri dev      # Windows: run the app against the Vite dev server
 npm run tauri build    # Windows: build the installer into target/release/bundle/nsis
 ```
 
+The holiday look: through December the welcome screen shows the "Flow Ho Ho"
+logo (`src/ui/season.ts`), and CI builds the installer with the holiday icon by
+adding `--config src-tauri/tauri.holiday.conf.json`. Both go back to the
+regular look on 1 January with no change to the code.
+
 The interface in a browser, against the real engine:
 
 ```sh

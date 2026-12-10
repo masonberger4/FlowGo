@@ -1,6 +1,8 @@
+import holidayLogo from "../assets/holiday-logo.png";
 import { useFlowJo } from "../state/flowjo";
 import { useAppState, useStore } from "../state/store";
 import { CloseIcon, Mark } from "./icons";
+import { isHolidaySeason } from "./season";
 
 function when(unixMs: number): string {
   return new Date(unixMs).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -16,7 +18,11 @@ export function Welcome() {
   return (
     <main className="welcome">
       <div className="welcome-card">
-        <Mark size={56} />
+        {isHolidaySeason() ? (
+          <img className="welcome-holiday" src={holidayLogo} width={160} height={160} alt="Flow Ho Ho" />
+        ) : (
+          <Mark size={56} />
+        )}
         <h1>FlowGo</h1>
         <p className="welcome-line">
           A workspace holds your samples and everything you do with them. Every change is written to it as you make
