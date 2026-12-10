@@ -1,0 +1,179 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useAppState, useStore } from "../state/store";
+import { SearchIcon, WarningIcon } from "./icons";
+import { filterSamples, type Sort, type SortKey, sortSamples, visibleRange } from "./samples";
+
+const ROW_HEIGHT = 30;
+
+const COLUMNS: { key: SortKey; label: string; className: string }[] = [
+  { key: "name", label: "Name", className: "col-name" },
+  { key: "well", label: "Well", className: "col-well" },
+  { key: "events", label: "Events", className: "col-events" },
+];
+
+/**
+ * The sample list. Only the rows on screen exist, so a workspace of
+ * thousands of samples scrolls like one of ten.
+ */
+export function SampleList() {
+  const store = useStore();
+  const { samples, selected, focus, workspace } = useAppState();
+  const [filter, setFilter] = useState("");
+  const [sort, setSort] = useState<Sort>({ key: "added", descending: false });
+  const scroller = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewport, setViewport] = useState(400);
+
+  const rows = useMemo(() => sortSamples(filterSamples(samples, filter), sort), [samples, filter, sort]);
+  const order = useMemo(() => rows.map((row) => row.id), [rows]);
+
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (element === null) return;
+    const observer = new ResizeObserver(() => setViewport(element.clientHeight));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  // A filter or a sort can leave the scroll position past the end.
+  useEffect(() => {
+    const element = scroller.current;
+    if (element !== null && element.scrollTop > rows.length * ROW_HEIGHT) element.scrollTop = 0;
+  }, [rows.length]);
+
+  const { first, last } = visibleRange(scrollTop, viewport, ROW_HEIGHT, rows.length);
+
+  const header = (key: SortKey) => {
+    // A third click on a column goes back to the order the samples were added in.
+    setSort((current) =>
+      current.key !== key
+        ? { key, descending: false }
+        : current.descending
+          ? { key: "added", descending: false }
+          : { key, descending: true },
+    );
+  };
+
+  const keyDown = (event: React.KeyboardEvent) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const at = focus === null ? -1 : order.indexOf(focus);
+      const next = order[Math.min(order.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)))];
+      if (next === undefined) return;
+      store.select(next, "one", order);
+      const index = order.indexOf(next);
+      const element = scroller.current;
+      if (element === null) return;
+      if (index * ROW_HEIGHT < element.scrollTop) element.scrollTop = index * ROW_HEIGHT;
+      else if ((index + 1) * ROW_HEIGHT > element.scrollTop + element.clientHeight) {
+        element.scrollTop = (index + 1) * ROW_HEIGHT - element.clientHeight;
+      }
+    } else if (event.key === "Delete" && selected.size > 0) {
+      event.preventDefault();
+      void store.removeSelected();
+    } else if (event.key.toLowerCase() === "a" && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      store.selectAll(order);
+    }
+  };
+
+  return (
+    <section className="samples" aria-label="Samples">
+      <div className="panel-head">
+        <h2>Samples</h2>
+        <span className="count">
+          {rows.length === samples.length
+            ? samples.length.toLocaleString("en-US")
+            : `${rows.length.toLocaleString("en-US")} of ${samples.length.toLocaleString("en-US")}`}
+        </span>
+      </div>
+      <label className="filter">
+        <SearchIcon />
+        <input
+          type="search"
+          placeholder="Filter by name, well or plate"
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+        />
+      </label>
+      <div className="sample-columns" role="row">
+        {COLUMNS.map((column) => (
+          <button
+            key={column.key}
+            type="button"
+            className={`column ${column.className}`}
+            aria-sort={sort.key !== column.key ? "none" : sort.descending ? "descending" : "ascending"}
+            onClick={() => header(column.key)}
+          >
+            {column.label}
+            {sort.key === column.key && <span className="sort-arrow">{sort.descending ? "↓" : "↑"}</span>}
+          </button>
+        ))}
+      </div>
+      <div
+        className="sample-scroll"
+        ref={scroller}
+        tabIndex={0}
+        role="listbox"
+        aria-multiselectable="true"
+        aria-label="Sample list"
+        onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+        onKeyDown={keyDown}
+      >
+        {samples.length === 0 ? (
+          <div className="samples-empty">
+            <p className="empty-title">No samples yet</p>
+            <p>Add FCS files or a folder with the button above, or drop them anywhere on this window.</p>
+            <div className="empty-actions">
+              <button type="button" className="button" onClick={() => void store.addFiles()}>
+                Add FCS files
+              </button>
+              <button type="button" className="button" onClick={() => void store.addFolder()}>
+                Add a folder
+              </button>
+            </div>
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="samples-empty">
+            <p>No sample in {workspace.name} matches this filter.</p>
+          </div>
+        ) : (
+          <div className="sample-rows" style={{ height: rows.length * ROW_HEIGHT }}>
+            {rows.slice(first, last).map((row, offset) => (
+              <div
+                key={row.id}
+                role="option"
+                aria-selected={selected.has(row.id)}
+                className={`sample-row${selected.has(row.id) ? " selected" : ""}${focus === row.id ? " focus" : ""}`}
+                style={{ top: (first + offset) * ROW_HEIGHT, height: ROW_HEIGHT }}
+                title={row.missing ? `The file is no longer at ${row.path}` : row.path}
+                onClick={(event) =>
+                  store.select(row.id, event.shiftKey ? "range" : event.ctrlKey || event.metaKey ? "toggle" : "one", order)
+                }
+              >
+                <span className="col-name">
+                  {row.missing && (
+                    <span className="missing" aria-label="File not found">
+                      <WarningIcon />
+                    </span>
+                  )}
+                  <span className="clip">{row.name}</span>
+                </span>
+                <span className="col-well">{row.well ?? ""}</span>
+                <span className="col-events tabular">{row.events.toLocaleString("en-US")}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {selected.size > 0 && (
+        <div className="selection-bar">
+          <span>{selected.size === 1 ? "1 sample selected" : `${selected.size.toLocaleString("en-US")} samples selected`}</span>
+          <button type="button" className="link" onClick={() => void store.removeSelected()}>
+            Remove from workspace
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
