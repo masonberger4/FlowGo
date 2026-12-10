@@ -10,7 +10,7 @@ use std::io::Write;
 
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
-use crate::model::{TEXT_BOX_PADDING, YMode};
+use crate::model::{TEXT_ASCENT, TEXT_BORDER, TEXT_BOX_PADDING, TEXT_LINE_HEIGHT, YMode};
 use crate::scene::{AxisScene, Body, LayerScene, PlotScene, Scene, SceneItem, TextScene};
 use crate::text::Font;
 
@@ -506,59 +506,59 @@ fn draw_plot(band: &mut Band<'_>, plot: &PlotScene) {
     }
 }
 
-/// The distance from one line of a text to the next, in letter heights.
-const LINE_PITCH: f32 = 1.25;
-
-/// The width and the height a text takes when it is drawn at `size`, in
-/// points. In a column `room` wide the words wrap as they do in a text
-/// box; without one every line is as long as its words.
-pub fn text_extent(text: &str, size: f64, room: Option<f64>) -> [f64; 2] {
-    let size = size as f32;
-    let Some(font) = Font::embedded() else {
-        let longest = text.lines().map(|line| line.chars().count()).max().unwrap_or(0);
-        let lines = text.lines().count().max(1);
-        return [
-            f64::from(longest as f32 * size * 0.6),
-            f64::from(lines as f32 * size * LINE_PITCH),
-        ];
+/// The width and the height of a text's box as it is drawn, in points:
+/// what `width` and `height` say, and never less than the words need at
+/// `size`, which is every line at its full length with
+/// [`TEXT_BOX_PADDING`] around the lines. FlowJo keeps a text box at least
+/// this large too.
+pub fn text_box_size(text: &str, size: f64, width: Option<f64>, height: Option<f64>) -> [f64; 2] {
+    let longest = match Font::embedded() {
+        Some(font) => text
+            .lines()
+            .map(|line| f64::from(font.width(line, size as f32)))
+            .fold(0.0, f64::max),
+        None => text.lines().map(|line| line.chars().count()).max().unwrap_or(0) as f64 * size * 0.6,
     };
-    let lines: Vec<String> = match room {
-        Some(room) => font.wrap(text, size, room as f32),
-        None => text.lines().map(str::to_owned).collect(),
-    };
-    let longest = lines
-        .iter()
-        .map(|line| font.width(line, size))
-        .fold(0.0, f32::max);
+    let lines = text.lines().count().max(1) as f64;
+    let least = [
+        longest + 2.0 * TEXT_BOX_PADDING,
+        lines * size * TEXT_LINE_HEIGHT + 2.0 * TEXT_BOX_PADDING,
+    ];
     [
-        f64::from(longest),
-        f64::from(lines.len().max(1) as f32 * size * LINE_PITCH),
+        width.map_or(least[0], |width| width.max(least[0])),
+        height.map_or(least[1], |height| height.max(least[1])),
     ]
 }
 
 fn draw_text(band: &mut Band<'_>, item: &TextScene) {
     let size = item.size as f32;
-    let (mut x, mut y) = (item.x as f32, item.y as f32);
-    // A text box keeps its words inside its width.
-    let wrapped = item.width.zip(band.font).map(|(width, font)| {
-        let padding = TEXT_BOX_PADDING as f32;
-        x += padding;
-        y += padding;
-        font.wrap(&item.text, size, (width as f32 - 2.0 * padding).max(0.0))
-    });
-    let lines: Vec<&str> = match &wrapped {
-        Some(lines) => lines.iter().map(String::as_str).collect(),
-        None => item.text.lines().collect(),
-    };
-    if band.misses(y - size, y + size * LINE_PITCH * lines.len().max(1) as f32 + size) {
+    let (x, y) = (item.x as f32, item.y as f32);
+    let [width, height] =
+        text_box_size(&item.text, item.size, item.width, item.height).map(|side| side as f32);
+    let half = TEXT_BORDER as f32 / 2.0;
+    if band.misses(y - half, y + height + half) {
         return;
     }
-    let ascent = band.font.map_or(size * 0.7, |font| font.ascent(size));
-    for (index, line) in lines.into_iter().enumerate() {
+    if let Some(color) = item.border {
+        let (right, bottom) = (x + width, y + height);
+        // Each side runs half a line's width past the corners, so that
+        // the corners are square.
+        for (from, to) in [
+            ((x - half, y), (right + half, y)),
+            ((x - half, bottom), (right + half, bottom)),
+            ((x, y - half), (x, bottom + half)),
+            ((right, y - half), (right, bottom + half)),
+        ] {
+            band.line(from, to, TEXT_BORDER as f32, color);
+        }
+    }
+    let padding = TEXT_BOX_PADDING as f32;
+    for (index, line) in item.text.lines().enumerate() {
+        let baseline = (TEXT_ASCENT as f32 + index as f32 * TEXT_LINE_HEIGHT as f32) * size;
         band.text(
             line,
-            x,
-            y + ascent + index as f32 * size * LINE_PITCH,
+            x + padding,
+            y + padding + baseline,
             size,
             0.0,
             false,

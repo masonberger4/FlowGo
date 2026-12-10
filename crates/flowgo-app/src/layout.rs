@@ -30,11 +30,11 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use flowgo_journal::{CommandError, Edit, Effect, Step};
-use flowgo_layout::model::{TEXT_BOX_PADDING, parse_color};
+use flowgo_layout::model::parse_color;
 use flowgo_layout::render::{MAX_PIXELS, below_box};
 use flowgo_layout::{
     AxisScene, Body, ItemKind, LayerScene, LayoutRecord, Options, PlotItem, PlotScene, RenderError, Rendered,
-    Scene, SceneItem, TextScene, TickScene, render_png, text_extent,
+    Scene, SceneItem, TextScene, TickScene, render_png, text_box_size,
 };
 use serde::{Deserialize, Serialize};
 
@@ -302,16 +302,8 @@ fn extent(scene: &Scene) -> Option<[f64; 4]> {
                 ]
             }
             SceneItem::Text(text) => {
-                let padding = text.width.map_or(0.0, |_| TEXT_BOX_PADDING);
-                let room = text.width.map(|width| (width - 2.0 * padding).max(0.0));
-                let [width, height] = text_extent(&text.text, text.size, room);
-                [
-                    text.x,
-                    text.y,
-                    text.x + text.width.unwrap_or(width),
-                    // A line hangs a little below its letters' height.
-                    text.y + 2.0 * padding + height + text.size * 0.25,
-                ]
+                let [width, height] = text_box_size(&text.text, text.size, text.width, text.height);
+                [text.x, text.y, text.x + width, text.y + height]
             }
         };
         bounds = Some(match bounds {
@@ -767,7 +759,9 @@ impl Session {
                     text: text.text.clone(),
                     size: text.size,
                     width: text.width,
+                    height: text.height,
                     color: text.color.as_deref().and_then(parse_color).unwrap_or([0, 0, 0]),
+                    border: text.border.as_deref().and_then(parse_color),
                 }),
             })
             .collect();

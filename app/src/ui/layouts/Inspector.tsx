@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { PopulationRow, ScaleRow, TreeReply } from "../../engine/types";
-import { MIN_TEXT_BOX, withLayers, type Layer, type LayoutStore, type PlotItem, type TextItem } from "../../state/layouts";
+import { leastTextBox, textBox, withLayers, type Layer, type LayoutStore, type PlotItem, type TextItem } from "../../state/layouts";
 import { useAppState } from "../../state/store";
 import { CloseIcon } from "../icons";
 import { Draft } from "./Draft";
@@ -252,8 +252,13 @@ export function PlotInspector({ layouts, plot }: { layouts: LayoutStore; plot: P
 
 /** The picked text: what it says, how large and in which colour, and its box. */
 export function TextInspector({ layouts, text }: { layouts: LayoutStore; text: TextItem }) {
-  const boxed = text.width != null;
-  const fields = boxed ? (["x", "y", "width", "height"] as const) : (["x", "y"] as const);
+  // The box as it is drawn, and the least its words need: it cannot be made smaller, as in FlowJo.
+  const drawn = { x: text.x, y: text.y, ...textBox(text) };
+  const least = leastTextBox(text);
+  const wide = Math.ceil(least[0]);
+  const tall = Math.ceil(least[1]);
+  // A side the words made larger is shown in whole points.
+  const shown = (field: "x" | "y" | "width" | "height") => String(drawn[field] === text[field] ? drawn[field] : Math.ceil(drawn[field]));
   return (
     <section className="layout-inspector" aria-label="Text settings">
       <div className="panel-head">
@@ -296,30 +301,51 @@ export function TextInspector({ layouts, text }: { layouts: LayoutStore; text: T
             onCommit={(color) => void layouts.changeItem({ ...text, color }, "Change text colour on layout")}
           />
         </label>
-        <div className={boxed ? "layout-box-fields" : "layout-box-fields two"}>
-          {fields.map((field) => (
+        <label className="layout-check">
+          <input
+            type="checkbox"
+            checked={text.border != null}
+            onChange={(event) =>
+              void layouts.changeItem(
+                { ...text, border: event.target.checked ? "#000000" : null },
+                event.target.checked ? "Show line around text on layout" : "Hide line around text on layout",
+              )
+            }
+          />
+          <span>Line around the box</span>
+        </label>
+        {text.border != null && (
+          <label>
+            <span>Line</span>
+            <Draft
+              type="color"
+              label="Colour of the line around the text"
+              value={text.border}
+              onCommit={(border) => void layouts.changeItem({ ...text, border }, "Change line around text on layout")}
+            />
+          </label>
+        )}
+        <div className="layout-box-fields">
+          {(["x", "y", "width", "height"] as const).map((field) => (
             <label key={field}>
               <span>{field === "width" ? "W" : field === "height" ? "H" : field.toUpperCase()}</span>
               <Draft
                 type="number"
                 label={`Text ${field} in points`}
-                value={String(text[field] ?? "")}
+                value={shown(field)}
                 step={1}
                 onCommit={(entered) => {
                   const value = number(entered);
-                  const moved = field === "x" || field === "y";
-                  if (value !== null && (moved || value >= MIN_TEXT_BOX))
-                    void layouts.changeItem({ ...text, [field]: value }, moved ? "Move text on layout" : "Resize text on layout");
+                  if (value === null) return;
+                  if (field === "x" || field === "y") void layouts.changeItem({ ...text, [field]: value }, "Move text on layout");
+                  else if (value > 0)
+                    void layouts.changeItem({ ...text, [field]: Math.max(value, field === "width" ? wide : tall) }, "Resize text on layout");
                 }}
               />
             </label>
           ))}
         </div>
-        <p className="layout-hint">
-          {boxed
-            ? "The words wrap inside the box. Ctrl+Enter stores the text."
-            : "Pull a corner of the text on the page to give it a box that its words wrap in."}
-        </p>
+        <p className="layout-hint">Each line stays on one line, as in FlowJo: the box grows to fit its words. Ctrl+Enter stores the text.</p>
       </div>
       <button type="button" className="button layout-remove" onClick={() => void layouts.removeItem(text.id)}>
         Remove this text

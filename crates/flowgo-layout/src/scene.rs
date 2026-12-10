@@ -84,20 +84,23 @@ pub struct PlotScene {
 /// A text, ready to draw.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextScene {
-    /// The left edge, in points.
+    /// The left edge of the box, in points. The words start
+    /// [`TEXT_BOX_PADDING`](crate::model::TEXT_BOX_PADDING) inside it.
     pub x: f64,
-    /// The top edge.
+    /// The top edge of the box.
     pub y: f64,
     /// The text.
     pub text: String,
     /// The height of the letters, in points.
     pub size: f64,
-    /// The width of the text box, for a text that has one: its words are
-    /// kept inside it, [`TEXT_BOX_PADDING`](crate::model::TEXT_BOX_PADDING)
-    /// in from the edges.
+    /// The width of the box, when it is wider than the words need.
     pub width: Option<f64>,
+    /// The height of the box, when it is higher than the words need.
+    pub height: Option<f64>,
     /// The colour of the letters.
     pub color: [u8; 3],
+    /// The colour of the line around the box, when it has one.
+    pub border: Option<[u8; 3]>,
 }
 
 /// One thing to draw.

@@ -32,5 +32,5 @@ pub mod scene;
 mod text;
 
 pub use model::{Item, ItemKind, Layer, LayoutRecord, ModelError, Page, PlotItem, TextItem, YMode};
-pub use render::{Options, RenderError, Rendered, render_png, text_extent};
+pub use render::{Options, RenderError, Rendered, render_png, text_box_size};
 pub use scene::{AxisScene, Body, LayerScene, PlotScene, Scene, SceneItem, TextScene, TickScene};

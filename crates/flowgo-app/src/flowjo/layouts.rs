@@ -19,14 +19,16 @@
 //!
 //! # Text
 //!
-//! FlowJo's text box is a `StyledText` figure. FlowGo's text item holds
-//! words of one size and one colour, so a box whose words have several is
-//! shown with the first of each, without bold or italic, and FlowJo's
-//! tokens for a keyword or a statistic are not shown. All of that stays in
-//! the file until the words, their size or their colour are changed in
-//! FlowGo; then the box is written as plain paragraphs. A line of text
-//! made in FlowGo (a text without a box) is written as a text box that
-//! fits around it.
+//! FlowJo's text box is a `StyledText` figure, and FlowGo draws a text the
+//! way FlowJo draws one: the same box, the line around it when it has
+//! one, and no wrapping of words, so a box is never smaller than its
+//! words need. FlowGo's text item holds words of one size and one colour,
+//! so a box whose words have several is shown with the first of each,
+//! without bold or italic, and FlowJo's tokens for a keyword or a
+//! statistic are not shown. All of that stays in the file until the
+//! words, their size or their colour are changed in FlowGo; then the box
+//! is written as plain paragraphs. A text made in FlowGo is written with
+//! the size FlowGo draws it at.
 //!
 //! # What does not come in
 //!
@@ -39,8 +41,9 @@
 //! # Not verified against FlowJo
 //!
 //! FlowJo opened a workspace with a layout changed here and a layout made
-//! here, and drew both. It has not opened a text box written here. See
-//! `flowgo_wsp::layout` for what was measured.
+//! here, and drew both: plots resized here at their sizes, and text boxes
+//! changed and made here. It has not opened a text box written without a
+//! line around it. See `flowgo_wsp::layout` for what was measured.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -48,10 +51,9 @@ use flowgo_analysis::TreeDef;
 use flowgo_gate::PopulationId;
 use flowgo_journal::{CommandError, Edit};
 use flowgo_layout::model::{
-    MAX_ITEMS, MAX_LAYERS, MAX_PAGE_POINTS, MAX_TEXT_CHARS, MIN_TEXT_BOX, PALETTE, TEXT_BOX_PADDING,
-    parse_color,
+    MAX_ITEMS, MAX_LAYERS, MAX_PAGE_POINTS, MAX_TEXT_CHARS, MIN_TEXT_BOX, PALETTE, parse_color,
 };
-use flowgo_layout::{Item, ItemKind, Layer, LayoutRecord, Page, PlotItem, TextItem, YMode, text_extent};
+use flowgo_layout::{Item, ItemKind, Layer, LayoutRecord, Page, PlotItem, TextItem, YMode, text_box_size};
 use flowgo_wsp::layout::{
     ChartSpec, FigIds, LayerSpec, TextSpec, new_chart, new_editor, new_layout, new_text, set_page,
     update_chart, update_text,
@@ -164,6 +166,7 @@ fn letters(text: &TextItem) -> &str {
 fn text_item(spec: &TextSpec) -> TextItem {
     let place = -MAX_PAGE_POINTS..=2.0 * MAX_PAGE_POINTS;
     let [x, y, width, height] = spec.frame;
+    let colour = |text: &String| colour_of(text).unwrap_or_else(|| "#000000".to_owned());
     TextItem {
         x: clamped(x, *place.start(), *place.end(), 0.0),
         y: clamped(y, *place.start(), *place.end(), 0.0),
@@ -171,38 +174,22 @@ fn text_item(spec: &TextSpec) -> TextItem {
         size: clamped(spec.size, 4.0, 400.0, 11.0),
         width: Some(clamped(width, MIN_TEXT_BOX, MAX_PAGE_POINTS, MIN_TEXT_BOX)),
         height: Some(clamped(height, MIN_TEXT_BOX, MAX_PAGE_POINTS, MIN_TEXT_BOX)),
-        color: Some(colour_of(&spec.color).unwrap_or_else(|| "#000000".to_owned())),
+        color: Some(colour(&spec.color)),
+        border: spec.border.as_ref().map(colour),
     }
 }
 
-/// A text made in FlowGo as FlowJo's text box. A line of text gets a box
-/// around it, a little wider than FlowGo draws the words, since FlowJo's
-/// letters may be wider.
+/// A text made in FlowGo as FlowJo's text box, with the size FlowGo draws
+/// it at in whole points: what it holds, or what its words need if that
+/// is more. FlowJo draws a box no smaller than its words need either.
 fn text_spec(text: &TextItem) -> TextSpec {
-    let frame = match text.width {
-        Some(width) => {
-            let height = text.height.unwrap_or_else(|| {
-                let room = (width - 2.0 * TEXT_BOX_PADDING).max(0.0);
-                text_extent(&text.text, text.size, Some(room))[1] + 2.0 * TEXT_BOX_PADDING
-            });
-            [text.x, text.y, width, height]
-        }
-        None => {
-            let [width, height] = text_extent(&text.text, text.size, None);
-            let side = |length: f64| (length + 2.0 * TEXT_BOX_PADDING).ceil().max(MIN_TEXT_BOX);
-            [
-                text.x - TEXT_BOX_PADDING,
-                text.y - TEXT_BOX_PADDING,
-                side(width * 1.1),
-                side(height),
-            ]
-        }
-    };
+    let [width, height] = text_box_size(&text.text, text.size, text.width, text.height).map(f64::ceil);
     TextSpec {
-        frame,
+        frame: [text.x, text.y, width, height],
         text: text.text.clone(),
         size: text.size,
         color: letters(text).to_owned(),
+        border: text.border.clone(),
     }
 }
 
@@ -865,6 +852,9 @@ impl LayoutsNow<'_> {
                 if letters(text) != letters(before) {
                     letters(text).clone_into(&mut spec.color);
                 }
+                if text.border != before.border {
+                    spec.border.clone_from(&text.border);
+                }
                 update_text(figure, &spec);
             }
             gone.sort_unstable();
@@ -1068,18 +1058,22 @@ mod tests {
             text: "words".to_owned(),
             size: 11.0,
             color: "#FF000080".to_owned(),
+            border: Some("#ff336699".to_owned()),
         });
         assert_eq!(
             (text.x, text.y, text.width, text.height),
             (550.0, 221.0, Some(164.0), Some(220.0))
         );
         assert_eq!((text.size, text.color.as_deref()), (11.0, Some("#000080")));
+        assert_eq!(text.border.as_deref(), Some("#336699"));
         let odd = text_item(&TextSpec {
             frame: [f64::NAN, -1e9, 0.0, 1e9],
             text: "x".repeat(MAX_TEXT_CHARS + 50),
             size: 0.0,
             color: "black".to_owned(),
+            border: None,
         });
+        assert_eq!(odd.border, None);
         assert_eq!((odd.x, odd.y), (0.0, -MAX_PAGE_POINTS));
         assert_eq!(
             (odd.width, odd.height),
@@ -1105,24 +1099,30 @@ mod tests {
             text: "Two words\nand a second line".to_owned(),
             size: 10.0,
             width: Some(120.0),
-            height: Some(40.0),
+            height: Some(60.0),
             color: None,
+            border: Some("#336699".to_owned()),
         };
         let spec = text_spec(&text);
-        assert_eq!(spec.frame, [100.0, 50.0, 120.0, 40.0]);
+        assert_eq!(spec.frame, [100.0, 50.0, 120.0, 60.0]);
         assert_eq!((spec.size, spec.color.as_str()), (10.0, "#000000"));
-        // A box without a height is as high as its lines.
-        text.height = None;
-        assert_eq!(text_spec(&text).frame[3], 2.0 * 12.5 + 10.0);
-        // A line of text gets a box that starts the padding before it.
-        text.width = None;
-        let [x, y, width, height] = text_spec(&text).frame;
-        assert_eq!((x, y, height), (95.0, 45.0, 35.0));
-        let [drawn, _] = text_extent(&text.text, 10.0, None);
+        assert_eq!(spec.border.as_deref(), Some("#336699"));
+        // A box is written no smaller than its words need: two lines of
+        // 14.2 points and 8 points around them.
+        text.height = Some(20.0);
+        assert_eq!(text_spec(&text).frame, [100.0, 50.0, 120.0, 45.0]);
+        // A text without sides or a line stays where it is, with the
+        // least box around its words.
+        (text.width, text.height, text.border) = (None, None, None);
+        let spec = text_spec(&text);
+        let [x, y, width, height] = spec.frame;
+        assert_eq!((x, y, height, spec.border), (100.0, 50.0, 45.0, None));
+        let [least, _] = text_box_size(&text.text, 10.0, None, None);
         assert!(
-            width >= drawn + 10.0 && width <= drawn * 1.1 + 11.0,
-            "{width} for {drawn}"
+            width >= least && width < least + 1.0 && width < 120.0,
+            "{width} for {least}"
         );
+        assert_eq!(width, width.round());
     }
 
     #[test]
