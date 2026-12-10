@@ -161,6 +161,7 @@
 
 mod bind;
 mod error;
+pub mod gatingml;
 pub mod layout;
 mod model;
 mod read;
