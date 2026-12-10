@@ -25,4 +25,11 @@ export interface Host {
   onDrop(handler: (paths: string[]) => void, onHover: (over: boolean) => void): () => void;
   /** Sets the window's title. */
   setTitle(title: string): void;
+  /**
+   * Calls back when the person closes the window. The window closes when
+   * the handler answers true and stays open when it answers false.
+   */
+  onCloseRequested(handler: () => Promise<boolean>): () => void;
+  /** Closes the window without asking again. */
+  closeWindow(): void;
 }
