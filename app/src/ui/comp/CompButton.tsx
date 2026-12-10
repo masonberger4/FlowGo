@@ -1,3 +1,4 @@
+import { heatmapStore } from "../../state/heatmap";
 import { useEffect } from "react";
 import { compStore, useCompState } from "../../state/comp";
 import { layoutStore } from "../../state/layouts";
@@ -36,6 +37,7 @@ export function CompButton() {
         } else {
           // One screen at a time.
           layoutStore(store).hide();
+          heatmapStore(store).hide();
           comp.show();
         }
       }}

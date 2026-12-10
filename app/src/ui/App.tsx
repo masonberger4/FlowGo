@@ -1,10 +1,12 @@
 import { useEffect } from "react";
 import { compStore, useCompState } from "../state/comp";
+import { heatmapStore, useHeatmapState } from "../state/heatmap";
 import { layoutStore, useLayoutState } from "../state/layouts";
 import { useAppState, useStore } from "../state/store";
 import { CompScreen } from "./comp/CompScreen";
 import { FlowJoImport } from "./flowjo/FlowJoImport";
 import { GateTreePanel } from "./GateTreePanel";
+import { HeatmapScreen } from "./heatmap/HeatmapScreen";
 import { LayoutsScreen } from "./layouts/LayoutsScreen";
 import { PlotPanel } from "./PlotPanel";
 import { SampleList } from "./SampleList";
@@ -19,6 +21,7 @@ export function App() {
   const { ready, workspace, dropping } = useAppState();
   const comp = useCompState(compStore(store));
   const layouts = useLayoutState(layoutStore(store));
+  const heat = useHeatmapState(heatmapStore(store));
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -50,7 +53,9 @@ export function App() {
   return (
     <div className="app">
       <TopBar />
-      {workspace.open && layouts.open ? (
+      {workspace.open && heat.open ? (
+        <HeatmapScreen />
+      ) : workspace.open && layouts.open ? (
         <LayoutsScreen />
       ) : workspace.open && comp.open ? (
         <CompScreen />

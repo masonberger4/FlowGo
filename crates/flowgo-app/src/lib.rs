@@ -25,6 +25,7 @@
 //!   sends and receives, and [`analysis`]: the session's commands for them.
 //! * [`groups`]: named sample groups, their rules and their gates.
 //! * [`layout`]: layouts, pages of plots and overlays, and their PNG export.
+//! * [`plate`]: plate heat maps, one statistic of one population per well.
 //! * [`flowjo`]: opening a FlowJo workspace and saving one for FlowJo.
 //! * [`comp`]: a compensation or unmixing matrix from control samples.
 //!
@@ -43,6 +44,7 @@ pub mod flowjo;
 pub mod gating;
 pub mod groups;
 pub mod layout;
+pub mod plate;
 pub mod plot;
 pub mod sample;
 mod session;

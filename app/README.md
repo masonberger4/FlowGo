@@ -170,6 +170,16 @@ The layouts screen (`src/ui/layouts/`, state in `src/state/layouts.ts`; the engi
 
 Not built yet: layouts read from FlowJo workspaces, batch over a group, JPEG, gates drawn on layout plots.
 
+## Plate heat maps
+
+The top bar's **Heat map** button shows the samples as the wells of a plate, each coloured by one statistic of one population, like FlowJo's plate heat map. The choices are the samples (all, one plate when the files name several, or a group), the population by its path of names in the gating tree, the statistic (count, the frequencies, median, mean, geometric mean, SD, CV and their robust forms) and, for a statistic of a parameter, the parameter by its short name.
+
+The engine does the work in one command, `plate.heatmap` (`crates/flowgo-app/src/plate.rs`): for each sample it finds the population by name, computes the statistic the same way `stats.compute` does, and answers the well's row and column with the value. A well comes from `$WELLID` (`A01` on the A8, `A2` on the ZE5), or else from the start of the file name. A sample that lacks the population or the parameter keeps its well, drawn plain with the reason in its tooltip. The plate is 8 by 12 wells and grows to 16 by 24 when a sample sits outside that.
+
+Colours run on the plots' own ramp between the smallest and largest value on the plate. A click shows a well's value, a double click opens its sample, and **Copy plate** puts the grid on the clipboard as a table. Files: `src/state/heatmap.ts`, `src/ui/heatmap/`, `src/styles/heatmap.css`; tests `tests/plate.test.ts`, `e2e/heatmap.spec.ts` and `crates/flowgo-app/tests/plate.rs`.
+
+Not built: a colour scale with chosen ends or a logarithm, saving a heat map in the workspace, exporting it as a picture, and FlowJo's own heat map settings from a `.wsp`.
+
 ## Compensation and unmixing
 
 The compensation screen (`src/ui/comp/`, state in `src/state/comp.ts`,

@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { compStore } from "../../state/comp";
+import { heatmapStore } from "../../state/heatmap";
 import { layoutStore, useLayoutState } from "../../state/layouts";
 import { useAppState, useStore } from "../../state/store";
 import { PageIcon } from "./icons";
@@ -29,6 +30,7 @@ export function LayoutsButton() {
           layouts.hide();
         } else {
           compStore(store).hide();
+          heatmapStore(store).hide();
           layouts.show();
         }
       }}
