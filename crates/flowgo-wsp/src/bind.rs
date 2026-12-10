@@ -8,6 +8,8 @@ use flowgo_gate::{
     Shape, StatRequest, Statistic,
 };
 
+use flowgo_table::{ColumnValue, TableDefinition};
+
 use crate::model::{
     GateDef, GateDimension, GateShape, PopulationKind, PopulationNode, Sample, StatisticDef, TransformDef,
 };
@@ -87,6 +89,33 @@ impl Binder {
     /// descendants and listed in [`Binding::notes`]; the rest of the tree is
     /// still bound.
     pub fn bind<S: AsRef<str>>(&mut self, sample: &Sample, parameters: &[S]) -> Binding {
+        self.bind_with(sample, parameters, None)
+    }
+
+    /// Binds a sample for a table: as [`bind`](Self::bind), and with every
+    /// parameter the table's exported columns are computed on.
+    ///
+    /// A table may ask for a statistic of a parameter that none of the
+    /// sample's gates or statistics use. Its scale is made ready here and
+    /// it joins [`Binding::parameters`], so that the events loaded for the
+    /// binding are enough for the table. A column whose parameter the
+    /// sample or the workspace does not have is listed in
+    /// [`Binding::notes`]; the table leaves its cell empty.
+    pub fn bind_for_table<S: AsRef<str>>(
+        &mut self,
+        sample: &Sample,
+        parameters: &[S],
+        table: &TableDefinition,
+    ) -> Binding {
+        self.bind_with(sample, parameters, Some(table))
+    }
+
+    fn bind_with<S: AsRef<str>>(
+        &mut self,
+        sample: &Sample,
+        parameters: &[S],
+        table: Option<&TableDefinition>,
+    ) -> Binding {
         let mut index: HashMap<&str, ParameterId> = HashMap::new();
         for (id, name) in parameters.iter().enumerate() {
             index.entry(name.as_ref()).or_insert(id);
@@ -99,6 +128,9 @@ impl Binder {
         };
         job.populations();
         job.statistics();
+        if let Some(table) = table {
+            job.table(table);
+        }
         let mut out = job.out;
         out.parameters.sort_unstable();
         out.parameters.dedup();
@@ -133,6 +165,24 @@ impl Job<'_> {
         }
         self.out.parameters.push(id);
         Ok(id)
+    }
+
+    /// Makes ready the parameters of a table's exported columns.
+    fn table(&mut self, table: &TableDefinition) {
+        for column in table.visible() {
+            let ColumnValue::Statistic {
+                parameter: Some(name),
+                ..
+            } = &column.value
+            else {
+                continue;
+            };
+            if let Err(why) = self.parameter(name) {
+                self.out
+                    .notes
+                    .push(format!("table column \"{}\" has no value: {why}", column.label()));
+            }
+        }
     }
 
     fn populations(&mut self) {
