@@ -114,9 +114,10 @@
 //! The four tables of the two A8 workspaces, exported this way, have been
 //! compared with the Excel files FlowJo exported from them, cell by cell.
 //! See `tests/private_tables.rs`. Those tables hold frequencies of the
-//! parent and geometric means. **Not checked against FlowJo**: how a
-//! workspace writes a keyword column, a frequency of a named ancestor or a
-//! percentile, since no table on hand has one.
+//! parent and geometric means. **Not checked against FlowJo**: a keyword
+//! column, a frequency of a named ancestor and a percentile. FlowJo writes
+//! `keyword`, `ancestor` and `percentile` attributes on a column, but no
+//! table on hand has one filled in.
 //!
 //! Read from FlowJo's format as described by open-source readers, but **not
 //! checked against FlowJo**, because no workspace on hand holds them:

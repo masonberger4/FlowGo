@@ -70,10 +70,11 @@ impl TableColumn<'_> {
     /// parameter is the `$PnN` half of `parameterName`, and a statistic
     /// that is not about a parameter drops the one FlowJo may still list.
     ///
-    /// Statistic columns are as FlowJo 10.10.1 writes them. No workspace on
-    /// hand has a keyword column, so that reading is a guess: a column
-    /// whose `valueType` is `keyword`, the keyword being its `keyword`
-    /// attribute or else its `name`.
+    /// Statistic columns are as FlowJo 10.10.1 writes them. It also writes
+    /// `keyword`, `ancestor` and `percentile` attributes on some columns,
+    /// but no workspace on hand has one filled in. So a keyword column is
+    /// read by a guess: its `valueType` is `keyword`, and the keyword is
+    /// its `keyword` attribute or else its `name`.
     pub fn definition(&self) -> Result<ColumnDefinition, String> {
         let value = if !self.formula().is_empty() {
             return Err("FlowGo does not compute formula columns yet".into());
