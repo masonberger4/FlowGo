@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rowsProblem, stepsOf, usualRows } from "../src/plot/autoPlate";
+import { rowsProblem, stepsOf, usualRows } from "../src/plot/plateGates";
 
 const list = (names: [string, string?][]) => names.map(([name, label], index) => ({ index, name, label }));
 

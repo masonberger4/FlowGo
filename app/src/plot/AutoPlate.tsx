@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { AutoStepSpec, ScaleRow } from "../engine/types";
-import { type AutoRow, rowsProblem, stepsOf, usualRows } from "./autoPlate";
+import { type AutoRow, rowsProblem, stepsOf, usualRows } from "./plateGates";
 
 export interface AutoPlateProps {
   parameters: readonly ScaleRow[];
