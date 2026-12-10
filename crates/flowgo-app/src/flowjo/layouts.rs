@@ -24,9 +24,10 @@
 //!
 //! # Not verified against FlowJo
 //!
-//! **FlowJo has not opened a layout FlowGo wrote or changed.** A text
-//! item made in FlowGo is not written, because FlowJo's element for one
-//! is not known. See `flowgo_wsp::layout` for what was measured.
+//! FlowJo opened a workspace with a layout changed here and a layout made
+//! here, and drew both. A text item made in FlowGo is not written yet:
+//! FlowJo's text box is a `StyledText`, which is not read or written. See
+//! `flowgo_wsp::layout` for what was measured.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -597,7 +598,7 @@ impl LayoutsNow<'_> {
     fn unwritten(&self, name: &str, texts: usize, layers: usize, notes: &mut Vec<String>) {
         if texts > 0 {
             notes.push(format!(
-                "Layout {name}: {} not written, because how FlowJo keeps text on a layout is not known yet.",
+                "Layout {name}: {} not written, because FlowGo does not write FlowJo's text boxes yet.",
                 plural(texts, "text is", "texts are")
             ));
         }

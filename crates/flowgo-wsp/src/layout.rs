@@ -10,23 +10,49 @@
 //! # Measured
 //!
 //! In two workspaces FlowJo 10.10.1 wrote: a plot is a `ChartData` in the
-//! layout's `FigList`; its `x` and `y` are page points from the top left
-//! corner and its own `WindowPosition` holds the size of the plot's box;
-//! a layer is a `DataLayer` naming a `sampleID` and the population's names
-//! joined by `/`, with its colour in `LegendSpec`; the y `Axis` of a
-//! histogram has `auto="modal"` or `auto="auto"`. All positions are whole
-//! numbers. The texts of a new layout's header and footer and of a plot's
+//! layout's `FigList`; its `x` and `y` are points from the top left corner
+//! and its own `WindowPosition` holds the size of the plot's box; a layer
+//! is a `DataLayer` naming a `sampleID` and the population's names joined
+//! by `/`, with its colour in `LegendSpec`; the y `Axis` of a histogram
+//! has `auto="modal"` or `auto="auto"`. All positions are whole numbers.
+//! The texts of a new layout's header and footer and of a plot's
 //! annotation are FlowJo's defaults, the same in every layout seen.
+//!
+//! FlowJo opened a workspace this module wrote, without a warning: a plot
+//! that was moved, recoloured and had a layer taken away, and a new layout
+//! with a histogram overlay and a `Pseudocolor` plot of two parameters,
+//! each with its legend. Saved again by FlowJo, that file shows the rest
+//! of this section.
+//!
+//! **A plot's size is a scale.** FlowJo draws a plot in a box of 256 by
+//! 256 points times the plot's `scaleH` and `scaleV`. It does not read the
+//! size back from `WindowPosition`: a plot written with a smaller window
+//! and a scale of 1 was drawn at 256 points, and saved with 256 in its
+//! window. A plot dragged larger in FlowJo was saved with `scaleH` 417/256
+//! and `scaleV` 298/256 and a window of 417 by 298. The legend's place,
+//! counted from the left edge of the box, is read as written, and FlowJo
+//! leaves it where it is when the box changes size.
+//!
+//! When it saves, FlowJo also gives every plot a `width` and `height` of
+//! 256 whatever its scale, an `xScale` and `yScale` of 0.01, and a `z` in
+//! steps of ten; and it adds the `FigColorLegend` of a plot that has none,
+//! five above the plot's `z`. None of these has to be written.
+//!
+//! A text box is a `StyledText` in the `FigList`: its place and size as
+//! attributes and its words as escaped HTML in `Content`. This module does
+//! not read or write one yet.
+//!
+//! The points count from the corner of the area FlowJo prints, which
+//! `PrintLayout` keeps as `imageableX` and `imageableY` inside the sheet
+//! (72 points in every layout seen), not from the corner of the sheet.
 //!
 //! # Not verified against FlowJo
 //!
-//! **FlowJo has not opened a layout FlowGo wrote or changed.** Only
-//! histograms were seen, so the `Pseudocolor` written for a plot with two
-//! parameters follows the plots FlowJo keeps for populations. What
-//! `sampleGMID` counts is not known: a new layer gets the place its caller
-//! gives. Fractions of a point are rounded, since FlowJo wrote none. What
-//! FlowJo calls a text box, a shape, an image or a table on a layout is
-//! not known either, so those cannot be written.
+//! What `sampleGMID` counts is not known: a new layer gets the place its
+//! caller gives. Fractions of a point are rounded, since FlowJo wrote
+//! none. FlowJo has not opened a plot that this module resized, only the
+//! other way round. What FlowJo calls a shape, an image or a table on a
+//! layout is not known, so those cannot be written.
 //!
 //! [`Workspace::sections`]: crate::Workspace::sections
 
@@ -41,6 +67,15 @@ const HEADER: &str = r#"<table width="100%"><tr><td align="left" valign="top">&N
 
 /// The page footer of a new FlowJo layout.
 const FOOTER: &str = r#"<table width="100%"><tr><td align="left"  valign="bottom"><LongDate/></td><td align="right" valign="bottom"><Version/></td></tr></table>"#;
+
+/// The side of the box FlowJo draws a plot in, in points, before the
+/// plot's `scaleH` and `scaleV`.
+const BOX: f64 = 256.0;
+
+/// What `scaleH` or `scaleV` is for a box this long.
+fn scale(side: f64) -> f64 {
+    if side > 0.0 { side / BOX } else { 1.0 }
+}
 
 /// How far below a plot's box FlowJo puts its annotation, in points.
 const ANNOTATION_BELOW: f64 = 84.0;
@@ -135,13 +170,18 @@ impl ChartSpec {
     pub fn of(chart: &XmlNode) -> ChartSpec {
         let own = |name: &str| chart.number(name).unwrap_or(0.0);
         // FlowJo keeps the size of the box in the plot's own window
-        // position and leaves the plot's width and height at zero.
-        let size = |name: &str| {
+        // position. The plot's width and height are zero or the box
+        // before it is scaled.
+        let size = |name: &str, scale: &str| {
             chart
                 .child("WindowPosition")
                 .and_then(|at| at.number(name))
                 .filter(|length| *length > 0.0)
-                .unwrap_or_else(|| own(name))
+                .unwrap_or_else(|| {
+                    let side = Some(own(name)).filter(|side| *side > 0.0);
+                    let by = chart.number(scale).filter(|by| *by > 0.0);
+                    points(side.unwrap_or(BOX) * by.unwrap_or(1.0))
+                })
         };
         let kind = chart
             .child("Graph")
@@ -154,7 +194,12 @@ impl ChartSpec {
         };
         let y = if kind == "Histogram" { "" } else { name("y") };
         ChartSpec {
-            frame: [own("x"), own("y"), size("width"), size("height")],
+            frame: [
+                own("x"),
+                own("y"),
+                size("width", "scaleH"),
+                size("height", "scaleV"),
+            ],
             x: name("x").to_owned(),
             y: y.to_owned(),
             modal: axis(chart, "y")
@@ -428,8 +473,8 @@ pub fn new_chart(spec: &ChartSpec, z: u32, ids: &mut FigIds) -> XmlNode {
             ("flipH", "0"),
             ("flipV", "0"),
             ("showAdjunctHistograms", "0"),
-            ("scaleH", "1"),
-            ("scaleV", "1"),
+            ("scaleH", &number(scale(width))),
+            ("scaleV", &number(scale(height))),
             ("panelIndex", "-1"),
             ("z", &z.to_string()),
         ],
@@ -586,6 +631,22 @@ pub fn update_chart(chart: &mut XmlNode, now: &ChartSpec, origins: &[Option<usiz
                 chart.set_number("width", frame[2]);
                 chart.set_number("height", frame[3]);
             }
+        }
+        // The size FlowJo draws is the scale, not the window.
+        if was.frame[2] != frame[2] {
+            chart.set_number("scaleH", scale(frame[2]));
+            // A legend beside the box stays beside it.
+            if let Some(at) = chart
+                .child_mut("Legend")
+                .and_then(|legend| legend.child_mut("WindowPosition"))
+            {
+                if at.number("x") == Some(was.frame[2] + LEGEND_RIGHT) {
+                    at.set_number("x", frame[2] + LEGEND_RIGHT);
+                }
+            }
+        }
+        if was.frame[3] != frame[3] {
+            chart.set_number("scaleV", scale(frame[3]));
         }
     }
     if was.x != now.x {
@@ -884,6 +945,59 @@ mod tests {
     }
 
     #[test]
+    fn a_plot_keeps_its_size_as_a_scale_of_flowjos_box() {
+        let legend_at = |chart: &XmlNode| {
+            let legend = chart.child("Legend").unwrap();
+            legend.child("WindowPosition").unwrap().number("x")
+        };
+        // FlowJo's own size is a scale of one.
+        let chart = new_chart(&overlay(), 0, &mut FigIds::at(7));
+        assert_eq!(chart.attr("scaleH"), Some("1"));
+        assert_eq!(chart.attr("scaleV"), Some("1"));
+        assert_eq!(legend_at(&chart), Some(280.0));
+
+        // The numbers FlowJo saved for a plot dragged to 417 by 298 points.
+        let mut dragged = overlay();
+        dragged.frame = [72.0, 72.0, 417.0, 298.0];
+        let made = new_chart(&dragged, 0, &mut FigIds::at(7));
+        assert_eq!(made.attr("scaleH"), Some("1.62890625"));
+        assert_eq!(made.attr("scaleV"), Some("1.1640625"));
+        assert_eq!(legend_at(&made), Some(441.0));
+        assert_eq!(ChartSpec::of(&made), dragged);
+
+        // Moving a plot leaves its scale alone, and resizing one moves the
+        // legend that sat beside it.
+        let mut moved = chart.clone();
+        let mut now = overlay();
+        now.frame = [10.0, 20.0, 256.0, 256.0];
+        update_chart(&mut moved, &now, &[Some(0), Some(1), Some(2)], &[0, 1, 2]);
+        assert_eq!(moved.attr("scaleH"), Some("1"));
+        assert_eq!(legend_at(&moved), Some(280.0));
+        now.frame = [10.0, 20.0, 216.0, 256.0];
+        update_chart(&mut moved, &now, &[Some(0), Some(1), Some(2)], &[0, 1, 2]);
+        assert_eq!(moved.attr("scaleH"), Some("0.84375"));
+        assert_eq!(moved.attr("scaleV"), Some("1"));
+        assert_eq!(legend_at(&moved), Some(240.0));
+
+        // A legend FlowJo's user put elsewhere stays there.
+        let mut placed = chart.clone();
+        let legend = placed.child_mut("Legend").unwrap();
+        legend.child_mut("WindowPosition").unwrap().set("x", "12");
+        update_chart(&mut placed, &now, &[Some(0), Some(1), Some(2)], &[0, 1, 2]);
+        assert_eq!(placed.attr("scaleH"), Some("0.84375"));
+        assert_eq!(legend_at(&placed), Some(12.0));
+
+        // Without a window the size is the box times the scale.
+        let mut bare = made.clone();
+        bare.children
+            .retain(|child| child.local_name() != "WindowPosition");
+        assert_eq!(ChartSpec::of(&bare).frame, [72.0, 72.0, 417.0, 298.0]);
+        bare.set("width", "256");
+        bare.set("height", "256");
+        assert_eq!(ChartSpec::of(&bare).frame, [72.0, 72.0, 417.0, 298.0]);
+    }
+
+    #[test]
     fn an_update_writes_only_what_differs() {
         let chart = new_chart(&overlay(), 0, &mut FigIds::at(7));
         let mut moved = chart.clone();
@@ -900,6 +1014,9 @@ mod tests {
         assert_eq!(moved.attr("width"), Some("0"));
         let held = ChartSpec::of(&moved);
         assert_eq!(held.frame, [10.0, 21.0, 300.0, 200.0]);
+        // FlowJo draws the size from the scale of its box of 256 points.
+        assert_eq!(moved.attr("scaleH"), Some("1.171875"));
+        assert_eq!(moved.attr("scaleV"), Some("0.78125"));
         assert!(!held.modal && !held.legend);
         assert_eq!(held.layers[0].color, "#cccccc");
         assert_eq!(held.layers[1].color, "#00FF00");
