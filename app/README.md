@@ -107,6 +107,21 @@ To time the engine's part of a redraw on any FCS file:
 cargo run --release -p flowgo-app --example plotbench -- some.fcs   # from the repository root
 ```
 
+## FlowJo workspaces
+
+`src/ui/flowjo/FlowJoImport.tsx` is the screen behind "Open FlowJo
+workspace" (the workspace menu, the welcome screen, or a `.wsp` file dropped
+on the window). Its state and actions are in `src/state/flowjo.ts`, beside
+the main store, and its styles in `src/styles/flowjo.css`. It shows what the
+file holds and which FCS files were found before anything is imported; a
+folder can be added to the search. After the import it evaluates every
+imported sample and shows FlowGo's counts beside the counts FlowJo stored.
+"Save for FlowJo" is in the workspace menu. The engine side is
+`crates/flowgo-app/src/flowjo`, which says what a save carries over.
+
+The browser tests for it (`e2e/workspace-flowjo.spec.ts`) have FlowGo write
+the `.wsp` file they open, so no workspace file is kept in the repository.
+
 ## Design
 
 FlowGo's look is its own. Colours, type and radii are tokens in

@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useAppState, useStore } from "../state/store";
+import { FlowJoImport } from "./flowjo/FlowJoImport";
 import { PlotPanel } from "./PlotPanel";
 import { SampleList } from "./SampleList";
 import { StatusBar } from "./StatusBar";
@@ -50,6 +51,7 @@ export function App() {
         <Welcome />
       )}
       <StatusBar />
+      <FlowJoImport />
       <Toasts />
       {dropping && (
         <div className="drop-veil">

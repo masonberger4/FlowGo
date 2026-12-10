@@ -1,0 +1,128 @@
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, type Page, test } from "@playwright/test";
+
+// Saving for FlowJo and opening a FlowJo workspace, in the browser against
+// the real engine. The .wsp file is one FlowGo writes itself from the
+// public FCS files, so no workspace file is kept in the repository.
+
+const here = dirname(fileURLToPath(import.meta.url));
+const fixtures = resolve(here, "../../crates/flowgo-fcs/tests/data/public");
+const scratch = process.env.FLOWGO_E2E_DIR ?? "";
+const workspace = join(scratch, "FlowJo test.flowgo");
+const wsp = join(scratch, "For FlowJo.wsp");
+const files = ["fortessa_fcs3.0_float_be.fcs", "cytek_xp5_fcs3.0_int24.fcs"];
+
+/** In the browser there are no system dialogs: a path is typed into a prompt. */
+function answerPrompt(page: Page, text: string): void {
+  page.once("dialog", (dialog) => void dialog.accept(text));
+}
+
+/** One engine command, sent the way the interface sends it. */
+async function engine<T>(page: Page, command: string, args: Record<string, unknown> = {}): Promise<T> {
+  const response = await page.request.post("/api/call", {
+    headers: { "x-flowgo-dev": "1" },
+    data: { command, args },
+  });
+  const reply = (await response.json()) as { ok: boolean; value: T; error?: { message: string } };
+  if (!reply.ok) throw new Error(`${command}: ${reply.error?.message}`);
+  return reply.value;
+}
+
+const rows = (page: Page) => page.locator(".sample-row");
+const sheet = (page: Page) => page.getByRole("dialog", { name: "Open FlowJo workspace" });
+
+test.describe.configure({ mode: "serial" });
+
+test.beforeEach(async ({ page }) => {
+  page.on("pageerror", (error) => {
+    throw error;
+  });
+});
+
+test("saves a workspace with a gate for FlowJo", async ({ page }) => {
+  // The tests before this one may have left a workspace open.
+  await engine(page, "workspace.close");
+  await page.goto("/");
+
+  answerPrompt(page, workspace);
+  await page.getByRole("button", { name: "New workspace" }).click();
+  await expect(page.getByText("No samples yet")).toBeVisible();
+  // Two files by name: the folder also holds a file cut short on purpose,
+  // which FlowGo rightly does not take for the file a workspace describes.
+  answerPrompt(page, files.map((name) => join(fixtures, name)).join(";"));
+  await page.getByRole("button", { name: "Add samples" }).click();
+  await page.getByRole("menuitem", { name: "FCS files…", exact: true }).click();
+  await expect(rows(page)).toHaveCount(files.length);
+
+  // The interface cannot draw a gate yet, so the engine is asked for one.
+  const samples = await engine<{ id: number }[]>(page, "samples.list");
+  for (const sample of samples) {
+    await engine(page, "gates.add", {
+      sample: sample.id,
+      name: "Everything above zero",
+      gate: { type: "rectangle", x: 0, y: 1, x_range: { min: 0 }, y_range: { min: 0 } },
+    });
+  }
+
+  await page.getByRole("button", { name: "FlowJo test" }).click();
+  answerPrompt(page, wsp);
+  await page.getByRole("menuitem", { name: "Save for FlowJo…" }).click();
+  const saved = page.locator(".toast").filter({ hasText: "Saved For FlowJo.wsp for FlowJo" });
+  await expect(saved).toContainText("written whole");
+});
+
+test("opens the FlowJo workspace, finds its files and imports it with the same counts", async ({ page }) => {
+  await page.goto("/");
+  const count = files.length;
+  await expect(rows(page)).toHaveCount(count);
+
+  await page.getByRole("button", { name: "FlowJo test" }).click();
+  answerPrompt(page, wsp);
+  await page.getByRole("menuitem", { name: "Open FlowJo workspace…" }).click();
+
+  await expect(sheet(page).getByRole("heading", { name: "For FlowJo" })).toBeVisible();
+  await expect(sheet(page)).toContainText(`All ${count} FCS files were found.`);
+  await expect(sheet(page).getByRole("option")).toHaveCount(count);
+  await expect(sheet(page).getByRole("table")).toContainText("Everything above zero");
+
+  // The open workspace already holds these files, so the import goes into a new one.
+  await expect(sheet(page).getByRole("radio", { name: "A new workspace" })).toHaveAttribute("aria-checked", "true");
+  await expect(sheet(page)).toContainText("For FlowJo.flowgo");
+  await sheet(page).getByRole("button", { name: `Import ${count} samples` }).click();
+
+  await expect(sheet(page)).toContainText(`Imported ${count} samples with ${count} populations.`);
+  await expect(sheet(page)).toContainText(
+    `${count} of ${count} population counts equal the counts FlowJo stored.`,
+  );
+  // FlowGo's count stands beside FlowJo's, with a tick.
+  await expect(sheet(page).locator("td.same")).toHaveCount(1);
+  await sheet(page).getByRole("button", { name: "Done" }).click();
+  await expect(sheet(page)).toHaveCount(0);
+
+  await expect(page).toHaveTitle("For FlowJo - FlowGo");
+  await expect(rows(page)).toHaveCount(count);
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveAttribute(
+    "title",
+    "Undo: Import FlowJo workspace For FlowJo (Ctrl+Z)",
+  );
+});
+
+test("an unchanged import saves as the file FlowJo wrote, and the original is never written over", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "For FlowJo" }).click();
+  answerPrompt(page, join(scratch, "Copy for FlowJo"));
+  await page.getByRole("menuitem", { name: "Save for FlowJo…" }).click();
+  await expect(page.locator(".toast").filter({ hasText: "Saved Copy for FlowJo.wsp" })).toContainText(
+    "identical to For FlowJo.wsp",
+  );
+
+  await page.getByRole("button", { name: "For FlowJo" }).click();
+  answerPrompt(page, wsp);
+  await page.getByRole("menuitem", { name: "Save for FlowJo…" }).click();
+  await expect(page.locator(".toast.error")).toContainText("FlowGo never writes over it");
+
+  // One undo takes the whole import back.
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows(page)).toHaveCount(0);
+});

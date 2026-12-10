@@ -26,6 +26,7 @@
   --danger: #b3261e;
   --danger-soft: #fbe9e7;
   --good: #1d7a46;
+  --warn: #a8690f;
   --shadow: 0 6px 24px rgb(20 33 43 / 14%), 0 1px 3px rgb(20 33 43 / 10%);
 
   --plot-surface: #ffffff;
@@ -53,6 +54,7 @@
     --danger: #f2877e;
     --danger-soft: #3a1b19;
     --good: #5fcf8f;
+    --warn: #e2ab55;
     --shadow: 0 8px 28px rgb(0 0 0 / 50%), 0 1px 3px rgb(0 0 0 / 40%);
 
     --plot-surface: #10171c;

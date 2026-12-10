@@ -304,8 +304,27 @@ export class Store {
       }
     });
 
+  // ---- for features kept in files of their own (state/flowjo.ts) ----
+
+  /** Runs an action the way the store's own actions run: one at a time, with what goes wrong shown. */
+  perform = (busy: string | null, action: () => Promise<void>): Promise<void> => this.run(busy, action);
+
+  /** Takes the workspace state an engine command sent back, and loads what it changed. */
+  adopt = async (workspace: WorkspaceState): Promise<void> => {
+    await this.follow(workspace);
+    await this.refreshRecent();
+  };
+
+  /** Called with a FlowJo workspace (.wsp) that was dropped on the window. */
+  onFlowJoDrop: ((path: string) => void) | null = null;
+
   /** Files dropped on the window: a workspace is opened, anything else is added. */
   private async dropped(paths: string[]): Promise<void> {
+    const flowjo = paths.find((path) => path.toLowerCase().endsWith(".wsp"));
+    if (flowjo !== undefined && this.onFlowJoDrop !== null) {
+      this.onFlowJoDrop(flowjo);
+      return;
+    }
     const extension = `.${this.state.info?.workspace_extension ?? "flowgo"}`;
     const workspace = paths.find((path) => path.toLowerCase().endsWith(extension));
     if (workspace !== undefined) {

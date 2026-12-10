@@ -1,9 +1,11 @@
+import { useFlowJo } from "../state/flowjo";
 import { useAppState, useStore } from "../state/store";
 import { FileIcon, FolderIcon, Mark, PlusIcon, RedoIcon, UndoIcon } from "./icons";
 import { Menu } from "./Menu";
 
 export function TopBar() {
   const store = useStore();
+  const flowjo = useFlowJo();
   const { workspace, busy } = useAppState();
   const working = busy !== null;
 
@@ -19,6 +21,8 @@ export function TopBar() {
           { label: "New workspace…", hint: "Ctrl+N", run: () => void store.newWorkspace() },
           { label: "Open workspace…", hint: "Ctrl+O", run: () => void store.openWorkspace() },
           { label: "Close workspace", disabled: !workspace.open, run: () => void store.closeWorkspace() },
+          { label: "Open FlowJo workspace…", run: () => void flowjo.open() },
+          { label: "Save for FlowJo…", disabled: !workspace.open || working, run: () => void flowjo.save() },
         ]}
       />
       <div className="history" role="group" aria-label="History">

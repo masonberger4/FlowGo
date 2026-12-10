@@ -270,3 +270,85 @@ export interface StatSpec {
   /** The other population, for `freq_of`. */
   of?: number;
 }
+
+// ---- FlowJo workspaces (crates/flowgo-app/src/flowjo) ----
+
+/** One population of a sample in a FlowJo workspace. */
+export interface WspPopulationRow {
+  name: string;
+  /** 0 for a population gated from all events. */
+  depth: number;
+  kind: PopulationKind | "other";
+  /** The event count FlowJo stored. */
+  count: number | null;
+  /** Why FlowGo leaves the population out, when it does. */
+  problem?: string;
+}
+
+/** One sample of a FlowJo workspace, and where its FCS file is. */
+export interface WspSampleRow {
+  /** FlowJo's sampleID. */
+  id: string;
+  name: string;
+  events: number | null;
+  well: string | null;
+  plate: string | null;
+  /** Where the FCS file is: where FlowJo last saw it, found elsewhere, or not found. */
+  link: "recorded" | "found" | "ambiguous" | "missing";
+  file: string | null;
+  /** Where FlowJo last saw the file. */
+  recorded: string;
+  populations: WspPopulationRow[];
+}
+
+/** The reply of `flowjo.inspect`. */
+export interface WspPreview {
+  path: string;
+  name: string;
+  /** The FlowJo version that wrote the file. */
+  version: string | null;
+  bytes: number;
+  samples: WspSampleRow[];
+  groups: { name: string; samples: number }[];
+  found: number;
+  missing: number;
+  ambiguous: number;
+  populations: number;
+  /** Populations FlowGo cannot evaluate yet. */
+  left_out: number;
+  matrices: number;
+  tables: number;
+  layouts: number;
+  /** The folders that were searched for FCS files. */
+  searched: string[];
+  /** A FlowGo workspace file next to the .wsp file that does not exist yet. */
+  suggested: string;
+}
+
+/** The reply of `flowjo.import`. */
+export interface FlowJoImportReport {
+  workspace: string;
+  added: number[];
+  /** Each new sample with FlowJo's id of the sample it came from. */
+  links: { sample: number; wsp: string }[];
+  skipped: { path: string; reason: string }[];
+  populations: number;
+  scales: number;
+  matrices: number;
+  left_out: string[];
+  left_out_total: number;
+  state: WorkspaceState;
+}
+
+/** The reply of `flowjo.save`. */
+export interface FlowJoSaveReport {
+  path: string;
+  bytes: number;
+  samples: number;
+  populations: number;
+  /** The FlowJo workspace the file was built on, when there was one. */
+  based_on: string | null;
+  /** Elements written anew. 0 means the file is identical to FlowJo's. */
+  changed: number;
+  notes: string[];
+}
