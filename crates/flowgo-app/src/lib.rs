@@ -1,0 +1,45 @@
+//! The engine behind the FlowGo window.
+//!
+//! This crate is everything the app does between the interface and the
+//! engine's building blocks (the FCS reader, the event cache, the workspace
+//! journal), and nothing about windows or web views. The Tauri shell is a
+//! thin wrapper around it, which keeps two things true:
+//!
+//! * **The app can be tested without a window.** The tests here drive a
+//!   [`Session`] directly, and the browser tests of the interface run
+//!   against the same [`dispatch`] through a small test host
+//!   (`examples/devhost.rs`).
+//! * **The interface holds no event data.** It asks for a sample list, a
+//!   state, or a plot [`Frame`] of binned counts. Events stay in the engine,
+//!   inside its memory budget.
+//!
+//! # What is here
+//!
+//! * [`Session`]: one open workspace, its samples, undo and redo, the event
+//!   cache and the memory budget.
+//! * [`dispatch`]: the session's commands by name, with JSON in and out.
+//!   The module [`api`] lists them.
+//! * [`sample`]: how samples are stored in the workspace journal.
+//! * [`plot`]: plot frames. A first linear density plot is here; the other
+//!   plot types and the axis transforms build on the same frame.
+//!
+//! # Adding a feature
+//!
+//! Store the feature's objects in the journal under kinds of its own, change
+//! them through a [`flowgo_journal::Command`], and add its commands to
+//! [`api`]. Undo, redo, and saving need nothing more.
+
+pub mod api;
+mod error;
+pub mod plot;
+pub mod sample;
+mod session;
+
+pub use api::{Reply, dispatch};
+pub use error::AppError;
+pub use plot::Frame;
+pub use sample::{PanelParameter, PanelRecord, SampleRecord};
+pub use session::{
+    AddReport, AppInfo, HistoryRow, MemoryReport, Recent, SampleRow, Session, SessionConfig, Skipped,
+    StepReport, WORKSPACE_EXTENSION, WorkspaceState,
+};
