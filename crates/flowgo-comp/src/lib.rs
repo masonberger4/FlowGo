@@ -20,6 +20,8 @@
 //!   [`flowjo::read_matrices`]. [`flowjo::write_matrix`] writes one back.
 //! * Single-stain controls, with cells or beads:
 //!   [`controls::build_compensation`] and [`controls::build_spectral`].
+//!   [`auto::analyze`] finds the stained and unstained events of the
+//!   controls for them, with no gates drawn.
 //!
 //! # Applying a matrix
 //!
@@ -71,6 +73,7 @@
 //! arithmetic is checked against an independent least-squares solver in
 //! `tools/reference/unmix_reference.py`.
 
+pub mod auto;
 pub mod controls;
 mod derive;
 mod error;
