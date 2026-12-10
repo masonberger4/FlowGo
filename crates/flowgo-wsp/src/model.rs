@@ -246,12 +246,30 @@ impl Workspace {
         names
     }
 
+    /// The group with this name.
+    pub fn group(&self, name: &str) -> Option<&Group> {
+        self.groups.iter().find(|g| g.name == name)
+    }
+
     /// The tables of the table editor.
     pub fn tables(&self) -> Vec<Table<'_>> {
         self.section("TableEditor")
             .and_then(|s| s.node.as_ref())
             .map(|node| node.children_named("Table").map(|node| Table { node }).collect())
             .unwrap_or_default()
+    }
+
+    /// The samples a table has a row for, in the order of its rows: the
+    /// members of the table's group, in the group's own order, which is not
+    /// always the order of [`samples`](Self::samples).
+    ///
+    /// A table that names no group, or a group the workspace does not have,
+    /// lists every sample. FlowJo's own choice there is not known.
+    pub fn table_samples(&self, table: &Table<'_>) -> Vec<&Sample> {
+        match self.group(table.group()) {
+            Some(group) => group.sample_ids.iter().filter_map(|id| self.sample(id)).collect(),
+            None => self.samples.iter().collect(),
+        }
     }
 
     /// The layouts of the layout editor.

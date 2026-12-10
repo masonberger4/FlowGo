@@ -14,11 +14,8 @@ flowgo-gate = { path = "../flowgo-gate" }
 rust_xlsxwriter = { version = "0.96", features = ["constant_memory"] }
 
 [dev-dependencies]
-flowgo-fcs = { path = "../flowgo-fcs" }
 # Reads the .xlsx files the tests write, to check them cell by cell.
 calamine = "0.40"
-# float_roundtrip: without it serde_json may parse a number one unit in the last place off.
-serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [lints]
 workspace = true
