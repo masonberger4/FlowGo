@@ -41,5 +41,16 @@ export function tauriHost(): Host {
     setTitle(title) {
       void getCurrentWindow().setTitle(title);
     },
+    onCloseRequested(handler) {
+      const stop = getCurrentWindow().onCloseRequested(async (event) => {
+        if (!(await handler())) event.preventDefault();
+      });
+      return () => {
+        void stop.then((unlisten) => unlisten());
+      };
+    },
+    closeWindow() {
+      void getCurrentWindow().destroy();
+    },
   };
 }

@@ -10,6 +10,7 @@ import { HeatmapScreen } from "./heatmap/HeatmapScreen";
 import { LayoutsScreen } from "./layouts/LayoutsScreen";
 import { PlotPanel } from "./PlotPanel";
 import { SampleList } from "./SampleList";
+import { SaveOnClose } from "./SaveOnClose";
 import { StatsPanel } from "./StatsPanel";
 import { StatusBar } from "./StatusBar";
 import { Toasts } from "./Toasts";
@@ -74,6 +75,7 @@ export function App() {
       <StatusBar />
       <FlowJoImport />
       <Toasts />
+      <SaveOnClose />
       {dropping && (
         <div className="drop-veil">
           <div className="drop-card">{workspace.open ? "Drop to add to this workspace" : "Drop a workspace to open it"}</div>

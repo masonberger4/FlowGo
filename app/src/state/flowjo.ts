@@ -12,6 +12,7 @@ import {
   type WspSampleRow,
 } from "../engine/types";
 import type { Store } from "./store";
+import { markSavedForFlowJo, savedForFlowJo } from "./unsaved";
 
 const WSP_FILTER = [{ name: "FlowJo workspace", extensions: ["wsp"] }];
 
@@ -197,6 +198,8 @@ export class FlowJoStore {
         ...(into === "new" ? { target } : {}),
       });
       await this.store.adopt(report.state);
+      // The workspace now matches the FlowJo file, so later edits are unsaved.
+      markSavedForFlowJo(report.state, path, false);
       const first = report.added[0];
       if (first !== undefined) this.store.select(first, "one", []);
       if (turn !== this.turn) return;
@@ -263,19 +266,27 @@ export class FlowJoStore {
     this.set(CLOSED);
   };
 
-  /** Writes the open workspace as a .wsp file for FlowJo. */
-  save = (): Promise<void> =>
-    this.store.perform("Saving for FlowJo", async () => {
+  /**
+   * Writes the open workspace as a .wsp file for FlowJo. Answers whether
+   * the file was written: false when the person cancelled or it failed.
+   */
+  save = async (): Promise<boolean> => {
+    let saved = false;
+    await this.store.perform("Saving for FlowJo", async () => {
       const workspace = this.store.get().workspace;
       if (!workspace.open) return;
+      // A file FlowGo wrote before is offered again; FlowJo's own file never is.
+      const before = savedForFlowJo(workspace.path);
       let path = await this.store.host.pickSavePath({
         title: "Save for FlowJo",
-        defaultName: `${workspace.name ?? "Workspace"} from FlowGo.wsp`,
+        defaultName: before?.written ? before.wsp : `${workspace.name ?? "Workspace"} from FlowGo.wsp`,
         filters: WSP_FILTER,
       });
       if (path === null) return;
       if (!path.toLowerCase().endsWith(".wsp")) path += ".wsp";
       const report = await this.store.host.call<FlowJoSaveReport>("flowjo.save", { path });
+      markSavedForFlowJo(this.store.get().workspace, report.path, true);
+      saved = true;
       const what = `${plural(report.samples, "sample", "samples")} and ${plural(report.populations, "population", "populations")}`;
       const how =
         report.based_on === null
@@ -285,6 +296,8 @@ export class FlowJoStore {
             : `${baseName(report.based_on)} with ${plural(report.changed, "change", "changes")} from FlowGo`;
       this.store.toast("info", `Saved ${baseName(report.path)} for FlowJo: ${what}, ${how}.`, report.notes);
     });
+    return saved;
+  };
 }
 
 let current: FlowJoStore | null = null;

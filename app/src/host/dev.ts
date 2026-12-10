@@ -1,5 +1,11 @@
 import type { Host } from "./host";
 
+/** What the test host hangs on the window for the browser tests. */
+interface DevWindow {
+  flowgoRequestClose?: () => Promise<void>;
+  flowgoClosed?: boolean;
+}
+
 async function post(command: string, args: Record<string, unknown> | undefined): Promise<Response> {
   const response = await fetch("/api/call", {
     method: "POST",
@@ -54,6 +60,20 @@ export function devHost(): Host {
     },
     setTitle(title) {
       document.title = title;
+    },
+    // A browser tab cannot be kept open with a dialog of FlowGo's own, so
+    // the browser tests close the "window" through these two hooks.
+    onCloseRequested(handler) {
+      const hooks = window as unknown as DevWindow;
+      hooks.flowgoRequestClose = async () => {
+        if (await handler()) hooks.flowgoClosed = true;
+      };
+      return () => {
+        delete hooks.flowgoRequestClose;
+      };
+    },
+    closeWindow() {
+      (window as unknown as DevWindow).flowgoClosed = true;
     },
   };
 }

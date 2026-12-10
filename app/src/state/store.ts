@@ -20,6 +20,7 @@ import {
 } from "../engine/types";
 import type { Host } from "../host";
 import { findPath, pathOf } from "./tree";
+import { unsavedForFlowJo } from "./unsaved";
 
 export interface Toast {
   id: number;
@@ -52,6 +53,8 @@ export interface AppState {
   memory: MemoryReport | null;
   /** Files are being dragged over the window. */
   dropping: boolean;
+  /** The person closed the window with changes not saved for FlowJo: ask first. */
+  closing: boolean;
 }
 
 const CLOSED: WorkspaceState = {
@@ -87,6 +90,7 @@ export class Store {
     toasts: [],
     memory: null,
     dropping: false,
+    closing: false,
   };
   private listeners = new Set<() => void>();
   private nextToast = 1;
@@ -224,7 +228,23 @@ export class Store {
       (paths) => void this.dropped(paths),
       (over) => this.set({ dropping: over }),
     );
+    this.host.onCloseRequested(async () => this.mayClose());
   }
+
+  // ---- closing the app ----
+
+  /** Lets the window close, or holds it and asks whether to save for FlowJo first. */
+  private async mayClose(): Promise<boolean> {
+    if (unsavedForFlowJo(this.state.workspace) === null) return true;
+    this.set({ closing: true });
+    return false;
+  }
+
+  /** The person answered the question on closing: close, or keep working. */
+  finishClosing = (close: boolean): void => {
+    this.set({ closing: false });
+    if (close) this.host.closeWindow();
+  };
 
   private async refreshRecent(): Promise<void> {
     const info = await this.host.call<AppInfo>("app.info");
