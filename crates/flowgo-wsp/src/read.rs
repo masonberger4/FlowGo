@@ -368,6 +368,7 @@ impl<R: Read> Importer<R> {
             name: open.qname,
             attributes: open.attrs,
             span: open.span,
+            open_end: open.span.end,
             ..XmlNode::default()
         };
         let mut stack = vec![node(open)];

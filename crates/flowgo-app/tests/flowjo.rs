@@ -14,9 +14,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use flowgo_app::{Reply, Session, SessionConfig, dispatch};
 use flowgo_fcs::FcsFile;
+use flowgo_wsp::layout::{ChartSpec, FigIds, LayerSpec, new_chart, new_editor, new_layout};
 use flowgo_wsp::{
     AxisTransform, Criterion, GateDef, GateDimension, GateShape, Group, NodeSpans, ParameterName,
-    PopulationKind, PopulationNode, Sample, Span, TransformDef, Workspace, read_file, write_new,
+    PopulationKind, PopulationNode, Sample, Section, Span, TransformDef, Workspace, XmlNode, read_file,
+    write_new,
 };
 use serde_json::{Value, json};
 
@@ -825,4 +827,384 @@ fn groups_made_in_flowgo_are_written_whole() {
     assert_eq!(groups[0]["name"], "Picked");
     assert_eq!(groups[0]["members"].as_array().unwrap().len(), 1);
     assert_eq!(groups[0]["gates"], 1);
+}
+
+fn layer(sample: &str, path: &str, color: &str) -> LayerSpec {
+    LayerSpec {
+        sample_id: sample.into(),
+        path: path.into(),
+        color: color.into(),
+        ..LayerSpec::default()
+    }
+}
+
+/// A plate like [`plate`] whose workspace also has two layouts.
+/// "Overlays" holds a histogram of four layers, one of them of a sample
+/// the workspace does not have, and a figure that is not a plot. "Empty"
+/// holds nothing. Returns the parameter the histogram shows as well.
+fn layout_plate(name: &str) -> (PathBuf, PathBuf, String) {
+    let dir = scratch(name);
+    let data = dir.join("fcs");
+    fs::create_dir_all(&data).unwrap();
+    let mut workspace = Workspace::default();
+    let mut keywords = BTreeMap::new();
+    for (number, file) in [FIRST, SECOND].into_iter().enumerate() {
+        fs::copy(fixture(file), data.join(file)).unwrap();
+        let (sample, copied) = flowjo_sample(&(number + 1).to_string(), &data.join(file));
+        keywords.insert(sample.id.clone(), copied);
+        workspace.samples.push(sample);
+    }
+    let parameter = workspace.samples[0].parameters[0].name.to_string();
+    let overlay = ChartSpec {
+        frame: [94.0, 77.0, 256.0, 256.0],
+        x: parameter.clone(),
+        y: String::new(),
+        modal: true,
+        legend: true,
+        layers: vec![
+            layer("1", "Cells/Low", "#CCCCCC"),
+            LayerSpec {
+                text: "Reference".into(),
+                control: true,
+                ..layer("2", "Cells", "#ff0000")
+            },
+            layer("1", "", "#0000ff"),
+            layer("9", "Cells", "#00ff00"),
+        ],
+    };
+    let mut overlays = new_layout("Overlays", [612.0, 792.0], "All Samples");
+    overlays.child_mut("FigList").unwrap().children = vec![
+        new_chart(&overlay, 0, &mut FigIds::at(1_793_135_746_949)),
+        XmlNode::new(
+            "FigColorLegend",
+            &[
+                ("x", "69"),
+                ("y", "348"),
+                ("width", "70"),
+                ("height", "12"),
+                ("z", "5"),
+            ],
+        ),
+    ];
+    let mut editor = new_editor("Layout plate.wsp");
+    editor.set("current", "Overlays");
+    editor.children.splice(
+        0..0,
+        [overlays, new_layout("Empty", [612.0, 792.0], "All Samples")],
+    );
+    workspace.sections.push(Section {
+        name: "LayoutEditor".into(),
+        span: Span::default(),
+        node: Some(editor),
+    });
+    let wsp = dir.join("Layout plate.wsp");
+    let mut out = Vec::new();
+    write_new(&workspace, |sample| keywords[&sample.id].clone(), &mut out).unwrap();
+    fs::write(&wsp, out).unwrap();
+    (dir, wsp, parameter)
+}
+
+fn layout_named<'a>(layouts: &'a Value, name: &str) -> &'a Value {
+    layouts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|layout| layout["name"] == name)
+        .unwrap_or_else(|| panic!("no layout {name}"))
+}
+
+/// The plots of a layout of a FlowJo workspace, as plain values.
+fn charts_of(workspace: &Workspace, name: &str) -> Vec<ChartSpec> {
+    workspace
+        .layouts()
+        .into_iter()
+        .find(|layout| layout.name() == name)
+        .unwrap_or_else(|| panic!("no layout {name}"))
+        .charts()
+        .iter()
+        .map(|chart| ChartSpec::of(chart.node()))
+        .collect()
+}
+
+#[test]
+fn layouts_come_in_with_a_flowjo_workspace_and_go_back_out() {
+    let (dir, wsp, parameter) = layout_plate("layouts");
+    let s = session(&dir);
+    let report = call(
+        &s,
+        "flowjo.import",
+        json!({ "path": wsp, "target": dir.join("w.flowgo") }),
+    );
+    assert_eq!(report["layouts"], 2);
+    let left_out: Vec<&str> = report["left_out"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|line| line.starts_with("layout"))
+        .collect();
+    assert_eq!(
+        left_out,
+        [
+            "layout \"Overlays\": left out 1 layer of samples that were not imported",
+            "layouts: figures FlowGo does not draw were left out (1 FigColorLegend); they stay in the FlowJo \
+             file",
+        ]
+    );
+    let sample_of = |wsp_id: &str| {
+        report["links"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|link| link["wsp"] == wsp_id)
+            .unwrap()["sample"]
+            .as_u64()
+            .unwrap()
+    };
+    let (first, second) = (sample_of("1"), sample_of("2"));
+    let low = population_id(&s, first, "Low");
+    let cells = population_id(&s, second, "Cells");
+
+    // The layouts are FlowGo layouts now: the page, the plot and the
+    // layers whose samples came in.
+    let layouts = call(&s, "layouts.list", json!({}));
+    assert_eq!(layouts.as_array().unwrap().len(), 2);
+    assert_eq!(layout_named(&layouts, "Empty")["items"], json!([]));
+    let overlays = layout_named(&layouts, "Overlays").clone();
+    assert_eq!(overlays["page"], json!({ "width": 612.0, "height": 792.0 }));
+    assert_eq!(
+        overlays["items"],
+        json!([{
+            "id": 1,
+            "kind": "plot",
+            "x": 94.0,
+            "y": 77.0,
+            "width": 256.0,
+            "height": 256.0,
+            "x_param": parameter,
+            "y_param": null,
+            "y_mode": "modal",
+            "legend": true,
+            "layers": [
+                { "sample": first, "population": low, "color": "#cccccc", "label": null },
+                { "sample": second, "population": cells, "color": "#ff0000", "label": "Reference", "control": true },
+                { "sample": first, "population": null, "color": "#0000ff", "label": null },
+            ],
+        }])
+    );
+    // The imported page can be drawn.
+    match dispatch(&s, "layouts.render", json!({ "id": overlays["id"] })) {
+        Ok(Reply::Frame(frame)) => assert_eq!(&frame.data[..4], b"\x89PNG", "{}", frame.header),
+        other => panic!("layouts.render gave {other:?}"),
+    }
+
+    // Untouched layouts go back exactly as FlowJo wrote them.
+    call(&s, "flowjo.save", json!({ "path": dir.join("same.wsp") }));
+    assert_eq!(fs::read(dir.join("same.wsp")).unwrap(), fs::read(&wsp).unwrap());
+
+    // Move the plot, recolour its first layer, drop the control and add a
+    // layer; rename the other layout; make a third with a plot and a text.
+    let mut changed = overlays.clone();
+    let plot = &mut changed["items"][0];
+    plot["x"] = json!(120.0);
+    plot["y_mode"] = json!("count");
+    plot["layers"][0]["color"] = json!("#123456");
+    plot["layers"].as_array_mut().unwrap().remove(1);
+    plot["layers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "sample": second, "population": cells, "color": "#aa00aa" }));
+    call(
+        &s,
+        "layouts.update",
+        json!({ "id": overlays["id"], "layout": changed }),
+    );
+    let mut blank = layout_named(&layouts, "Empty").clone();
+    blank["name"] = json!("Blank");
+    blank["items"] = json!([{
+        "id": 1, "kind": "plot", "x": 72.0, "y": 72.0, "width": 216.0, "height": 216.0,
+        "x_param": parameter, "y_mode": "count",
+        "layers": [{ "sample": second, "color": "#3b6fd4" }],
+    }]);
+    call(
+        &s,
+        "layouts.update",
+        json!({ "id": blank["id"], "layout": blank }),
+    );
+    let made = call(&s, "layouts.create", json!({ "name": "Made here" }));
+    let made_id = made["ids"][0].as_u64().unwrap();
+    call(
+        &s,
+        "layouts.update",
+        json!({ "id": made_id, "layout": {
+            "name": "Made here",
+            "page": { "width": 612.0, "height": 792.0 },
+            "items": [
+                {
+                    "id": 1, "kind": "plot", "x": 72.5, "y": 72.0, "width": 216.0, "height": 216.0,
+                    "x_param": parameter, "y_param": parameter,
+                    "layers": [{ "sample": first, "population": low, "color": "#3b6fd4" }],
+                },
+                { "id": 2, "kind": "text", "x": 72.0, "y": 40.0, "text": "Title", "size": 14.0 },
+            ],
+        }}),
+    );
+
+    let saved = call(&s, "flowjo.save", json!({ "path": dir.join("edited.wsp") }));
+    assert_eq!(
+        saved["notes"],
+        json!([
+            "Layout Made here: 1 text is not written, because how FlowJo keeps text on a layout is not known \
+             yet."
+        ])
+    );
+    let before = read_file(&wsp).unwrap();
+    let back = read_file(dir.join("edited.wsp")).unwrap();
+    let names: Vec<&str> = back.layouts().iter().map(|layout| layout.name()).collect();
+    assert_eq!(names, ["Overlays", "Blank", "Made here"]);
+
+    let was = &charts_of(&before, "Overlays")[0];
+    let now = &charts_of(&back, "Overlays")[0];
+    assert_eq!(now.frame, [120.0, 77.0, 256.0, 256.0]);
+    assert!(!now.modal);
+    assert_eq!((now.x.as_str(), now.y.as_str()), (parameter.as_str(), ""));
+    let shown: Vec<(&str, &str, &str)> = now
+        .layers
+        .iter()
+        .map(|layer| {
+            (
+                layer.sample_id.as_str(),
+                layer.path.as_str(),
+                layer.color.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("1", "Cells/Low", "#123456"),
+            ("1", "", "#0000ff"),
+            ("2", "Cells", "#aa00aa"),
+            // The layer of the sample FlowGo never had is still there.
+            ("9", "Cells", "#00ff00"),
+        ]
+    );
+    assert!(!now.layers[2].control && now.layers[2].text.is_empty());
+    // What FlowGo does not model of the plot is as FlowJo wrote it, and
+    // so is the figure that is not a plot.
+    let figures = |workspace: &Workspace| -> Vec<XmlNode> {
+        let layouts = workspace.layouts();
+        layouts[0].node().child("FigList").unwrap().children.clone()
+    };
+    let (old, new) = (figures(&before), figures(&back));
+    assert_eq!(new.len(), 2);
+    assert_eq!(new[1].name, "FigColorLegend");
+    assert_eq!(new[1].attributes, old[1].attributes);
+    assert_eq!(new[0].attr("figID"), old[0].attr("figID"));
+    for kept in ["Annotation", "Ancestry", "Multigraph"] {
+        assert_eq!(
+            new[0].child(kept).unwrap().attributes,
+            old[0].child(kept).unwrap().attributes
+        );
+    }
+    assert_eq!(was.layers.len(), 4);
+    assert_eq!(new[0].child("Legend").unwrap().attr("rows"), Some("5"));
+
+    let made = &charts_of(&back, "Made here");
+    assert_eq!(made.len(), 1);
+    // Whole points: FlowJo wrote no fractions.
+    assert_eq!(made[0].frame, [73.0, 72.0, 216.0, 216.0]);
+    assert_eq!(made[0].y, parameter);
+    assert_eq!(made[0].layers.len(), 1);
+    assert_eq!(made[0].layers[0].path, "Cells/Low");
+    // The layout FlowJo had as an empty one holds the plot it was given.
+    let blank = &charts_of(&back, "Blank");
+    assert_eq!(blank.len(), 1);
+    assert_eq!(blank[0].layers[0].sample_id, "2");
+    assert!(!blank[0].modal);
+    // The samples and their gates are as they were.
+    assert_eq!(names_of_all(&back), names_of_all(&before));
+
+    // What FlowGo wrote comes back in as the same layouts.
+    let again = session(&dir);
+    let report = call(
+        &again,
+        "flowjo.import",
+        json!({ "path": dir.join("edited.wsp"), "target": dir.join("again.flowgo") }),
+    );
+    assert_eq!(report["layouts"], 3);
+    let reread = call(&again, "layouts.list", json!({}));
+    let plot = &layout_named(&reread, "Overlays")["items"][0];
+    assert_eq!(plot["x"], 120.0);
+    assert_eq!(plot["y_mode"], "count");
+    assert_eq!(plot["layers"].as_array().unwrap().len(), 3);
+    assert_eq!(plot["layers"][0]["color"], "#123456");
+    let made = &layout_named(&reread, "Made here")["items"];
+    assert_eq!(made.as_array().unwrap().len(), 1);
+    assert_eq!(made[0]["y_param"], parameter);
+    // And goes out again unchanged.
+    call(&again, "flowjo.save", json!({ "path": dir.join("again.wsp") }));
+    assert_eq!(
+        fs::read(dir.join("again.wsp")).unwrap(),
+        fs::read(dir.join("edited.wsp")).unwrap()
+    );
+
+    // A layout removed in FlowGo is not in the next save, and FlowJo's
+    // editor opens on a layout that is still there.
+    call(&s, "layouts.remove", json!({ "id": overlays["id"] }));
+    call(&s, "flowjo.save", json!({ "path": dir.join("fewer.wsp") }));
+    let back = read_file(dir.join("fewer.wsp")).unwrap();
+    let names: Vec<&str> = back.layouts().iter().map(|layout| layout.name()).collect();
+    assert_eq!(names, ["Blank", "Made here"]);
+    let editor = back.section("LayoutEditor").unwrap().node.as_ref().unwrap();
+    assert_eq!(editor.attr("current"), Some("Blank"));
+
+    // Undo takes the layouts back with the import.
+    for _ in 0..6 {
+        call(&s, "history.undo", json!({}));
+    }
+    assert_eq!(call(&s, "layouts.list", json!({})), json!([]));
+}
+
+#[test]
+fn layouts_made_in_flowgo_are_written_whole() {
+    let (dir, _wsp) = plate("layouts-whole");
+    let s = session(&dir);
+    call(&s, "workspace.create", json!({ "path": dir.join("w.flowgo") }));
+    let added = call(
+        &s,
+        "samples.add",
+        json!({ "paths": [dir.join("fcs").join(FIRST)] }),
+    );
+    let sample = added["added"][0].as_u64().unwrap();
+    let parameter = FcsFile::open(dir.join("fcs").join(FIRST)).unwrap().parameters()[0]
+        .name
+        .clone();
+    let made = call(&s, "layouts.create", json!({ "name": "Overlays" }));
+    call(
+        &s,
+        "layouts.update",
+        json!({ "id": made["ids"][0], "layout": {
+            "name": "Overlays",
+            "page": { "width": 612.0, "height": 792.0 },
+            "items": [{
+                "id": 1, "kind": "plot", "x": 72.0, "y": 72.0, "width": 216.0, "height": 216.0,
+                "x_param": parameter, "y_mode": "modal", "legend": false,
+                "layers": [{ "sample": sample, "color": "#3b6fd4", "label": "All events" }],
+            }],
+        }}),
+    );
+    let saved = call(&s, "flowjo.save", json!({ "path": dir.join("whole.wsp") }));
+    assert_eq!(saved["notes"], json!([]));
+    let back = read_file(dir.join("whole.wsp")).unwrap();
+    let editor = back.section("LayoutEditor").unwrap().node.as_ref().unwrap();
+    assert_eq!(editor.attr("title"), Some("FlowJo Layouts: whole.wsp"));
+    assert_eq!(editor.attr("current"), Some("Overlays"));
+    let charts = charts_of(&back, "Overlays");
+    assert_eq!(charts.len(), 1);
+    assert_eq!(charts[0].frame, [72.0, 72.0, 216.0, 216.0]);
+    assert!(charts[0].modal && !charts[0].legend);
+    assert_eq!(charts[0].layers.len(), 1);
+    assert_eq!(charts[0].layers[0].sample_id, back.samples[0].id);
+    assert_eq!(charts[0].layers[0].text, "All events");
 }

@@ -2,15 +2,15 @@
 //!
 //! * [`Session::flowjo_inspect`](crate::Session::flowjo_inspect) reads a `.wsp` file and finds the FCS file
 //!   of each of its samples, without changing anything.
-//! * [`Session::flowjo_import`](crate::Session::flowjo_import) brings its samples, gates, axis scales and
-//!   matrices into the open FlowGo workspace as one step of undo.
+//! * [`Session::flowjo_import`](crate::Session::flowjo_import) brings its samples, gates, axis scales,
+//!   matrices, groups and layouts into the open FlowGo workspace as one step of undo.
 //! * [`Session::flowjo_save`](crate::Session::flowjo_save) writes the open FlowGo workspace as a `.wsp`
 //!   file for FlowJo.
 //!
 //! # What the workspace remembers
 //!
-//! An import leaves two kinds of small objects in the workspace file, next
-//! to the samples and gates it makes:
+//! An import leaves these kinds of small objects in the workspace file,
+//! next to the samples and gates it makes:
 //!
 //! * [`ORIGIN_KIND`]: the FlowJo workspace that was imported, by path and
 //!   size.
@@ -20,11 +20,14 @@
 //! * [`GROUP_LINK_KIND`], one per imported group under the group's id:
 //!   which group of that workspace it is, and the group as it was
 //!   imported.
+//! * [`LAYOUT_LINK_KIND`], one per imported layout under the layout's id:
+//!   which layout of that workspace it is, the layout as it was imported,
+//!   and where its plots and layers are in the file.
 //!
 //! With them a save can start from the file FlowJo wrote and replace only
-//! what was changed in FlowGo, so layouts, tables, untouched groups, plot settings and
-//! the samples whose FCS files were not found go back to FlowJo exactly as
-//! it wrote them. Without them (a workspace made in FlowGo, or one whose
+//! what was changed in FlowGo, so tables, untouched groups and layouts,
+//! plot settings and the samples whose FCS files were not found go back to
+//! FlowJo exactly as it wrote them. Without them (a workspace made in FlowGo, or one whose
 //! FlowJo file is gone) the workspace is written whole.
 //!
 //! The FlowJo file itself is never written to.
@@ -32,6 +35,7 @@
 mod export;
 mod groups;
 mod import;
+mod layouts;
 mod locate;
 
 use std::path::Path;
@@ -45,6 +49,7 @@ pub use groups::{GROUP_LINK_KIND, GroupLink};
 pub use import::{
     ImportArgs, ImportReport, InspectArgs, WspGroupRow, WspPopulationRow, WspPreview, WspSampleRow,
 };
+pub use layouts::{LAYOUT_LINK_KIND, LayoutLink, PlotLink};
 
 /// The journal kind of a FlowJo workspace that was imported. The id is a
 /// decimal number of the workspace's own.

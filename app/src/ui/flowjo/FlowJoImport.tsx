@@ -253,6 +253,15 @@ function Files({ state, preview }: { state: FlowJoState; preview: WspPreview }) 
   );
 }
 
+/** The groups and layouts that came in with the samples, as a sentence, or nothing. */
+function alsoImported(report: { groups: number; layouts: number }): string {
+  const parts = [
+    report.groups > 0 ? plural(report.groups, "group", "groups") : "",
+    report.layouts > 0 ? plural(report.layouts, "layout", "layouts") : "",
+  ].filter((part) => part !== "");
+  return parts.length === 0 ? "" : `Also ${parts.join(" and ")}. `;
+}
+
 function Result({ state }: { state: FlowJoState }) {
   const { report, tally } = state;
   if (report === null) return null;
@@ -268,6 +277,7 @@ function Result({ state }: { state: FlowJoState }) {
             ? "Nothing was imported."
             : `Imported ${plural(report.added.length, "sample", "samples")} with ${plural(report.populations, "population", "populations")}.`}
         </strong>{" "}
+        {report.added.length > 0 && alsoImported(report)}
         {report.added.length > 0 && "One undo takes the whole import back."}
         {tally !== null && tally.samples > 0 && (
           <div className="fj-tally">
@@ -297,7 +307,7 @@ function Result({ state }: { state: FlowJoState }) {
         )}
         {report.left_out_total > 0 && (
           <details className="fj-details">
-            <summary>{plural(report.left_out_total, "population was", "populations were")} left out</summary>
+            <summary>{plural(report.left_out_total, "note", "notes")} on what was left out</summary>
             <ul>
               {report.left_out.map((line) => (
                 <li key={line}>{line}</li>
@@ -317,7 +327,8 @@ function Foot({ state, preview }: { state: FlowJoState; preview: WspPreview }) {
     return (
       <footer className="fj-foot">
         <p className="fj-keep">
-          Groups, tables and layouts stay in the FlowJo file. Save for FlowJo writes them back with your changes.
+          Tables stay in the FlowJo file. Save for FlowJo writes them back, with your changes to gates, groups and
+          layouts.
         </p>
         <div className="fj-space" />
         <button type="button" className="button primary large" autoFocus onClick={flowjo.close}>

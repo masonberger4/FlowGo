@@ -40,8 +40,9 @@
 //! * [`Workspace::cytometers`]: how FlowJo scales each cytometer's values,
 //!   including the divisor of 10000 it applies to the Bio-Rad ZE5.
 //! * [`Workspace::tables`] and [`Workspace::layouts`], and every other
-//!   section, kept whole as [`XmlNode`]s. FlowGo does not draw layouts yet,
-//!   but nothing FlowJo wrote is dropped.
+//!   section, kept whole as [`XmlNode`]s, so nothing FlowJo wrote is
+//!   dropped. [`layout`] reads a layout's plots as plain values, changes
+//!   them and makes new ones.
 //!
 //! [`Binder`] turns a sample's tree into the gating engine's types.
 //!
@@ -106,7 +107,8 @@
 //! that differ and copies every other byte from the file, so layouts,
 //! tables, plot settings and whatever FlowGo does not model go back to
 //! FlowJo exactly as it wrote them. A moved gate replaces its `Gate`
-//! element and nothing else.
+//! element and nothing else, and a moved plot of a layout the start tags
+//! that hold its place.
 //!
 //! ```no_run
 //! use std::fs::File;
@@ -159,6 +161,7 @@
 
 mod bind;
 mod error;
+pub mod layout;
 mod model;
 mod read;
 mod relink;

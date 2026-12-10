@@ -24,8 +24,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::error::WspError;
 use crate::model::{
-    Group, ListSpan, NodeSpans, PopulationKind, PopulationNode, Sample, Span, StatisticDef, Workspace,
-    XmlNode,
+    Group, ListSpan, NodeSpans, PopulationKind, PopulationNode, Sample, Section, Span, StatisticDef,
+    Workspace, XmlNode,
 };
 use crate::rewrite::{Edit, rewrite};
 use crate::write::{self, Ids, Tree, line};
@@ -326,18 +326,31 @@ impl Differ {
         }
     }
 
-    /// The sections kept whole: one whose element was changed is written
-    /// again from the element.
+    /// The sections kept whole. One whose element was changed is written
+    /// again only where it differs ([`Differ::element`]). A section that
+    /// is not in the file (its span is empty) is new, and goes after the
+    /// section before it in the list.
     fn sections(&mut self, old: &Workspace, new: &Workspace) {
         let known = by_span(&old.sections, |s| s.span);
+        let mut after: Option<u64> = None;
         for section in &new.sections {
+            let before = known.get(&section.span).map(|&index| &old.sections[index]);
+            if let Some(before) = before {
+                after = Some(before.span.end);
+            }
             let Some(node) = &section.node else { continue };
-            match known.get(&section.span).map(|&index| &old.sections[index]) {
-                Some(before) if before.node.as_ref() == Some(node) => {}
-                Some(before) if before.node.is_some() => {
+            match (before, after) {
+                (Some(before), _) => match &before.node {
+                    Some(held) => self.element(held, node, LIST),
+                    None => self.notes.push(format!(
+                        "<{}> is not a section FlowGo keeps whole and was left as it is",
+                        section.name
+                    )),
+                },
+                (None, Some(at)) if section.span.is_empty() => {
                     let mut out = String::new();
                     write::node(&mut out, LIST, node);
-                    self.replace(before.span, out);
+                    self.insert_at(at, out);
                 }
                 _ => self.notes.push(format!(
                     "<{}> is not a section of the file and was left out",
@@ -345,6 +358,100 @@ impl Differ {
                 )),
             }
         }
+    }
+
+    /// Brings an element kept whole up to date, writing as little as
+    /// possible, so that what was not changed inside it stays exactly as
+    /// FlowJo wrote it.
+    ///
+    /// A child with the span of a child in the file is that child, and is
+    /// compared in turn; one without is new and is put after the child
+    /// before it; a child of the file that is gone is removed. When the
+    /// attributes differ the start tag alone is written again. Where that
+    /// cannot be done (text changed, children in another order, no child
+    /// left to tell where the others go) the whole element is written
+    /// again.
+    fn element(&mut self, old: &XmlNode, new: &XmlNode, depth: usize) {
+        if old == new {
+            return;
+        }
+        if !self.children(old, new, depth) {
+            let mut out = String::new();
+            write::node(&mut out, depth, new);
+            self.replace(old.span, out);
+        }
+    }
+
+    /// The edits for [`Differ::element`] when the element can be changed
+    /// in place. `false`, and no edit, when it has to be written whole.
+    fn children(&mut self, old: &XmlNode, new: &XmlNode, depth: usize) -> bool {
+        let plain = old.name == new.name && old.text.is_empty() && new.text.is_empty();
+        if !plain || old.children.is_empty() || new.children.is_empty() {
+            return false;
+        }
+        let known = by_span(&old.children, |child| child.span);
+        let mut places: Vec<Option<usize>> = Vec::with_capacity(new.children.len());
+        let mut last = None;
+        for child in &new.children {
+            let place = known.get(&child.span).copied();
+            if let Some(place) = place {
+                if last.is_some_and(|last| place <= last) {
+                    return false;
+                }
+                last = Some(place);
+            }
+            places.push(place);
+        }
+        if last.is_none() {
+            return false;
+        }
+        if old.attributes != new.attributes {
+            let open = Span {
+                start: old.span.start,
+                end: old.open_end,
+            };
+            if open.is_empty() || open.end > old.children[0].span.start {
+                return false;
+            }
+            let mut out = String::new();
+            write::tag(&mut out, &new.name, &new.attributes, false);
+            self.edits.push(Edit {
+                span: open,
+                replacement: out.into_bytes(),
+            });
+        }
+        for (place, child) in old.children.iter().enumerate() {
+            if !places.contains(&Some(place)) {
+                self.remove(child.span);
+            }
+        }
+        // New children wait for the child they follow; the ones before
+        // the first child that stays go in front of it.
+        let mut waiting = String::new();
+        let mut anchor: Option<&XmlNode> = None;
+        for (child, place) in new.children.iter().zip(&places) {
+            match place {
+                Some(place) => {
+                    let held = &old.children[*place];
+                    match anchor {
+                        Some(anchor) => self.insert_at(anchor.span.end, std::mem::take(&mut waiting)),
+                        None if !waiting.is_empty() => {
+                            let mut front = std::mem::take(&mut waiting).trim_start().to_owned();
+                            line(&mut front, depth + 1);
+                            self.insert_at(held.span.start, front);
+                        }
+                        None => {}
+                    }
+                    self.element(held, child, depth + 1);
+                    anchor = Some(held);
+                }
+                None => write::node(&mut waiting, depth + 1, child),
+            }
+        }
+        if let Some(anchor) = anchor {
+            self.insert_at(anchor.span.end, waiting);
+        }
+        true
     }
 
     /// The workspace's own list of matrices. The copy on each sample is
@@ -893,7 +1000,10 @@ fn all_samples(workspace: &Workspace) -> Group {
 /// into its workspaces. Sections kept as elements
 /// ([`Workspace::sections`]) are written from the elements, in their order;
 /// a workspace with none gets the sections FlowJo starts a new workspace
-/// with. A workspace without FlowJo's "All Samples" group gets it, first.
+/// with. A section that is in no file (its span is empty) is new: it is
+/// written after the sample list, where FlowJo keeps its editors, which is
+/// how a workspace made in FlowGo gets its layouts. A workspace without
+/// FlowJo's "All Samples" group gets it, first.
 pub fn write_new<W: Write>(
     workspace: &Workspace,
     mut keywords: impl FnMut(&Sample) -> Vec<(String, String)>,
@@ -917,8 +1027,11 @@ pub fn write_new<W: Write>(
         made.extend(workspace.groups.iter().cloned());
         &made[..]
     };
-    let mut order: Vec<&str> = workspace.sections.iter().map(|s| s.name.as_str()).collect();
-    if order.is_empty() {
+    let (mut made_new, read): (Vec<&Section>, Vec<&Section>) =
+        workspace.sections.iter().partition(|s| s.span.is_empty());
+    let mut order: Vec<&str> = read.iter().map(|s| s.name.as_str()).collect();
+    let fresh = order.is_empty();
+    if fresh {
         for node in default_head() {
             write::node(&mut text, LIST, &node);
         }
@@ -929,9 +1042,14 @@ pub fn write_new<W: Write>(
             order.push(required);
         }
     }
+    let editors_after = if order.contains(&"TableEditor") {
+        "TableEditor"
+    } else {
+        "SampleList"
+    };
     let mut written = HashSet::new();
     for (index, name) in order.iter().enumerate() {
-        let kept = workspace.sections.get(index).and_then(|s| s.node.as_ref());
+        let kept = read.get(index).and_then(|s| s.node.as_ref());
         match *name {
             _ if kept.is_some_and(|node| node.local_name() == *name) => {
                 if let Some(node) = kept {
@@ -987,8 +1105,13 @@ pub fn write_new<W: Write>(
             }
             _ => {}
         }
+        if *name == editors_after {
+            for node in made_new.drain(..).filter_map(|s| s.node.as_ref()) {
+                write::node(&mut text, LIST, node);
+            }
+        }
     }
-    if workspace.sections.is_empty() {
+    if fresh {
         for name in ["Exports", "SOPS", "experiment", "weights"] {
             line(&mut text, LIST);
             write::tag::<&str, &str>(&mut text, name, &[], true);

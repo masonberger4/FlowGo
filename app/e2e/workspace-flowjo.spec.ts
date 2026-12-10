@@ -65,6 +65,28 @@ test("saves a workspace with a gate for FlowJo", async ({ page }) => {
     });
   }
 
+  // A layout with an overlay of both samples goes into the file as well.
+  const made = await engine<{ ids: number[] }>(page, "layouts.create", { name: "Overlays" });
+  await engine(page, "layouts.update", {
+    id: made.ids[0],
+    layout: {
+      name: "Overlays",
+      page: { width: 612, height: 792 },
+      items: [
+        {
+          id: 1,
+          kind: "plot",
+          x: 72,
+          y: 72,
+          width: 216,
+          height: 216,
+          x_param: "FSC-A",
+          layers: samples.map((sample, at) => ({ sample: sample.id, color: at === 0 ? "#3b6fd4" : "#d43b3b" })),
+        },
+      ],
+    },
+  });
+
   await page.getByRole("button", { name: "FlowJo test" }).click();
   answerPrompt(page, wsp);
   await page.getByRole("menuitem", { name: "Save for FlowJo…" }).click();
@@ -92,6 +114,7 @@ test("opens the FlowJo workspace, finds its files and imports it with the same c
   await sheet(page).getByRole("button", { name: `Import ${count} samples` }).click();
 
   await expect(sheet(page)).toContainText(`Imported ${count} samples with ${count} populations.`);
+  await expect(sheet(page)).toContainText("Also 1 layout.");
   await expect(sheet(page)).toContainText(
     `${count} of ${count} population counts equal the counts FlowJo stored.`,
   );
@@ -102,6 +125,10 @@ test("opens the FlowJo workspace, finds its files and imports it with the same c
 
   await expect(page).toHaveTitle("For FlowJo - FlowGo");
   await expect(rows(page)).toHaveCount(count);
+  // The layout came in with its plot and both layers, and shows on the layouts screen.
+  const layouts = await engine<{ name: string; items: { layers: unknown[] }[] }[]>(page, "layouts.list");
+  expect(layouts.map((layout) => layout.name)).toEqual(["Overlays"]);
+  expect(layouts[0]!.items[0]!.layers).toHaveLength(count);
   await expect(page.getByRole("button", { name: "Undo" })).toHaveAttribute(
     "title",
     "Undo: Import FlowJo workspace For FlowJo (Ctrl+Z)",
