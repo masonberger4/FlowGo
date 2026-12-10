@@ -1,0 +1,1789 @@
+//! Automatic gate placement: gates drawn from the events themselves.
+//!
+//! An automatic gate is fitted on the same 256-step grid a FlowJo plot is
+//! drawn on, from the events of one population in one sample or pooled from
+//! many. What comes out is an ordinary polygon [`Gate`] in data units, with
+//! its vertices in the middle of grid cells. It can be stored, edited, moved
+//! to another sample or sent to FlowJo like a gate drawn by hand, and the
+//! engine counts it the same way.
+//!
+//! Two placements cover the usual first gates of a plate:
+//!
+//! * [`AutoMethod::Cluster`] outlines one cluster: the largest one on the
+//!   plot, or the one under a point the user clicked. It is how cells are
+//!   taken apart from debris, and single cells from doublets.
+//! * [`AutoMethod::Split`] cuts the plot in two along a line and keeps one
+//!   side: the dim side of a viability dye for live cells. The line sits in
+//!   the valley between two clusters, and where there is only one cluster it
+//!   sits a few widths of that cluster away from its peak.
+//!
+//! [`auto_gate`] places one gate. [`auto_gate_chain`] places a nested series,
+//! each inside the one before. Both take any number of samples: one sample
+//! gives a gate fitted to that sample, and the samples of a group give one
+//! gate for the whole group, fitted to their pooled events.
+//!
+//! # Example
+//!
+//! ```
+//! use flowgo_gate::{auto_gate_chain, AutoSample, AutoStep, Columns, Scale, Scales};
+//!
+//! # fn main() -> Result<(), flowgo_gate::GateError> {
+//! // A tight cluster of cells and a little debris near the origin.
+//! let (mut fsc, mut ssc) = (Vec::new(), Vec::new());
+//! for i in 0..2_000_u32 {
+//!     let (a, b) = (f64::from(i % 40), f64::from(i / 40 % 50));
+//!     fsc.push(90_000.0 + 600.0 * a);
+//!     ssc.push(70_000.0 + 500.0 * b);
+//! }
+//! for i in 0..200_u32 {
+//!     fsc.push(6_000.0 + 40.0 * f64::from(i % 20));
+//!     ssc.push(4_000.0 + 30.0 * f64::from(i / 20));
+//! }
+//! let mut events = Columns::new(vec![fsc, ssc])?;
+//! let scales = Scales::new()
+//!     .with(0, Scale::linear(0.0, 262_144.0)?)
+//!     .with(1, Scale::linear(0.0, 262_144.0)?);
+//!
+//! let steps = [AutoStep::cells(0, 1)];
+//! let mut samples = [AutoSample { scales: &scales, source: &mut events, parent: None }];
+//! let gates = auto_gate_chain(&steps, &mut samples)?;
+//! assert_eq!(gates[0].name, "Cells");
+//! assert_eq!(gates[0].fit.inside_events, 2_000);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # What has been checked
+//!
+//! The defaults were tuned on, and the placements compared with, the gates
+//! drawn by hand in three FlowJo workspaces (two cytometers, 384 samples):
+//! see `tests/private_autogate.rs`. A hand-drawn gate is a judgement, so an
+//! automatic one agrees with it closely, not exactly.
+
+use crate::error::GateError;
+use crate::gate::{Gate, ParameterId, Scales};
+use crate::mask::EventMask;
+use crate::scale::{Binner, FLOWJO_RESOLUTION, NO_BIN};
+use crate::source::EventSource;
+use crate::tree::CHUNK_EVENTS;
+
+/// The usual least number of events a sample's population needs for a gate
+/// of its own in [`auto_gate_each`].
+pub const OWN_FIT_EVENTS: u64 = 500;
+
+/// Grid steps per axis. Gates are fitted on FlowJo's plot grid.
+const N: usize = FLOWJO_RESOLUTION as usize;
+/// A cell with no basin.
+const NONE: u32 = u32::MAX;
+/// Fewer events than this on the plot and no gate is placed.
+const MIN_EVENTS: f64 = 20.0;
+/// Smoothing, in grid steps, that finds the cluster with the most events
+/// rather than the sharpest peak.
+const COARSE_SIGMA: f64 = 8.0;
+/// A peak is a cluster of its own when it stands this far above the saddle
+/// that joins it to a higher one, as a share of its own height.
+const PROMINENCE: f64 = 0.25;
+/// Density below this share of the highest peak belongs to no cluster.
+const FLOOR: f64 = 0.01;
+/// A cluster counts when it holds at least this share of the events.
+const SIGNIFICANT: f64 = 0.03;
+/// The most vertices an outline is given.
+const MAX_VERTICES: usize = 12;
+/// A vertex that changes the outline by less than this, in doubled grid
+/// cells, is dropped.
+const MIN_CORNER: i64 = 6;
+/// The tightest outline the click-to-gate tool draws, as a share of the peak.
+const MAX_LEVEL: f64 = 0.9;
+/// Steps either side of the pooled peak in which a sample's own peak is
+/// looked for, across a split.
+const PEAK_REACH: usize = 12;
+/// Grid steps a split gate reaches past the outermost events.
+const PAD: usize = 4;
+
+/// The side of a split that is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The low side of the x parameter: cells a dye did not stain.
+    Low,
+    /// The high side of the x parameter: cells a dye stained.
+    High,
+}
+
+/// How an automatic gate is placed on a plot of two parameters.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum AutoMethod {
+    /// Outlines one cluster of events.
+    Cluster {
+        /// How far down the cluster's sides the outline sits: the density on
+        /// the outline as a share of the density at the cluster's peak,
+        /// above 0 and below 1. A smaller level makes a wider gate.
+        level: f64,
+        /// A point inside the cluster to outline, in data units, such as
+        /// the point a user clicked. `None` outlines the cluster with the
+        /// most events.
+        seed: Option<[f64; 2]>,
+    },
+    /// Outlines the cluster under a point, with the outline passing through
+    /// that point: FlowJo's Autogate tool. As the pointer moves away from
+    /// the middle of a cluster the candidate gate widens, and a click keeps
+    /// it.
+    Contour {
+        /// The point the outline passes through, in data units.
+        through: [f64; 2],
+    },
+    /// Cuts the plot along a line and keeps the events on one side of it.
+    ///
+    /// The line follows the tilt of the kept cluster, so it need not be
+    /// vertical. Between two clusters it runs along the bottom of the
+    /// valley. With one cluster it runs `spread` widths from the cluster's
+    /// peak, the width being measured on the cluster's outer side, away
+    /// from the cut.
+    Split {
+        /// The side of the x parameter to keep.
+        keep: Side,
+        /// How far from the peak the cut sits when there is one cluster, in
+        /// standard deviations of the cluster. Above 0.
+        spread: f64,
+    },
+}
+
+impl AutoMethod {
+    /// The default outline level for cells against debris.
+    pub const CELLS_LEVEL: f64 = 0.07;
+    /// The default outline level for single cells against doublets.
+    pub const SINGLETS_LEVEL: f64 = 0.03;
+    /// The default distance of a split from a lone cluster's peak.
+    pub const SPREAD: f64 = 3.0;
+
+    /// An outline of the largest cluster at this level.
+    pub fn cluster(level: f64) -> AutoMethod {
+        AutoMethod::Cluster { level, seed: None }
+    }
+
+    /// An outline of the cluster around a point, in data units, at this
+    /// level. This is the click-to-gate tool.
+    pub fn cluster_at(seed: [f64; 2], level: f64) -> AutoMethod {
+        AutoMethod::Cluster {
+            level,
+            seed: Some(seed),
+        }
+    }
+
+    /// An outline around the cluster under a point, passing through the
+    /// point, in data units. This is the hover of the click-to-gate tool.
+    pub fn contour_through(point: [f64; 2]) -> AutoMethod {
+        AutoMethod::Contour { through: point }
+    }
+
+    /// A split that keeps one side, with the default spread.
+    pub fn split(keep: Side) -> AutoMethod {
+        AutoMethod::Split {
+            keep,
+            spread: AutoMethod::SPREAD,
+        }
+    }
+
+    fn validate(&self) -> Result<(), GateError> {
+        match self {
+            AutoMethod::Cluster { level, seed } => {
+                if !(*level > 0.0 && *level < 1.0) {
+                    return Err(no_gate(format!(
+                        "the outline level must be between 0 and 1, not {level}"
+                    )));
+                }
+                if seed.is_some_and(|s| !(s[0].is_finite() && s[1].is_finite())) {
+                    return Err(no_gate("the point to gate around is not a number"));
+                }
+            }
+            AutoMethod::Contour { through } => {
+                if !(through[0].is_finite() && through[1].is_finite()) {
+                    return Err(no_gate("the point to gate around is not a number"));
+                }
+            }
+            AutoMethod::Split { spread, .. } => {
+                if !(*spread > 0.0 && spread.is_finite()) {
+                    return Err(no_gate(format!("the spread must be above 0, not {spread}")));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One automatic gate to place: its name, its two parameters and how.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoStep {
+    /// The name the population is given.
+    pub name: String,
+    /// The parameter on the x axis.
+    pub x: ParameterId,
+    /// The parameter on the y axis.
+    pub y: ParameterId,
+    /// How the gate is placed.
+    pub method: AutoMethod,
+}
+
+impl AutoStep {
+    /// A gate with a name of your own.
+    pub fn new(name: &str, x: ParameterId, y: ParameterId, method: AutoMethod) -> AutoStep {
+        AutoStep {
+            name: name.to_owned(),
+            x,
+            y,
+            method,
+        }
+    }
+
+    /// "Cells": the main cluster on forward scatter area against side
+    /// scatter area, without the debris and without the sparse far tail.
+    pub fn cells(fsc_a: ParameterId, ssc_a: ParameterId) -> AutoStep {
+        AutoStep::new(
+            "Cells",
+            fsc_a,
+            ssc_a,
+            AutoMethod::cluster(AutoMethod::CELLS_LEVEL),
+        )
+    }
+
+    /// "Single Cells": the main band on scatter area against the width or
+    /// the height of the same scatter, without the doublets beside it.
+    pub fn single_cells(scatter_a: ParameterId, scatter_w_or_h: ParameterId) -> AutoStep {
+        AutoStep::new(
+            "Single Cells",
+            scatter_a,
+            scatter_w_or_h,
+            AutoMethod::cluster(AutoMethod::SINGLETS_LEVEL),
+        )
+    }
+
+    /// "Live": the dim side of a viability dye on the x axis, against any
+    /// second parameter, usually a scatter area.
+    pub fn live(viability: ParameterId, other: ParameterId) -> AutoStep {
+        AutoStep::new("Live", viability, other, AutoMethod::split(Side::Low))
+    }
+}
+
+/// One sample an automatic gate is fitted to.
+#[derive(Debug)]
+pub struct AutoSample<'a, S: ?Sized> {
+    /// The sample's axis scales. The scales of the first sample set the grid
+    /// the gate is fitted on.
+    pub scales: &'a Scales,
+    /// The sample's events.
+    pub source: &'a mut S,
+    /// The population to gate inside, from an [`Evaluation`](crate::Evaluation)
+    /// of this sample, or `None` for all events.
+    pub parent: Option<&'a EventMask>,
+}
+
+/// How an automatic gate came to sit where it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Placement {
+    /// The outline of a cluster.
+    Outline,
+    /// A split along the valley between two clusters.
+    Valley,
+    /// A split beside a lone cluster, set by the cluster's own width. Worth
+    /// a look: with nothing on the far side there was no valley to find.
+    Spread,
+}
+
+/// What an automatic gate was fitted to and what it selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoFit {
+    /// Events of the parent population, in the samples the gate is for.
+    pub parent_events: u64,
+    /// Events the gate selects, in the samples the gate is for.
+    pub inside_events: u64,
+    /// Whether the gate was fitted to the pooled events of several samples.
+    /// From [`auto_gate_each`] it marks a sample that had too few events
+    /// for a gate of its own and was given the gate of all the samples.
+    pub pooled: bool,
+    /// Clusters found on the plot that hold a real share of the events.
+    pub clusters: usize,
+    /// How the gate was placed.
+    pub placement: Placement,
+}
+
+/// An automatic gate, ready to add to a gating tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoGate {
+    /// The name from the step.
+    pub name: String,
+    /// The gate: a polygon in data units.
+    pub gate: Gate,
+    /// What it was fitted to and what it selects.
+    pub fit: AutoFit,
+}
+
+/// Places one automatic gate from the events of the samples' parent
+/// populations, pooled.
+///
+/// Pass one sample for a gate of its own, or the samples of a group for one
+/// gate they share. Fails with [`GateError::AutoGate`] when the plot holds
+/// too few events to place a gate from.
+pub fn auto_gate<S: EventSource + ?Sized>(
+    step: &AutoStep,
+    samples: &mut [AutoSample<'_, S>],
+) -> Result<AutoGate, GateError> {
+    let parents: Vec<Option<&EventMask>> = samples.iter().map(|s| s.parent).collect();
+    place(step, samples, &parents).map(|(gate, _)| gate)
+}
+
+/// Places a nested series of automatic gates: the first inside the samples'
+/// parent populations, each later one inside the gate before it.
+///
+/// The gates come back in the order of the steps. Add them to a tree with
+/// each one the parent of the next.
+pub fn auto_gate_chain<S: EventSource + ?Sized>(
+    steps: &[AutoStep],
+    samples: &mut [AutoSample<'_, S>],
+) -> Result<Vec<AutoGate>, GateError> {
+    let mut members: Vec<Option<EventMask>> = samples.iter().map(|s| s.parent.cloned()).collect();
+    let mut gates = Vec::with_capacity(steps.len());
+    for step in steps {
+        let parents: Vec<Option<&EventMask>> = members.iter().map(Option::as_ref).collect();
+        let (gate, inside) = place(step, samples, &parents)?;
+        members = inside.into_iter().map(Some).collect();
+        gates.push(gate);
+    }
+    Ok(gates)
+}
+
+/// Places the nested series once for every sample, each sample's gates
+/// fitted to its own events: a plate gated well by well.
+///
+/// Every gate is first fitted to all the samples together, which settles
+/// what is on the plot: which cluster is the cells, where the valley
+/// between live and dead lies. Each sample's gate is then fitted to that
+/// sample's events around the same cluster or in the same valley, so a gate
+/// follows its sample without ever landing on a different population.
+///
+/// A sample keeps the gate of all the samples together, inside its own
+/// parent population, when that population holds fewer than `min_events`
+/// events, too few to place a gate from, or no cluster where the others
+/// have theirs. Its fit says so in [`AutoFit::pooled`]. [`OWN_FIT_EVENTS`]
+/// is the usual `min_events`.
+///
+/// The result has one series per sample, in the order of the samples. The
+/// counts in each fit are that sample's own.
+pub fn auto_gate_each<S: EventSource + ?Sized>(
+    steps: &[AutoStep],
+    samples: &mut [AutoSample<'_, S>],
+    min_events: u64,
+) -> Result<Vec<Vec<AutoGate>>, GateError> {
+    let mut members: Vec<Option<EventMask>> = samples.iter().map(|s| s.parent.cloned()).collect();
+    let mut series: Vec<Vec<AutoGate>> = samples.iter().map(|_| Vec::with_capacity(steps.len())).collect();
+    for step in steps {
+        let parents: Vec<Option<&EventMask>> = members.iter().map(Option::as_ref).collect();
+        let plot = Plot::of(step, samples)?;
+        let together = plot.fit(&plot.counts(samples, &parents)?, None)?;
+        let mut inside = Vec::with_capacity(samples.len());
+        for at in 0..samples.len() {
+            let parent_events = parents[at].map_or(samples[at].source.event_count(), EventMask::count);
+            let own = if parent_events >= min_events {
+                let counts = plot.counts(&mut samples[at..=at], &parents[at..=at])?;
+                match plot.fit(&counts, Some(&together.anchor)) {
+                    Ok(own) => Some(own),
+                    Err(GateError::AutoGate(_)) => None,
+                    Err(other) => return Err(other),
+                }
+            } else {
+                None
+            };
+            let pooled = own.is_none();
+            let fitted = own.as_ref().unwrap_or(&together);
+            let gate = plot.gate(fitted);
+            let selected = members_of(&gate, &mut samples[at], parents[at])?;
+            series[at].push(AutoGate {
+                name: step.name.clone(),
+                gate,
+                fit: AutoFit {
+                    parent_events,
+                    inside_events: selected.count(),
+                    pooled,
+                    clusters: fitted.clusters,
+                    placement: fitted.placement,
+                },
+            });
+            inside.push(Some(selected));
+        }
+        members = inside;
+    }
+    Ok(series)
+}
+
+fn no_gate(why: impl Into<String>) -> GateError {
+    GateError::AutoGate(why.into())
+}
+
+/// Fits the gate of one step to the pooled samples and returns it with each
+/// sample's members.
+fn place<S: EventSource + ?Sized>(
+    step: &AutoStep,
+    samples: &mut [AutoSample<'_, S>],
+    parents: &[Option<&EventMask>],
+) -> Result<(AutoGate, Vec<EventMask>), GateError> {
+    let plot = Plot::of(step, samples)?;
+    let fitted = plot.fit(&plot.counts(samples, parents)?, None)?;
+    let gate = plot.gate(&fitted);
+    let mut inside = Vec::with_capacity(samples.len());
+    let (mut parent_events, mut inside_events) = (0, 0);
+    for (sample, parent) in samples.iter_mut().zip(parents) {
+        parent_events += parent.map_or(sample.source.event_count(), EventMask::count);
+        let selected = members_of(&gate, sample, *parent)?;
+        inside_events += selected.count();
+        inside.push(selected);
+    }
+    let fit = AutoFit {
+        parent_events,
+        inside_events,
+        pooled: samples.len() > 1,
+        clusters: fitted.clusters,
+        placement: fitted.placement,
+    };
+    Ok((
+        AutoGate {
+            name: step.name.clone(),
+            gate,
+            fit,
+        },
+        inside,
+    ))
+}
+
+/// The plot a step's gate is fitted on: its two parameters on the grid of
+/// the first sample's scales.
+struct Plot<'a> {
+    step: &'a AutoStep,
+    bin_x: Binner,
+    bin_y: Binner,
+}
+
+impl<'a> Plot<'a> {
+    fn of<S: EventSource + ?Sized>(
+        step: &'a AutoStep,
+        samples: &[AutoSample<'_, S>],
+    ) -> Result<Plot<'a>, GateError> {
+        step.method.validate()?;
+        let first = samples.first().ok_or_else(|| no_gate("there are no samples"))?;
+        Ok(Plot {
+            step,
+            bin_x: first.scales.binner(step.x, FLOWJO_RESOLUTION)?,
+            bin_y: first.scales.binner(step.y, FLOWJO_RESOLUTION)?,
+        })
+    }
+
+    /// The events of the samples' parent populations, counted per grid cell.
+    fn counts<S: EventSource + ?Sized>(
+        &self,
+        samples: &mut [AutoSample<'_, S>],
+        parents: &[Option<&EventMask>],
+    ) -> Result<Vec<f64>, GateError> {
+        let mut counts = vec![0.0; N * N];
+        for (sample, parent) in samples.iter_mut().zip(parents) {
+            for_each_event(
+                &mut *sample.source,
+                self.step.x,
+                self.step.y,
+                *parent,
+                |_, x, y| {
+                    let (cx, cy) = (self.bin_x.event_bin(x), self.bin_y.event_bin(y));
+                    if cx != NO_BIN && cy != NO_BIN {
+                        counts[usize::from(cy) * N + usize::from(cx)] += 1.0;
+                    }
+                },
+            )?;
+        }
+        Ok(counts)
+    }
+
+    /// Fits the step's gate to the counts: from nothing, or around what a
+    /// fit to more samples found.
+    fn fit(&self, counts: &[f64], around: Option<&Anchor>) -> Result<Fitted, GateError> {
+        let cell = |point: &[f64; 2]| {
+            usize::from(self.bin_y.event_bin(point[1])) * N + usize::from(self.bin_x.event_bin(point[0]))
+        };
+        match (&self.step.method, around) {
+            (AutoMethod::Split { keep, spread }, None) => fit_split(counts, *keep, *spread, None),
+            (AutoMethod::Split { keep, spread }, Some(Anchor::Split(cut))) => {
+                fit_split(counts, *keep, *spread, Some(cut))
+            }
+            (AutoMethod::Cluster { level, seed }, None) => {
+                fit_cluster(counts, Some(*level), seed.as_ref().map(cell), None)
+            }
+            (AutoMethod::Contour { through }, None) => fit_cluster(counts, None, Some(cell(through)), None),
+            (_, Some(Anchor::Cluster { mode, level, outline })) => {
+                fit_cluster(counts, Some(*level), Some(*mode), Some(outline))
+            }
+            (_, Some(Anchor::Split(_))) => Err(no_gate("the gate of all the samples is of another kind")),
+        }
+    }
+
+    /// The outline as a gate in data units, each vertex in the middle of its cell.
+    fn gate(&self, fitted: &Fitted) -> Gate {
+        let vertices = fitted
+            .outline
+            .iter()
+            .map(|&(vx, vy)| {
+                [
+                    self.bin_x.bin_value(vx as usize),
+                    self.bin_y.bin_value(vy as usize),
+                ]
+            })
+            .collect();
+        Gate::polygon(self.step.x, self.step.y, vertices)
+    }
+}
+
+/// The events of the sample's parent population that the gate selects.
+fn members_of<S: EventSource + ?Sized>(
+    gate: &Gate,
+    sample: &mut AutoSample<'_, S>,
+    parent: Option<&EventMask>,
+) -> Result<EventMask, GateError> {
+    let prepared = gate.prepare(sample.scales)?;
+    let events = usize::try_from(sample.source.event_count())
+        .map_err(|_| GateError::TooManyEvents(sample.source.event_count()))?;
+    let (x, y) = gate.parameters();
+    let mut members = EventMask::new(events);
+    for_each_event(&mut *sample.source, x, y.unwrap_or(x), parent, |event, x, y| {
+        if prepared.contains(x, y) {
+            members.insert(event);
+        }
+    })?;
+    Ok(members)
+}
+
+/// Calls `visit` with the index and the two values of every event of the
+/// parent population, a block at a time, and returns how many there were.
+fn for_each_event<S: EventSource + ?Sized>(
+    source: &mut S,
+    x: ParameterId,
+    y: ParameterId,
+    parent: Option<&EventMask>,
+    mut visit: impl FnMut(usize, f64, f64),
+) -> Result<u64, GateError> {
+    let events =
+        usize::try_from(source.event_count()).map_err(|_| GateError::TooManyEvents(source.event_count()))?;
+    if parent.is_some_and(|p| p.len() != events) {
+        return Err(GateError::StaleEvaluation);
+    }
+    let block = CHUNK_EVENTS.min(events);
+    let (mut xs, mut ys) = (vec![0.0; block], vec![0.0; block]);
+    let mut visited = 0;
+    let mut first = 0;
+    while first < events {
+        let len = block.min(events - first);
+        source
+            .read(x, first as u64, &mut xs[..len])
+            .map_err(GateError::Source)?;
+        source
+            .read(y, first as u64, &mut ys[..len])
+            .map_err(GateError::Source)?;
+        for i in 0..len {
+            if parent.is_none_or(|p| p.contains(first + i)) {
+                visit(first + i, xs[i], ys[i]);
+                visited += 1;
+            }
+        }
+        first += len;
+    }
+    Ok(visited)
+}
+
+/// An outline on the grid and how it was found.
+struct Fitted {
+    outline: Vec<(i64, i64)>,
+    clusters: usize,
+    placement: Placement,
+    anchor: Anchor,
+}
+
+/// What a fit found on the plot, to fit one sample around the same thing.
+enum Anchor {
+    /// The peak cell of the outlined cluster, the level of its outline and
+    /// the outline itself.
+    Cluster {
+        mode: usize,
+        level: f64,
+        outline: Vec<(i64, i64)>,
+    },
+    /// The line of a split.
+    Split(Cut),
+}
+
+/// The line of a split, on the plot turned so that the kept side is low.
+#[derive(Clone, Copy)]
+struct Cut {
+    /// The direction across the cut: a unit vector with a positive x.
+    across: (f64, f64),
+    /// Where the kept cluster peaks, in steps across the cut.
+    peak: usize,
+    /// Where the next cluster peaks, when the cut sits in a valley.
+    next: Option<usize>,
+    /// Where the line is, in steps across the cut.
+    line: f64,
+}
+
+/// The counts without the outermost rows and columns, where events beyond
+/// the ends of an axis pile up and would pass for a cluster.
+fn interior(counts: &[f64]) -> Vec<f64> {
+    let mut inner = counts.to_vec();
+    for i in 0..N {
+        inner[i] = 0.0;
+        inner[(N - 1) * N + i] = 0.0;
+        inner[i * N] = 0.0;
+        inner[i * N + N - 1] = 0.0;
+    }
+    inner
+}
+
+/// Smoothing for this many events, in grid steps: more for fewer events.
+fn sigma_for(events: f64) -> f64 {
+    (2.0 * (events.max(1.0) / 1e5).powf(-1.0 / 6.0)).clamp(1.5, 6.0)
+}
+
+fn kernel(sigma: f64) -> Vec<f64> {
+    let radius = (3.0 * sigma).ceil() as i64;
+    let mut weights: Vec<f64> = (-radius..=radius)
+        .map(|i| (-0.5 * (i as f64 / sigma).powi(2)).exp())
+        .collect();
+    let sum: f64 = weights.iter().sum();
+    weights.iter_mut().for_each(|w| *w /= sum);
+    weights
+}
+
+/// A line of values smoothed with a Gaussian, zero beyond its ends.
+fn smooth(values: &[f64], sigma: f64) -> Vec<f64> {
+    let weights = kernel(sigma);
+    let radius = weights.len() / 2;
+    (0..values.len())
+        .map(|i| {
+            let from = i.saturating_sub(radius);
+            let to = (i + radius + 1).min(values.len());
+            (from..to).map(|j| values[j] * weights[j + radius - i]).sum()
+        })
+        .collect()
+}
+
+/// The grid smoothed with a Gaussian, zero beyond its edges.
+fn blur(cells: &[f64], sigma: f64) -> Vec<f64> {
+    let mut rows = Vec::with_capacity(N * N);
+    for row in cells.chunks(N) {
+        rows.extend(smooth(row, sigma));
+    }
+    let mut out = vec![0.0; N * N];
+    let mut column = vec![0.0; N];
+    for x in 0..N {
+        for y in 0..N {
+            column[y] = rows[y * N + x];
+        }
+        for (y, value) in smooth(&column, sigma).into_iter().enumerate() {
+            out[y * N + x] = value;
+        }
+    }
+    out
+}
+
+/// The cells beside a cell: the four that share an edge, or all eight.
+fn neighbours(cell: usize, diagonal: bool) -> impl Iterator<Item = usize> {
+    const STEPS: [(i64, i64); 8] = [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    ];
+    let (x, y) = ((cell % N) as i64, (cell / N) as i64);
+    let n = N as i64;
+    STEPS
+        .into_iter()
+        .take(if diagonal { 8 } else { 4 })
+        .filter_map(move |(dx, dy)| {
+            let (nx, ny) = (x + dx, y + dy);
+            (nx >= 0 && nx < n && ny >= 0 && ny < n).then(|| (ny * n + nx) as usize)
+        })
+}
+
+fn highest(cells: &[f64]) -> usize {
+    let mut best = 0;
+    for (i, value) in cells.iter().enumerate() {
+        if *value > cells[best] {
+            best = i;
+        }
+    }
+    best
+}
+
+/// Walks uphill from a cell to the peak above it.
+fn climb(density: &[f64], mut cell: usize) -> usize {
+    loop {
+        let mut best = cell;
+        for next in neighbours(cell, true) {
+            if density[next] > density[best] {
+                best = next;
+            }
+        }
+        if best == cell {
+            return cell;
+        }
+        cell = best;
+    }
+}
+
+/// A cluster: a peak of the density and the cells that drain to it.
+struct Basin {
+    peak_cell: usize,
+    peak: f64,
+    mass: f64,
+}
+
+struct Basins {
+    /// The basin of each cell, or [`NONE`].
+    label: Vec<u32>,
+    basins: Vec<Basin>,
+}
+
+impl Basins {
+    /// The basins that hold a real share of the events, lowest x first.
+    fn significant(&self, total: f64) -> Vec<usize> {
+        let mut found: Vec<usize> = (0..self.basins.len())
+            .filter(|&b| self.basins[b].mass >= SIGNIFICANT * total)
+            .collect();
+        if found.is_empty() {
+            found.extend(
+                (0..self.basins.len()).max_by(|&a, &b| self.basins[a].mass.total_cmp(&self.basins[b].mass)),
+            );
+        }
+        found.sort_by_key(|&b| self.basins[b].peak_cell % N);
+        found
+    }
+}
+
+fn find(parent: &mut [u32], mut basin: u32) -> u32 {
+    while parent[basin as usize] != basin {
+        let up = parent[basin as usize];
+        parent[basin as usize] = parent[up as usize];
+        basin = up;
+    }
+    basin
+}
+
+/// Divides the density into clusters. Cells are flooded from the highest
+/// down, each joining the basin of its highest neighbour. Where two basins
+/// meet, the lower peak is merged into the higher one unless it stands well
+/// above the saddle between them.
+fn watershed(density: &[f64], mass: &[f64]) -> Basins {
+    let top = density[highest(density)];
+    let mut order: Vec<usize> = (0..N * N)
+        .filter(|&i| density[i] > 0.0 && density[i] >= FLOOR * top)
+        .collect();
+    order.sort_unstable_by(|&a, &b| density[b].total_cmp(&density[a]).then(a.cmp(&b)));
+
+    let mut label = vec![NONE; N * N];
+    let mut parent: Vec<u32> = Vec::new();
+    let mut peaks: Vec<(usize, f64)> = Vec::new();
+    for &cell in &order {
+        let mut roots: Vec<u32> = Vec::with_capacity(4);
+        let mut steepest: Option<(f64, u32)> = None;
+        for next in neighbours(cell, false) {
+            if label[next] == NONE {
+                continue;
+            }
+            let root = find(&mut parent, label[next]);
+            if steepest.is_none_or(|(height, _)| density[next] > height) {
+                steepest = Some((density[next], root));
+            }
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        let Some((_, uphill)) = steepest else {
+            label[cell] = parent.len() as u32;
+            parent.push(parent.len() as u32);
+            peaks.push((cell, density[cell]));
+            continue;
+        };
+        let mut tallest = roots[0];
+        for &root in &roots {
+            if peaks[root as usize].1 > peaks[tallest as usize].1 {
+                tallest = root;
+            }
+        }
+        for &root in &roots {
+            let peak = peaks[root as usize].1;
+            if root != tallest && peak - density[cell] < PROMINENCE * peak {
+                parent[root as usize] = tallest;
+            }
+        }
+        label[cell] = find(&mut parent, uphill);
+    }
+
+    let mut index = vec![NONE; parent.len()];
+    let mut basins = Vec::new();
+    for cell in 0..N * N {
+        if label[cell] == NONE {
+            continue;
+        }
+        let root = find(&mut parent, label[cell]) as usize;
+        if index[root] == NONE {
+            index[root] = basins.len() as u32;
+            basins.push(Basin {
+                peak_cell: peaks[root].0,
+                peak: peaks[root].1,
+                mass: 0.0,
+            });
+        }
+        label[cell] = index[root];
+        basins[index[root] as usize].mass += mass[cell];
+    }
+    Basins { label, basins }
+}
+
+/// The convex hull of grid points, counter-clockwise.
+fn hull(mut points: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    fn cross(o: (i64, i64), a: (i64, i64), b: (i64, i64)) -> i64 {
+        (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+    }
+    fn half(points: impl Iterator<Item = (i64, i64)>) -> Vec<(i64, i64)> {
+        let mut chain: Vec<(i64, i64)> = Vec::new();
+        for p in points {
+            while chain.len() >= 2 && cross(chain[chain.len() - 2], chain[chain.len() - 1], p) <= 0 {
+                chain.pop();
+            }
+            chain.push(p);
+        }
+        chain.pop();
+        chain
+    }
+    points.sort_unstable();
+    points.dedup();
+    if points.len() < 3 {
+        return points;
+    }
+    let mut out = half(points.iter().copied());
+    out.extend(half(points.iter().rev().copied()));
+    out
+}
+
+/// Drops the corners that matter least until the outline is short enough
+/// to edit by hand.
+fn simplify(mut outline: Vec<(i64, i64)>) -> Vec<(i64, i64)> {
+    while outline.len() > 4 {
+        let n = outline.len();
+        let corner = |i: usize| {
+            let (a, b, c) = (outline[(i + n - 1) % n], outline[i], outline[(i + 1) % n]);
+            ((b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)).abs()
+        };
+        let Some(least) = (0..n).min_by_key(|&i| corner(i)) else {
+            break;
+        };
+        if n <= MAX_VERTICES && corner(least) >= MIN_CORNER {
+            break;
+        }
+        outline.remove(least);
+    }
+    outline
+}
+
+/// Whether a convex outline, in either direction, holds a point or has it
+/// on its edge.
+fn encloses(outline: &[(i64, i64)], point: (i64, i64)) -> bool {
+    let n = outline.len();
+    let side = |i: usize| {
+        let (a, b) = (outline[i], outline[(i + 1) % n]);
+        (b.0 - a.0) * (point.1 - a.1) - (b.1 - a.1) * (point.0 - a.0)
+    };
+    n >= 3 && ((0..n).all(|i| side(i) >= 0) || (0..n).all(|i| side(i) <= 0))
+}
+
+fn enough_events(inner: &[f64]) -> Result<f64, GateError> {
+    let total: f64 = inner.iter().sum();
+    if total < MIN_EVENTS {
+        return Err(no_gate(format!(
+            "the plot holds {total} events between the ends of its axes, too few to place a gate from"
+        )));
+    }
+    Ok(total)
+}
+
+/// Outlines the cluster around `seed`, or the one with the most events.
+/// Without a level the outline passes through the seed. With `within`, the
+/// seed is the peak of the same cluster in a fit to more samples and
+/// `within` is its outline there: a cluster that peaks outside that outline
+/// is not taken for the same one.
+fn fit_cluster(
+    counts: &[f64],
+    level: Option<f64>,
+    seed: Option<usize>,
+    within: Option<&[(i64, i64)]>,
+) -> Result<Fitted, GateError> {
+    let inner = interior(counts);
+    let total = enough_events(&inner)?;
+    let density = blur(&inner, sigma_for(total));
+    let start = match seed {
+        Some(cell) if cell < N * N => cell,
+        Some(_) => return Err(no_gate("the point to gate around is not a number")),
+        None => highest(&blur(&inner, COARSE_SIGMA)),
+    };
+    let basins = watershed(&density, &inner);
+    // The basins that make up the cluster, and the highest point among them.
+    let (own, mode): (Vec<bool>, usize) = match within {
+        // Around a cluster more samples share: every part of this sample's
+        // density that peaks inside their outline.
+        Some(outline) => {
+            let own: Vec<bool> = basins
+                .basins
+                .iter()
+                .map(|b| encloses(outline, ((b.peak_cell % N) as i64, (b.peak_cell / N) as i64)))
+                .collect();
+            let top = (0..own.len())
+                .filter(|&b| own[b])
+                .max_by(|&a, &b| basins.basins[a].peak.total_cmp(&basins.basins[b].peak));
+            let Some(top) = top else {
+                return Err(no_gate(
+                    "the sample has no cluster where the other samples have theirs",
+                ));
+            };
+            (own, basins.basins[top].peak_cell)
+        }
+        // The top of the whole cluster above the start, not of a ripple on its side.
+        None => {
+            let reached = climb(&density, start);
+            if density[reached] <= 0.0 {
+                return Err(no_gate("there are no events near the point to gate around"));
+            }
+            match basins.label[reached] {
+                NONE => (Vec::new(), reached),
+                label => (
+                    (0..basins.basins.len()).map(|b| b == label as usize).collect(),
+                    basins.basins[label as usize].peak_cell,
+                ),
+            }
+        }
+    };
+    let peak = density[mode];
+    let through = (level.is_none()).then_some(((start % N) as i64, (start / N) as i64));
+    // Just under the density at the seed, so that the seed's own cell is inside.
+    let level = level.unwrap_or((density[start] / peak * (1.0 - 1e-9)).min(MAX_LEVEL));
+
+    // The cells joined to the peak that are dense enough and drain to it.
+    let inside = |cell: usize| {
+        let label = basins.label[cell];
+        density[cell] >= level * peak && (own.is_empty() || (label != NONE && own[label as usize]))
+    };
+    let mut seen = vec![false; N * N];
+    let mut stack = vec![mode];
+    let mut region = Vec::new();
+    seen[mode] = true;
+    while let Some(cell) = stack.pop() {
+        region.push(((cell % N) as i64, (cell / N) as i64));
+        for next in neighbours(cell, false) {
+            if !seen[next] && inside(next) {
+                seen[next] = true;
+                stack.push(next);
+            }
+        }
+    }
+
+    let mut outline = simplify(hull(region.clone()));
+    if let Some(point) = through {
+        // Dropping corners may have left the point just outside.
+        outline.push(point);
+        outline = hull(outline);
+    }
+    if outline.len() < 3 {
+        // A cluster one cell wide: box it.
+        let last = N as i64 - 1;
+        let (x0, x1) = (
+            region.iter().map(|p| p.0).min().unwrap_or(0),
+            region.iter().map(|p| p.0).max().unwrap_or(0),
+        );
+        let (y0, y1) = (
+            region.iter().map(|p| p.1).min().unwrap_or(0),
+            region.iter().map(|p| p.1).max().unwrap_or(0),
+        );
+        let (x0, x1, y0, y1) = (
+            (x0 - 1).max(0),
+            (x1 + 1).min(last),
+            (y0 - 1).max(0),
+            (y1 + 1).min(last),
+        );
+        outline = vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    }
+    Ok(Fitted {
+        anchor: Anchor::Cluster {
+            mode,
+            level,
+            outline: outline.clone(),
+        },
+        outline,
+        clusters: basins.significant(total).len(),
+        placement: Placement::Outline,
+    })
+}
+
+/// Cuts the plot along a line and keeps one side: a line of its own, or
+/// the line `around` moved to where this plot's own events put it.
+fn fit_split(counts: &[f64], keep: Side, spread: f64, around: Option<&Cut>) -> Result<Fitted, GateError> {
+    match keep {
+        Side::Low => fit_low(counts, spread, around),
+        Side::High => {
+            // Mirror the plot left to right, keep the low side, mirror back.
+            let mut mirrored = vec![0.0; N * N];
+            for cell in 0..N * N {
+                mirrored[cell - cell % N + (N - 1 - cell % N)] = counts[cell];
+            }
+            let mut fitted = fit_low(&mirrored, spread, around)?;
+            for vertex in &mut fitted.outline {
+                vertex.0 = N as i64 - 1 - vertex.0;
+            }
+            Ok(fitted)
+        }
+    }
+}
+
+/// The line of a split found from the plot alone: across the tilt of the
+/// lowest cluster, between its peak and the next cluster's.
+fn find_cut(inner: &[f64], density: &[f64], total: f64) -> Result<(Cut, usize), GateError> {
+    let basins = watershed(density, inner);
+    let significant = basins.significant(total);
+    let Some(&kept) = significant.first() else {
+        return Err(no_gate("no cluster of events was found on the plot"));
+    };
+
+    // The tilt of the kept cluster: how its x moves with its y, from its core.
+    let core_floor = 0.5 * basins.basins[kept].peak;
+    let core: Vec<usize> = (0..N * N)
+        .filter(|&c| basins.label[c] == kept as u32 && density[c] >= core_floor && inner[c] > 0.0)
+        .collect();
+    let weight: f64 = core.iter().map(|&c| inner[c]).sum();
+    let peak_cell = basins.basins[kept].peak_cell;
+    let (mut mean_x, mut mean_y) = ((peak_cell % N) as f64, (peak_cell / N) as f64);
+    let (mut cov_xy, mut var_y) = (0.0, 0.0);
+    if weight > 0.0 {
+        mean_x = core.iter().map(|&c| inner[c] * (c % N) as f64).sum::<f64>() / weight;
+        mean_y = core.iter().map(|&c| inner[c] * (c / N) as f64).sum::<f64>() / weight;
+        for &c in &core {
+            let (dx, dy) = ((c % N) as f64 - mean_x, (c / N) as f64 - mean_y);
+            cov_xy += inner[c] * dx * dy;
+            var_y += inner[c] * dy * dy;
+        }
+    }
+    let slope = if var_y > 0.0 {
+        (cov_xy / var_y).clamp(-2.0, 2.0)
+    } else {
+        0.0
+    };
+    let length = (1.0 + slope * slope).sqrt();
+    let across = (1.0 / length, -slope / length);
+
+    let at = |x: f64, y: f64| step_across(across, x, y);
+    let peak = at(mean_x, mean_y);
+    let next = significant
+        .get(1)
+        .map(|&b| basins.basins[b].peak_cell)
+        .map(|cell| at((cell % N) as f64, (cell / N) as f64))
+        .filter(|&next| next > at((peak_cell % N) as f64, (peak_cell / N) as f64) + 1);
+    let peak = if next.is_some() {
+        at((peak_cell % N) as f64, (peak_cell / N) as f64)
+    } else {
+        peak
+    };
+    let line = 0.0;
+    Ok((
+        Cut {
+            across,
+            peak,
+            next,
+            line,
+        },
+        significant.len(),
+    ))
+}
+
+/// Where a grid point falls across a cut, in whole steps from a start that
+/// no point of the grid falls before.
+fn step_across(across: (f64, f64), x: f64, y: f64) -> usize {
+    let low = (-(N as f64) * across.1.abs() - 8.0).floor();
+    (x * across.0 + y * across.1 - low) as usize
+}
+
+fn fit_low(counts: &[f64], spread: f64, around: Option<&Cut>) -> Result<Fitted, GateError> {
+    let inner = interior(counts);
+    let total = enough_events(&inner)?;
+    let sigma = sigma_for(total);
+    let (cut, clusters) = match around {
+        Some(cut) => (*cut, 1 + usize::from(cut.next.is_some())),
+        None => find_cut(&inner, &blur(&inner, sigma), total)?,
+    };
+    let across = cut.across;
+
+    // The events measured across the cut: a histogram one grid step wide.
+    let mut profile = vec![0.0; (2.0 * (N as f64) * (across.0 + across.1.abs())) as usize + 32];
+    for (cell, &count) in inner.iter().enumerate() {
+        if count > 0.0 {
+            profile[step_across(across, (cell % N) as f64, (cell / N) as f64)] += count;
+        }
+    }
+
+    let (line, placement) = match (cut.next, around) {
+        // Between two clusters: the middle of the bottom of the valley.
+        (Some(next), None) => {
+            let smoothed = smooth(&profile, sigma);
+            let bottom = smoothed[cut.peak..=next]
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min);
+            let top = smoothed.iter().copied().fold(0.0, f64::max);
+            let flat = |i: &usize| smoothed[*i] <= bottom + 1e-6 * top;
+            let first = (cut.peak..=next).find(flat).unwrap_or(cut.peak);
+            let last = (cut.peak..=next).rev().find(flat).unwrap_or(next);
+            ((first + last) as f64 / 2.0 + 0.5, Placement::Valley)
+        }
+        // The valley of more samples, moved with this sample's own peaks:
+        // as far between them as it is between theirs. How many events sit
+        // on either side does not move it, only where the clusters are.
+        (Some(next), Some(_)) => {
+            let smoothed = smooth(&profile, sigma);
+            let edge = cut.line.floor() as usize;
+            // The highest point of a stretch, if it is a peak of this
+            // sample's own: enough events, and not the slope of the other side.
+            let own_peak = |from: usize, to: usize, slope_end: usize| {
+                let to = to.min(smoothed.len() - 1);
+                if from > to || profile[from..=to].iter().sum::<f64>() < MIN_EVENTS {
+                    return None;
+                }
+                let mut best = from;
+                for i in from..=to {
+                    if smoothed[i] > smoothed[best] {
+                        best = i;
+                    }
+                }
+                (best != slope_end.min(to)).then_some(best as f64 + 0.5)
+            };
+            let kept_to = (cut.peak + PEAK_REACH).min(edge.saturating_sub(1));
+            let next_from = next.saturating_sub(PEAK_REACH).max(edge + 1);
+            let kept = own_peak(cut.peak.saturating_sub(PEAK_REACH), kept_to, kept_to);
+            let other = own_peak(next_from, next + PEAK_REACH, next_from);
+            let (kept_before, other_before) = (cut.peak as f64 + 0.5, next as f64 + 0.5);
+            let line = match (kept, other) {
+                (Some(kept), Some(other)) if other > kept => {
+                    kept + (cut.line - kept_before) / (other_before - kept_before) * (other - kept)
+                }
+                (Some(kept), _) => cut.line + kept - kept_before,
+                (None, Some(other)) => cut.line + other - other_before,
+                (None, None) => {
+                    return Err(no_gate(
+                        "the sample has no cluster where the other samples have theirs",
+                    ));
+                }
+            };
+            (line, Placement::Valley)
+        }
+        // One cluster: so many of its widths past its peak. The width is
+        // taken on the side away from the cut, where nothing else adds to it.
+        (None, _) => {
+            let blurred = (sigma / 2.0).max(0.75);
+            let smoothed = smooth(&profile, blurred);
+            let reach = if around.is_some() { PEAK_REACH } else { 3 };
+            let from = cut.peak.saturating_sub(reach);
+            let mut peak = from;
+            for i in from..(cut.peak + reach + 1).min(smoothed.len()) {
+                if smoothed[i] > smoothed[peak] {
+                    peak = i;
+                }
+            }
+            if smoothed[peak] <= 0.0 {
+                return Err(no_gate(
+                    "the sample has no cluster where the other samples have theirs",
+                ));
+            }
+            let half = smoothed[peak] / 2.0;
+            let mut below = peak;
+            while below > 0 && smoothed[below] > half {
+                below -= 1;
+            }
+            let mut width = (peak - below) as f64;
+            if below < peak && smoothed[below + 1] > smoothed[below] {
+                width -= (half - smoothed[below]) / (smoothed[below + 1] - smoothed[below]);
+            }
+            // Half the width at half the height of a normal curve is 1.1774
+            // standard deviations, and the smoothing added its own.
+            let deviation = ((width / 1.1774).powi(2) - blurred * blurred).max(0.25).sqrt();
+            (peak as f64 + 0.5 + spread * deviation, Placement::Spread)
+        }
+    };
+    let low = (-(N as f64) * across.1.abs() - 8.0).floor();
+    let over = |x: f64, y: f64| x * across.0 + y * across.1 - low - line;
+
+    // Everything on the kept side: the box around all the events, cut by the line.
+    let occupied = |cell: usize| counts[cell] > 0.0;
+    let columns: Vec<usize> = (0..N).filter(|&x| (0..N).any(|y| occupied(y * N + x))).collect();
+    let rows: Vec<usize> = (0..N).filter(|&y| (0..N).any(|x| occupied(y * N + x))).collect();
+    let (Some(&x0), Some(&x1), Some(&y0), Some(&y1)) =
+        (columns.first(), columns.last(), rows.first(), rows.last())
+    else {
+        return Err(no_gate("the plot holds no events"));
+    };
+    let (x0, x1) = (x0.saturating_sub(PAD) as f64, (x1 + PAD).min(N - 1) as f64);
+    let (y0, y1) = (y0.saturating_sub(PAD) as f64, (y1 + PAD).min(N - 1) as f64);
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    let mut clipped: Vec<(f64, f64)> = Vec::with_capacity(6);
+    for (i, &a) in corners.iter().enumerate() {
+        let b = corners[(i + 1) % corners.len()];
+        let (da, db) = (over(a.0, a.1), over(b.0, b.1));
+        if da <= 0.0 {
+            clipped.push(a);
+        }
+        if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
+            let t = da / (da - db);
+            clipped.push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)));
+        }
+    }
+    let last = N as i64 - 1;
+    let mut outline: Vec<(i64, i64)> = Vec::with_capacity(clipped.len());
+    for (x, y) in clipped {
+        let vertex = (
+            (x.round() as i64).clamp(0, last),
+            (y.round() as i64).clamp(0, last),
+        );
+        if outline.last() != Some(&vertex) {
+            outline.push(vertex);
+        }
+    }
+    if outline.len() > 1 && outline.first() == outline.last() {
+        outline.pop();
+    }
+    if outline.len() < 3 {
+        return Err(no_gate("no events fall on the side of the plot to keep"));
+    }
+    Ok(Fitted {
+        outline,
+        clusters,
+        placement,
+        anchor: Anchor::Split(Cut { line, ..cut }),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scale::{BiexSettings, Scale};
+    use crate::source::Columns;
+    use crate::tree::{GatingTree, PopulationId};
+
+    /// A small repeatable generator: no test here depends on a seed from outside.
+    struct Random(u64);
+
+    impl Random {
+        fn uniform(&mut self) -> f64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 11) as f64 / (1u64 << 53) as f64
+        }
+
+        fn normal(&mut self) -> f64 {
+            let (u, v) = (self.uniform().max(1e-300), self.uniform());
+            (-2.0 * u.ln()).sqrt() * (2.0 * std::f64::consts::PI * v).cos()
+        }
+    }
+
+    /// Adds `n` events of a blob to the two columns.
+    fn blob(
+        random: &mut Random,
+        columns: &mut [Vec<f64>; 2],
+        n: usize,
+        centre: [f64; 2],
+        sd: [f64; 2],
+        tilt: f64,
+    ) {
+        for _ in 0..n {
+            let (a, b) = (random.normal(), random.normal());
+            columns[0].push(centre[0] + sd[0] * a + tilt * sd[1] * b);
+            columns[1].push(centre[1] + sd[1] * b);
+        }
+    }
+
+    fn linear() -> Scales {
+        let scale = Scale::linear(0.0, 262_144.0).unwrap();
+        Scales::new().with(0, scale.clone()).with(1, scale)
+    }
+
+    /// Members of the gate among the events from `from` to `to`.
+    fn inside(gate: &Gate, scales: &Scales, columns: &[Vec<f64>; 2], from: usize, to: usize) -> usize {
+        let prepared = gate.prepare(scales).unwrap();
+        (from..to)
+            .filter(|&i| prepared.contains(columns[0][i], columns[1][i]))
+            .count()
+    }
+
+    fn run(step: &AutoStep, scales: &Scales, columns: &[Vec<f64>; 2]) -> Result<AutoGate, GateError> {
+        let mut source = Columns::new(columns.to_vec()).unwrap();
+        let mut samples = [AutoSample {
+            scales,
+            source: &mut source,
+            parent: None,
+        }];
+        auto_gate(step, &mut samples)
+    }
+
+    /// 20,000 cells, 4,000 debris events near the origin and 1,000 strays.
+    fn cells_and_debris() -> [Vec<f64>; 2] {
+        let mut random = Random(0x5EED);
+        let mut columns = [Vec::new(), Vec::new()];
+        blob(
+            &mut random,
+            &mut columns,
+            20_000,
+            [100_000.0, 80_000.0],
+            [12_000.0, 10_000.0],
+            0.3,
+        );
+        blob(
+            &mut random,
+            &mut columns,
+            4_000,
+            [14_000.0, 8_000.0],
+            [3_000.0, 2_500.0],
+            0.0,
+        );
+        for _ in 0..1_000 {
+            columns[0].push(260_000.0 * random.uniform());
+            columns[1].push(260_000.0 * random.uniform());
+        }
+        columns
+    }
+
+    #[test]
+    fn cells_are_outlined_without_the_debris() {
+        let columns = cells_and_debris();
+        let scales = linear();
+        let found = run(&AutoStep::cells(0, 1), &scales, &columns).unwrap();
+        assert_eq!(found.name, "Cells");
+        assert_eq!(found.fit.placement, Placement::Outline);
+        assert_eq!(found.fit.clusters, 2);
+        assert_eq!(found.fit.parent_events, 25_000);
+        let cells = inside(&found.gate, &scales, &columns, 0, 20_000);
+        let debris = inside(&found.gate, &scales, &columns, 20_000, 24_000);
+        assert!(cells > 18_500, "{cells} of 20,000 cells");
+        assert!(debris < 40, "{debris} of 4,000 debris events");
+        let Shape::Polygon { vertices, .. } = &found.gate.shape else {
+            panic!("an automatic gate is a polygon");
+        };
+        assert!(vertices.len() >= 4 && vertices.len() <= MAX_VERTICES);
+        assert_eq!(
+            found.fit.inside_events as usize,
+            inside(&found.gate, &scales, &columns, 0, 25_000)
+        );
+    }
+
+    use crate::gate::Shape;
+
+    #[test]
+    fn a_seed_picks_the_cluster_to_outline() {
+        let columns = cells_and_debris();
+        let scales = linear();
+        let step = AutoStep::new("Debris", 0, 1, AutoMethod::cluster_at([15_000.0, 9_000.0], 0.07));
+        let found = run(&step, &scales, &columns).unwrap();
+        let cells = inside(&found.gate, &scales, &columns, 0, 20_000);
+        let debris = inside(&found.gate, &scales, &columns, 20_000, 24_000);
+        assert!(cells < 20, "{cells} cells in the debris gate");
+        assert!(debris > 3_600, "{debris} of 4,000 debris events");
+    }
+
+    #[test]
+    fn a_wider_level_makes_a_wider_gate() {
+        let columns = cells_and_debris();
+        let scales = linear();
+        let count = |level| {
+            run(
+                &AutoStep::new("c", 0, 1, AutoMethod::cluster(level)),
+                &scales,
+                &columns,
+            )
+            .unwrap()
+            .fit
+            .inside_events
+        };
+        let (wide, default, tight) = (count(0.02), count(0.07), count(0.4));
+        assert!(wide > default && default > tight, "{wide} {default} {tight}");
+    }
+
+    /// 15,000 dim events and `dead` bright ones, both tilted the same way.
+    fn live_and_dead(dead: usize) -> [Vec<f64>; 2] {
+        let mut random = Random(0xD1CE);
+        let mut columns = [Vec::new(), Vec::new()];
+        blob(
+            &mut random,
+            &mut columns,
+            15_000,
+            [70_000.0, 110_000.0],
+            [7_000.0, 25_000.0],
+            0.25,
+        );
+        blob(
+            &mut random,
+            &mut columns,
+            dead,
+            [160_000.0, 100_000.0],
+            [10_000.0, 25_000.0],
+            0.25,
+        );
+        columns
+    }
+
+    #[test]
+    fn a_split_follows_the_valley_between_two_clusters() {
+        let columns = live_and_dead(5_000);
+        let scales = linear();
+        let live = run(&AutoStep::live(0, 1), &scales, &columns).unwrap();
+        assert_eq!(live.fit.placement, Placement::Valley);
+        assert_eq!(live.fit.clusters, 2);
+        let kept = inside(&live.gate, &scales, &columns, 0, 15_000);
+        let wrong = inside(&live.gate, &scales, &columns, 15_000, 20_000);
+        assert!(kept > 14_950, "{kept} of 15,000 dim events");
+        assert!(wrong < 50, "{wrong} of 5,000 bright events");
+
+        let dead = run(
+            &AutoStep::new("Dead", 0, 1, AutoMethod::split(Side::High)),
+            &scales,
+            &columns,
+        )
+        .unwrap();
+        assert_eq!(dead.fit.placement, Placement::Valley);
+        assert_eq!(live.fit.inside_events + dead.fit.inside_events, 20_000);
+    }
+
+    #[test]
+    fn a_split_beside_one_cluster_keeps_nearly_all_of_it() {
+        let columns = live_and_dead(0);
+        let scales = linear();
+        let live = run(&AutoStep::live(0, 1), &scales, &columns).unwrap();
+        assert_eq!(live.fit.placement, Placement::Spread);
+        assert_eq!(live.fit.clusters, 1);
+        assert!(
+            live.fit.inside_events > 14_900,
+            "{} of 15,000",
+            live.fit.inside_events
+        );
+        // A few bright events are not a cluster, and stay out.
+        let mut columns = columns;
+        let mut random = Random(7);
+        blob(
+            &mut random,
+            &mut columns,
+            150,
+            [170_000.0, 100_000.0],
+            [8_000.0, 25_000.0],
+            0.25,
+        );
+        let live = run(&AutoStep::live(0, 1), &scales, &columns).unwrap();
+        assert_eq!(live.fit.placement, Placement::Spread);
+        let wrong = inside(&live.gate, &scales, &columns, 15_000, 15_150);
+        assert!(wrong < 8, "{wrong} of 150 bright events");
+    }
+
+    #[test]
+    fn a_chain_nests_and_counts_as_the_tree_does() {
+        // Parameters: scatter area, side scatter, scatter width, a dye on a biexponential axis.
+        let mut random = Random(0xC0FFEE);
+        let mut columns: Vec<Vec<f64>> = vec![Vec::new(); 4];
+        // What each event is: 0 debris, 1 doublet, 2 dead single cell, 3 live single cell.
+        let mut kinds = Vec::new();
+        for i in 0..30_000 {
+            let kind = match i % 30 {
+                0..5 => 0,
+                5..8 => 1,
+                8..13 => 2,
+                _ => 3,
+            };
+            let spread = if kind == 0 { 0.3 } else { 1.0 };
+            let size = if kind == 0 { 12_000.0 } else { 100_000.0 } + 9_000.0 * spread * random.normal();
+            columns[0].push(size);
+            columns[1].push(0.8 * size + 6_000.0 * spread * random.normal());
+            columns[2].push(if kind == 1 { 150_000.0 } else { 80_000.0 } + 5_000.0 * random.normal());
+            columns[3].push(if kind == 2 { 60_000.0 } else { 300.0 } * (0.35 * random.normal()).exp());
+            kinds.push(kind);
+        }
+        let biex = Scale::biex(BiexSettings {
+            pos: 4.5,
+            neg: 0.0,
+            width_basis: -100.0,
+            max_range: 262_144.0,
+        })
+        .unwrap();
+        let scale = Scale::linear(0.0, 262_144.0).unwrap();
+        let scales = Scales::new()
+            .with(0, scale.clone())
+            .with(1, scale.clone())
+            .with(2, scale)
+            .with(3, biex);
+        let steps = [
+            AutoStep::cells(0, 1),
+            AutoStep::single_cells(0, 2),
+            AutoStep::live(3, 1),
+        ];
+
+        // Two samples pooled: the halves of the same data.
+        let halves: Vec<Vec<Vec<f64>>> = [0..15_000, 15_000..30_000]
+            .into_iter()
+            .map(|range| columns.iter().map(|c| c[range.clone()].to_vec()).collect())
+            .collect();
+        let mut sources: Vec<Columns> = halves.iter().map(|h| Columns::new(h.clone()).unwrap()).collect();
+        let mut samples: Vec<AutoSample<'_, Columns>> = sources
+            .iter_mut()
+            .map(|source| AutoSample {
+                scales: &scales,
+                source,
+                parent: None,
+            })
+            .collect();
+        let gates = auto_gate_chain(&steps, &mut samples).unwrap();
+        assert_eq!(gates.len(), 3);
+        assert_eq!(gates[0].fit.parent_events, 30_000);
+        assert_eq!(gates[1].fit.parent_events, gates[0].fit.inside_events);
+        assert_eq!(gates[2].fit.parent_events, gates[1].fit.inside_events);
+        assert_eq!(gates[2].fit.placement, Placement::Valley);
+
+        // The gating tree counts the same events.
+        let mut tree = GatingTree::new();
+        let mut parent = None;
+        for (i, found) in gates.iter().enumerate() {
+            let id = PopulationId(i as u64);
+            tree.add_gate(id, &found.name, parent, found.gate.clone())
+                .unwrap();
+            parent = Some(id);
+        }
+        let mut whole = Columns::new(columns).unwrap();
+        let evaluation = tree.evaluate(&scales, &mut whole).unwrap();
+        for (i, found) in gates.iter().enumerate() {
+            assert_eq!(
+                evaluation.count(PopulationId(i as u64)),
+                Some(found.fit.inside_events)
+            );
+        }
+
+        // Each gate keeps what it is for and leaves out what it is against.
+        let share = |gate: u64, kind: i32| {
+            let members = evaluation.mask(PopulationId(gate)).unwrap();
+            let of_kind = kinds.iter().filter(|k| **k == kind).count();
+            members.iter().filter(|&event| kinds[event] == kind).count() as f64 / of_kind as f64
+        };
+        assert!(
+            share(0, 0) < 0.01 && share(0, 3) > 0.9,
+            "cells: {} {}",
+            share(0, 0),
+            share(0, 3)
+        );
+        assert!(
+            share(1, 1) < 0.01 && share(1, 3) > 0.88,
+            "single cells: {} {}",
+            share(1, 1),
+            share(1, 3)
+        );
+        assert!(
+            share(2, 2) < 0.01 && share(2, 3) > 0.87,
+            "live: {} {}",
+            share(2, 2),
+            share(2, 3)
+        );
+
+        // A gate inside an evaluated population starts from its members.
+        let cells = evaluation.mask(PopulationId(0)).unwrap();
+        let mut samples = [AutoSample {
+            scales: &scales,
+            source: &mut whole,
+            parent: Some(cells),
+        }];
+        let again = auto_gate(&steps[1], &mut samples).unwrap();
+        assert_eq!(again.gate, gates[1].gate);
+        assert_eq!(again.fit.inside_events, gates[1].fit.inside_events);
+        assert!(gates[1].fit.pooled && !again.fit.pooled);
+    }
+
+    #[test]
+    fn a_contour_passes_through_the_point() {
+        let columns = cells_and_debris();
+        let scales = linear();
+        // The cells are centred on (100,000, 80,000) and about 12,000 wide.
+        let mut counts = Vec::new();
+        for away in [8_000.0, 20_000.0, 30_000.0] {
+            let point = [100_000.0 + away, 80_000.0];
+            let step = AutoStep::new("Picked", 0, 1, AutoMethod::contour_through(point));
+            let found = run(&step, &scales, &columns).unwrap();
+            assert!(found.gate.prepare(&scales).unwrap().contains(point[0], point[1]));
+            assert!(!found.gate.prepare(&scales).unwrap().contains(14_000.0, 8_000.0));
+            counts.push(found.fit.inside_events);
+        }
+        assert!(counts[0] < counts[1] && counts[1] < counts[2], "{counts:?}");
+        assert!(counts[0] > 2_000 && counts[2] < 21_000, "{counts:?}");
+        // On the peak itself the gate is small, not empty.
+        let step = AutoStep::new("Picked", 0, 1, AutoMethod::contour_through([103_000.0, 80_000.0]));
+        let tight = run(&step, &scales, &columns).unwrap().fit.inside_events;
+        assert!(tight > 100 && tight < counts[0], "{tight}");
+    }
+
+    #[test]
+    fn each_sample_gets_gates_of_its_own_and_a_small_one_shares() {
+        let scales = linear();
+        let mut random = Random(0xBEEF);
+        // Two wells whose cells sit a little apart, a nearly empty well, and a
+        // well whose events are somewhere else altogether.
+        let mut wells: Vec<[Vec<f64>; 2]> = (0..4).map(|_| [Vec::new(), Vec::new()]).collect();
+        blob(
+            &mut random,
+            &mut wells[0],
+            6_000,
+            [90_000.0, 70_000.0],
+            [9_000.0, 8_000.0],
+            0.2,
+        );
+        blob(
+            &mut random,
+            &mut wells[1],
+            6_000,
+            [102_000.0, 80_000.0],
+            [9_000.0, 8_000.0],
+            0.2,
+        );
+        blob(
+            &mut random,
+            &mut wells[2],
+            40,
+            [90_000.0, 70_000.0],
+            [9_000.0, 8_000.0],
+            0.2,
+        );
+        blob(
+            &mut random,
+            &mut wells[3],
+            1_000,
+            [200_000.0, 30_000.0],
+            [5_000.0, 4_000.0],
+            0.0,
+        );
+        let mut sources: Vec<Columns> = wells.iter().map(|w| Columns::new(w.to_vec()).unwrap()).collect();
+        let mut samples: Vec<AutoSample<'_, Columns>> = sources
+            .iter_mut()
+            .map(|source| AutoSample {
+                scales: &scales,
+                source,
+                parent: None,
+            })
+            .collect();
+        let steps = [AutoStep::cells(0, 1)];
+        let each = auto_gate_each(&steps, &mut samples, OWN_FIT_EVENTS).unwrap();
+        assert_eq!(each.len(), 4);
+        let fits: Vec<AutoFit> = each.iter().map(|gates| gates[0].fit).collect();
+        assert_eq!(
+            fits.iter().map(|f| f.pooled).collect::<Vec<_>>(),
+            [false, false, true, true]
+        );
+        assert_eq!(
+            fits.iter().map(|f| f.parent_events).collect::<Vec<_>>(),
+            [6_000, 6_000, 40, 1_000]
+        );
+        assert!(
+            fits[0].inside_events > 5_400 && fits[1].inside_events > 5_400,
+            "{fits:?}"
+        );
+        // Each gate fits its own well better than the other well's gate does.
+        assert_ne!(each[0][0].gate, each[1][0].gate);
+        assert!(inside(&each[1][0].gate, &scales, &wells[0], 0, 6_000) < 4_500);
+        assert!(inside(&each[0][0].gate, &scales, &wells[1], 0, 6_000) < 4_500);
+        // The small well and the stray well get the gate fitted to all four
+        // together, and the stray well's events are not in it.
+        let together = auto_gate(&steps[0], &mut samples).unwrap();
+        assert_eq!(each[2][0].gate, together.gate);
+        assert_eq!(each[3][0].gate, together.gate);
+        assert_eq!(together.fit.parent_events, 13_040);
+        assert_eq!(fits[3].inside_events, 0);
+    }
+
+    #[test]
+    fn what_cannot_be_gated_is_an_error() {
+        let scales = linear();
+        let few = [vec![10_000.0; 5], vec![20_000.0; 5]];
+        assert!(matches!(
+            run(&AutoStep::cells(0, 1), &scales, &few),
+            Err(GateError::AutoGate(_))
+        ));
+        assert!(matches!(
+            run(&AutoStep::live(0, 1), &scales, &few),
+            Err(GateError::AutoGate(_))
+        ));
+        let columns = cells_and_debris();
+        for method in [
+            AutoMethod::cluster(0.0),
+            AutoMethod::cluster(1.0),
+            AutoMethod::cluster(f64::NAN),
+            AutoMethod::cluster_at([f64::NAN, 1.0], 0.1),
+            AutoMethod::Split {
+                keep: Side::Low,
+                spread: 0.0,
+            },
+        ] {
+            let step = AutoStep::new("x", 0, 1, method);
+            assert!(matches!(
+                run(&step, &scales, &columns),
+                Err(GateError::AutoGate(_))
+            ));
+        }
+        // A seed where there is nothing.
+        let empty = AutoStep::new("x", 0, 1, AutoMethod::cluster_at([250_000.0, 3_000.0], 0.1));
+        let lone = [vec![100_000.0; 500], vec![100_000.0; 500]];
+        assert!(matches!(run(&empty, &scales, &lone), Err(GateError::AutoGate(_))));
+        // A missing scale, no samples, and a parent from another sample.
+        assert!(matches!(
+            run(&AutoStep::cells(0, 5), &scales, &columns),
+            Err(GateError::MissingScale(5))
+        ));
+        let none: &mut [AutoSample<'_, Columns>] = &mut [];
+        assert!(matches!(
+            auto_gate(&AutoStep::cells(0, 1), none),
+            Err(GateError::AutoGate(_))
+        ));
+        let mut source = Columns::new(columns.to_vec()).unwrap();
+        let other = EventMask::full(10);
+        let mut samples = [AutoSample {
+            scales: &scales,
+            source: &mut source,
+            parent: Some(&other),
+        }];
+        assert!(matches!(
+            auto_gate(&AutoStep::cells(0, 1), &mut samples),
+            Err(GateError::StaleEvaluation)
+        ));
+    }
+
+    #[test]
+    fn a_cluster_one_cell_wide_is_boxed() {
+        let scales = linear();
+        let lone = [vec![100_000.0; 500], vec![100_000.0; 500]];
+        let found = run(&AutoStep::cells(0, 1), &scales, &lone).unwrap();
+        assert_eq!(found.fit.inside_events, 500);
+    }
+
+    #[test]
+    fn vertices_sit_in_the_middle_of_grid_cells() {
+        let columns = cells_and_debris();
+        let scales = linear();
+        let found = run(&AutoStep::cells(0, 1), &scales, &columns).unwrap();
+        let Shape::Polygon { vertices, .. } = &found.gate.shape else {
+            panic!("an automatic gate is a polygon");
+        };
+        for vertex in vertices {
+            for value in vertex {
+                assert_eq!(value % 1024.0, 0.0, "{value} is not the middle of a cell");
+            }
+        }
+    }
+}
