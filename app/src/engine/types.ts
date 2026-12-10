@@ -270,3 +270,138 @@ export interface StatSpec {
   /** The other population, for `freq_of`. */
   of?: number;
 }
+
+// ---- compensation and unmixing (crates/flowgo-app/src/comp.rs) ----
+
+/** What a control sample is for. `auto` lets its name and events decide. */
+export type ControlUse = "unstained" | "stain" | "auto";
+
+export interface ControlSpec {
+  sample: number;
+  use: ControlUse;
+  /** The name of its stain, such as "PE". */
+  stain?: string;
+  /** The detector that measures its stain, by name. Without one the engine finds it. */
+  detector?: string;
+}
+
+export type CompMethod = "compensation" | "spectral";
+
+export interface DetectorRow {
+  name: string;
+  /** The stain the instrument names for the detector. */
+  stain: string | null;
+}
+
+/** The reply of `comp.channels`. */
+export interface ChannelReply {
+  detectors: DetectorRow[];
+  /** The method that suits the instrument. */
+  method: CompMethod;
+  cytometer: string | null;
+}
+
+/** One control as the engine saw it. */
+export interface ControlRow {
+  sample: number;
+  name: string;
+  outcome: "unstained" | "stain" | "failed";
+  stain: string | null;
+  /** The detector its stain is brightest in, as a position among the detectors. */
+  detector: number | null;
+  /** The unstained control the stains were compared with. */
+  reference: boolean;
+  events: number;
+  /** The events looked at: on scale and inside the scatter gate. */
+  gated: number;
+  positive: number | null;
+  negative: number | null;
+  /** The stain index. */
+  separation: number | null;
+  /** Its spectrum over the detectors, with the brightest at 1. */
+  signal: number[] | null;
+  problem: string | null;
+  notices: string[];
+}
+
+export interface AfRow {
+  label: string;
+  signal: number[];
+  events: number;
+  brightness: number;
+}
+
+export interface AfReport {
+  signatures: AfRow[];
+  events: number;
+  /** How much of the unstained events the signatures describe, 0 to 1. */
+  explained: number | null;
+}
+
+export interface OutputSpec {
+  detector: string;
+  label: string | null;
+  /** The result's name as a parameter, such as "Comp-B5 (575)-A". */
+  name: string;
+}
+
+export interface MatrixSpec {
+  name: string;
+  spectral: boolean;
+  detectors: string[];
+  outputs: OutputSpec[];
+  /** One value per output and detector, row by row. */
+  values: number[];
+}
+
+/** The reply of `comp.run`. Nothing is stored by it. */
+export interface CompPreview {
+  method: CompMethod;
+  detectors: DetectorRow[];
+  controls: ControlRow[];
+  autofluorescence: AfReport | null;
+  matrix: MatrixSpec | null;
+  /** Why there is no matrix. */
+  problem: string | null;
+  notes: string[];
+}
+
+/** What a matrix was made from. */
+export interface CompSetup {
+  controls: ControlSpec[];
+  autofluorescence: boolean;
+}
+
+export interface LeftOut {
+  sample: number;
+  name: string | null;
+  reason: string;
+}
+
+/** The reply of `comp.apply`, `comp.assign` and `comp.remove`. */
+export interface CompReport {
+  done: boolean;
+  label: string | null;
+  matrix: number | null;
+  assigned: number[];
+  left_out: LeftOut[];
+  state: WorkspaceState;
+}
+
+/** A stored matrix in the list of `comp.list`. */
+export interface MatrixRow {
+  id: number;
+  name: string;
+  spectral: boolean;
+  outputs: string[];
+  detectors: number;
+  samples: number[];
+}
+
+/** The reply of `comp.get`. */
+export interface StoredMatrix {
+  id: number;
+  matrix: MatrixSpec;
+  samples: number[];
+  setup: CompSetup | null;
+}

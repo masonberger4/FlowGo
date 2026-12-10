@@ -1,7 +1,11 @@
 import { useEffect } from "react";
+import { compStore, useCompState } from "../state/comp";
 import { useAppState, useStore } from "../state/store";
+import { CompScreen } from "./comp/CompScreen";
+import { GateTreePanel } from "./GateTreePanel";
 import { PlotPanel } from "./PlotPanel";
 import { SampleList } from "./SampleList";
+import { StatsPanel } from "./StatsPanel";
 import { StatusBar } from "./StatusBar";
 import { Toasts } from "./Toasts";
 import { TopBar } from "./TopBar";
@@ -10,6 +14,7 @@ import { Welcome } from "./Welcome";
 export function App() {
   const store = useStore();
   const { ready, workspace, dropping } = useAppState();
+  const comp = useCompState(compStore(store));
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -41,10 +46,16 @@ export function App() {
   return (
     <div className="app">
       <TopBar />
-      {workspace.open ? (
+      {workspace.open && comp.open ? (
+        <CompScreen />
+      ) : workspace.open ? (
         <main className="workbench">
           <SampleList />
           <PlotPanel />
+          <aside className="inspector">
+            <GateTreePanel />
+            <StatsPanel />
+          </aside>
         </main>
       ) : (
         <Welcome />

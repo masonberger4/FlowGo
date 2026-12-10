@@ -107,6 +107,62 @@ To time the engine's part of a redraw on any FCS file:
 cargo run --release -p flowgo-app --example plotbench -- some.fcs   # from the repository root
 ```
 
+## The gating tree and statistics panels
+
+At the right of the workbench, `src/ui/GateTreePanel.tsx` lists the
+store's `tree` under "All events": each population with its count, its
+percent of its parent and its percent of the sample, or with the engine's
+`problem` where the sample cannot evaluate it. A click picks a population
+(`picked`), a double-click or Enter plots it (`view`). The picked
+population is renamed in place (F2) and deleted with what is gated from it
+(Del), from the panel's head, the keys or a right-click. "Apply to" copies
+the sample's gates and scales to every other sample (`store.copyGates`) or
+to a group (`store.copyGatesTo`): the samples selected in the list, the
+rest of the sample's plate, or the samples with its panel. FlowGo has no
+named groups yet. Branches are closed by the names down to them, so they
+stay closed from sample to sample.
+
+`src/ui/StatsPanel.tsx` asks `stats.compute` for the picked population:
+its count and frequencies, and the median, mean, geometric mean, SD, CV,
+robust SD and robust CV of each chosen parameter. It asks again when the
+sample, the workspace's revision, the population or the choice changes.
+The chosen parameters are kept by name in the web view's local storage, a
+preference of the computer and not part of a workspace. The copy button
+puts the numbers on the clipboard in full, tab-separated. Statistics are
+not stored in the workspace, so they do not reach table export.
+
+What the panels show is worked out in `src/ui/gateTree.ts` and
+`src/ui/statistics.ts`, without React, and covered by the unit tests. The
+panels' styles are in `src/styles/panels.css`, which the panels import
+themselves; it loads before `app.css`, so it wins by selector, not by
+order.
+
+## Compensation and unmixing
+
+The compensation screen (`src/ui/comp/`, state in `src/state/comp.ts`,
+styles in `src/styles/comp.css`) is reached from the top bar. The person
+picks the control samples and says what each one is for: unstained, a
+single stain with its name, or left to FlowGo. `comp.run` builds the matrix
+from them and stores nothing: it answers with every control as the engine
+read it, the signatures and the matrix, which the screen draws as lines
+over the detectors (`SpectrumChart.tsx`) and as a table (`MatrixTable.tsx`).
+For a spectral instrument the engine can also find the autofluorescence of
+the unstained controls and add it to the matrix as rows of its own.
+
+`comp.apply` stores the matrix that is shown and gives it to the chosen
+samples, as one step of undo. Stored matrices are listed with `comp.list`
+and can be shown, given to more samples, taken off them or deleted
+(`comp.get`, `comp.assign`, `comp.remove`), each one step. The screen's
+store hands the workspace state of each of these to the main store
+(`Store.adopt`), so undo and redo stay in one place, and it reads the
+stored matrices again whenever the workspace's revision changes. The
+commands' rules are in `crates/flowgo-app/src/comp.rs`.
+
+The chart gives each stain one of eight colours, in a fixed order that
+keeps neighbours apart for people who see colours differently
+(`--comp-series-1` to `-8` in `comp.css`, for both themes). A ninth stain
+and autofluorescence are grey and told apart by the legend and by hovering.
+
 ## Design
 
 FlowGo's look is its own. Colours, type and radii are tokens in

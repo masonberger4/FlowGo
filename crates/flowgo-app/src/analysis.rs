@@ -13,6 +13,7 @@ use flowgo_analysis::{
     Resolved, SetRule, SetScale, TreeDef, Unresolved, created_populations, gate_parameters,
 };
 use flowgo_cache::SourceId;
+use flowgo_comp::Unmixer;
 use flowgo_fcs::FcsFile;
 use flowgo_fcs::scale::flowjo_rescale;
 use flowgo_gate::{EventSource, Gate, ParameterId, PopulationId, Rule, Scale, StatRequest};
@@ -169,8 +170,16 @@ struct Sampled {
     key: String,
     record: SampleRecord,
     panel: Arc<PanelRecord>,
-    /// The parameter names, by position.
+    /// The parameter names, by position: the file's own, then the results
+    /// of the sample's matrix.
     names: Vec<String>,
+    /// The sample's matrix, ready to apply, when it has one that fits it.
+    unmixer: Option<Unmixer>,
+    /// What stands behind each result of the matrix, in the order of the
+    /// names that follow the file's own.
+    derived: Vec<Derived>,
+    /// Why the sample's matrix cannot be applied to it, when it cannot.
+    matrix_problem: Option<String>,
     /// The cytometer's FlowJo rescale.
     rescale: f64,
     revision: u64,
@@ -178,6 +187,15 @@ struct Sampled {
     def: Option<TreeDef>,
     /// The stored tree on this sample's parameter positions.
     resolved: Resolved,
+}
+
+/// A compensated or unmixed parameter: a result of the sample's matrix.
+struct Derived {
+    /// What it measures, such as "PE": the matrix's own label for the
+    /// result, or else the label of the detector it is named after.
+    label: Option<String>,
+    /// The range of the detector it is named after, for its default scale.
+    range: f64,
 }
 
 impl Sampled {
@@ -192,9 +210,38 @@ impl Sampled {
             .get(&record.panel)
             .cloned()
             .ok_or_else(|| AppError::not_found("The sample's parameter list is missing."))?;
-        let names: Vec<String> = panel.parameters.iter().map(|p| p.name.clone()).collect();
+        let mut names: Vec<String> = panel.parameters.iter().map(|p| p.name.clone()).collect();
         let key = sample.to_string();
         let rescale = record.cytometer().map_or(1.0, flowjo_rescale);
+
+        // The results of the sample's matrix follow the file's parameters,
+        // as `CacheSource::for_sample` numbers them. A matrix that does not
+        // fit the sample adds none, and a gate on one of its results then
+        // says why it has no count.
+        let (mut unmixer, mut derived, mut matrix_problem) = (None, Vec::new(), None);
+        if let Some(matrix) = open.model.matrix_of(&key).and_then(|id| open.model.matrix(id)) {
+            let own: Vec<&str> = names.iter().map(String::as_str).collect();
+            match Unmixer::new(matrix, &own) {
+                Ok(ready) => {
+                    for name in ready.output_names() {
+                        let output = (0..matrix.outputs().len())
+                            .find(|at| matrix.output_name(*at).as_deref() == Some(name.as_str()))
+                            .and_then(|at| matrix.outputs().get(at));
+                        let detector = output
+                            .and_then(|output| panel.parameters.iter().find(|p| p.name == output.detector));
+                        derived.push(Derived {
+                            label: output
+                                .and_then(|output| output.label.clone())
+                                .or_else(|| detector.and_then(|d| d.label.clone())),
+                            range: detector.map_or(f64::NAN, |d| d.range),
+                        });
+                    }
+                    names.extend(ready.output_names().iter().cloned());
+                    unmixer = Some(ready);
+                }
+                Err(error) => matrix_problem = Some(error.to_string()),
+            }
+        }
         Ok(Sampled {
             id: sample,
             def: open.model.tree(&key).cloned(),
@@ -204,8 +251,24 @@ impl Sampled {
             record,
             panel,
             names,
+            unmixer,
+            derived,
+            matrix_problem,
             rescale,
         })
+    }
+
+    /// The label and the range of the parameter at `position`, which must
+    /// be one of the sample's: a parameter of the file, or a result of the
+    /// sample's matrix.
+    fn described(&self, position: usize) -> (Option<&str>, f64) {
+        match self.panel.parameters.get(position) {
+            Some(parameter) => (parameter.label.as_deref(), parameter.range),
+            None => {
+                let derived = &self.derived[position - self.panel.parameters.len()];
+                (derived.label.as_deref(), derived.range)
+            }
+        }
     }
 
     fn check(&self, position: usize) -> Result<(), AppError> {
@@ -227,18 +290,19 @@ impl Sampled {
 
     /// FlowGo's default scale for the parameter at `position`.
     fn default_spec(&self, position: usize) -> ScaleSpec {
-        let parameter = &self.panel.parameters[position];
+        // A result of the matrix is shown like the detector it is named
+        // after: "Comp-B5 (575)-A" like "B5 (575)-A".
+        let (_, range) = self.described(position);
         ScaleSpec::default_for(
-            &parameter.name,
-            parameter.range / self.rescale,
+            &self.names[position],
+            range / self.rescale,
             self.record.cytometer(),
         )
     }
 
     /// What a parameter is called on an axis: its label, or else its name.
     fn title(&self, position: usize) -> &str {
-        let parameter = &self.panel.parameters[position];
-        parameter.label.as_deref().unwrap_or(&parameter.name)
+        self.described(position).0.unwrap_or(&self.names[position])
     }
 
     /// True when a stored gate of the sample is on the parameter `name`.
@@ -257,7 +321,13 @@ impl Sampled {
                 .map_or_else(|| format!("population {}", id.0), |stored| stored.name.clone())
         };
         match why {
-            Unresolved::MissingParameter(name) => format!("This sample has no parameter named {name}."),
+            Unresolved::MissingParameter(name) => match &self.matrix_problem {
+                // Most likely a result of the matrix, which is not there.
+                Some(problem) => format!(
+                    "This sample has no parameter named {name}. Its matrix cannot be applied: {problem}."
+                ),
+                None => format!("This sample has no parameter named {name}."),
+            },
             Unresolved::MissingScale(name) => format!("The parameter {name} has no axis scale."),
             Unresolved::MissingPopulation(_) => "It names a population that is no longer there.".to_owned(),
             Unresolved::DependsOn(id) => format!("It depends on {}, which cannot be evaluated.", named(*id)),
@@ -400,7 +470,7 @@ impl Session {
             &self.cache()?,
             &file,
             id,
-            None,
+            sample.unmixer.as_ref(),
             wanted,
             sample.rescale,
         )?)
@@ -670,20 +740,21 @@ impl Session {
         execute(open, vec![Box::new(command)], String::new(), None)
     }
 
-    /// Every parameter of a sample with the scale it is shown on.
+    /// Every parameter of a sample with the scale it is shown on: the
+    /// file's own, then the compensated or unmixed ones of the sample's
+    /// matrix, when it has one.
     pub fn scales(&self, sample: u64) -> Result<Vec<ScaleRow>, AppError> {
         let sample = self.sampled(sample)?;
         sample
-            .panel
-            .parameters
+            .names
             .iter()
             .enumerate()
-            .map(|(index, parameter)| {
+            .map(|(index, name)| {
                 let stored = sample.resolved.scales.get(index);
                 Ok(ScaleRow {
                     index,
-                    name: parameter.name.clone(),
-                    label: parameter.label.clone(),
+                    name: name.clone(),
+                    label: sample.described(index).0.map(str::to_owned),
                     scale: match stored {
                         Some(scale) => ScaleSpec::of(scale)?,
                         None => sample.default_spec(index),
@@ -754,12 +825,11 @@ impl Session {
         let sample = self.sampled(arguments.sample)?;
         let axis = |position: usize, bins: u32| -> Result<(Axis, Placer), AppError> {
             let (scale, stored) = self.scale_at(&sample, position)?;
-            let parameter = &sample.panel.parameters[position];
             Ok((
                 Axis::of(
                     position,
-                    &parameter.name,
-                    parameter.label.as_deref(),
+                    &sample.names[position],
+                    sample.described(position).0,
                     &scale,
                     stored,
                 )?,

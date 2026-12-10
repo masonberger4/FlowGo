@@ -21,7 +21,7 @@ under way.
 | [`crates/flowgo-journal`](crates/flowgo-journal) | The workspace file. Every edit is a command written to disk as it is made, in one SQLite transaction with its changes, so there is no save step and a crash, a kill or a power cut loses nothing. Undo and redo write back the values the journal recorded, and the undo history is still there after the app is reopened. It knows nothing about gates or matrices: any feature stores its objects in it and gets undo for free. |
 | [`crates/flowgo-gate`](crates/flowgo-gate) | The gating engine and the statistics. Gates are evaluated the way FlowJo evaluates them, on a 256-step grid per axis, so a gate has the same count as in FlowJo. Polygon, rectangle, range, quadrant and ellipse gates, inverted gates and boolean gates, in a tree, with counts, frequencies, means, medians and FlowJo's other statistics. A sample is read once in bounded blocks, and a population costs one bit per event. After an edit only the populations it can have changed are computed again. Gates, populations and axis scales have an exact byte encoding for the workspace file. |
 | [`crates/flowgo-analysis`](crates/flowgo-analysis) | Where the gating engine meets the event cache. A sample's events, including its compensated and unmixed parameters, are read for the engine from the cache one block at a time, and the evaluations of the open samples are kept inside the same memory budget. After a gate or a matrix is edited, only the gates the edit reaches are computed again. Gates, axis scales and matrices are saved in the workspace file through undoable commands (add, change, rename and delete a population, set a scale, store and assign a matrix, apply a tree to a group), and a model in memory follows every command, undo and redo and names the samples to evaluate again. A stored gate names its parameters, so it fits any sample that has them. |
-| [`crates/flowgo-wsp`](crates/flowgo-wsp) | Opens the workspaces FlowJo 10 writes (`.wsp`). Reads samples, groups, gating trees, axis scales, the cytometer rescale, compensation and spectral matrices and statistics in one streaming pass, and hands the gates to the gating engine. Tables, layouts and every other section are kept whole. The copied FCS keywords, most of a FlowJo workspace, are passed over and stay in the file, so a 137 MB workspace opens in under a second in about 20 MB. FCS files are found again by what is in them, not by path or name, and every part remembers where it came from. Saves for FlowJo: an edited workspace is written back with only the changed elements replaced (a moved gate replaces its `Gate` element and nothing else), in FlowJo's own XML style, and a workspace made in FlowGo is written whole. |
+| [`crates/flowgo-wsp`](crates/flowgo-wsp) | Opens the workspaces FlowJo 10 writes (`.wsp`). Reads samples, groups, gating trees, axis scales, the cytometer rescale, compensation and spectral matrices and statistics in one streaming pass, and hands the gates to the gating engine. A table of the table editor becomes a FlowGo table with its columns and its rows, ready to export; layouts and every other section are kept whole. The copied FCS keywords, most of a FlowJo workspace, are passed over and stay in the file, so a 137 MB workspace opens in under a second in about 20 MB. FCS files are found again by what is in them, not by path or name, and every part remembers where it came from. Saves for FlowJo: an edited workspace is written back with only the changed elements replaced (a moved gate replaces its `Gate` element and nothing else), in FlowJo's own XML style, and a workspace made in FlowGo is written whole. |
 | [`crates/flowgo-table`](crates/flowgo-table) | Statistics tables and their export to Excel (`.xlsx`) and CSV. A table has one row per sample and one column per statistic of a population, with FlowJo's column names, number format and Mean and SD rows, so an export equals FlowJo's cell for cell. Rows are computed and written one sample at a time, so a table of a thousand samples takes the memory of a table of one, and an export file appears complete or not at all. |
 | [`crates/flowgo-image`](crates/flowgo-image) | Reads the cell images of a BD FACSDiscover A8: the TIFF that BD CellView Image Extractor writes for each event, with one page per imaging channel. Opening a file reads its page directories only, about 1.5 KB of 194 KB, and a channel's pixels are read when that channel is asked for, so showing a few events of a sample never loads the sample's images. Never panics on bad input. Linking an image to its row in the FCS file is not built yet. |
 
@@ -137,14 +137,14 @@ FLOWGO_TRANSFORM_CASES=/tmp/transforms.json \
   cargo test --release -p flowgo-gate --test private_transforms -- --nocapture
 ```
 
-Check the table export against tables FlowJo exported to Excel, cell by
-cell (again with a private case file outside the repository):
+Export the tables of a FlowJo workspace and check them against the files
+FlowJo exported to Excel, cell by cell. Each entry of `FLOWGO_TABLES` is a
+workspace and an export of one of its tables:
 
 ```sh
-python3 -I tools/reference/tables/table_cases.py /tmp/tables.json \
-  --table /path/to/workspace.wsp "Table name" /path/to/export.xls --manifest /path/to/manifest.csv
-FLOWGO_TABLE_CASES=/tmp/tables.json \
-  cargo test --release -p flowgo-table --test private_exports -- --nocapture
+FLOWGO_TABLES="/path/to/workspace.wsp|/path/to/export.xls;/path/to/workspace.wsp|/path/to/other.xls" \
+  FLOWGO_WSP_FCS="/path/to/fcs;/path/to/more" \
+  cargo test --release -p flowgo-wsp --test private_tables -- --nocapture
 ```
 
 Compare with the reference reader, value for value (see
