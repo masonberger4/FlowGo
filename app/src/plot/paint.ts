@@ -2,8 +2,9 @@
 // engine has already counted the events into a grid, and painting the grid
 // is a few thousand pixels of work on any machine.
 
-import type { DensityFrame } from "../engine/frame";
+import type { GridFrame } from "../engine/frame";
 import type { Axis } from "../engine/types";
+import { valueAt } from "./axes";
 import { rampIndex } from "./colormap";
 
 export interface PlotTheme {
@@ -43,7 +44,7 @@ export function axisTitle(axis: Axis): string {
 }
 
 /** The grid as an image, one pixel per bin, the row of the highest y first. */
-function densityImage(frame: DensityFrame, ramp: Uint8ClampedArray): ImageData {
+function densityImage(frame: GridFrame, ramp: Uint8ClampedArray): ImageData {
   const [columns, rows] = frame.header.bins;
   const image = new ImageData(columns, rows);
   const pixels = image.data;
@@ -78,7 +79,7 @@ export function paintDensity(
   context: CanvasRenderingContext2D,
   width: number,
   height: number,
-  frame: DensityFrame,
+  frame: GridFrame,
   theme: PlotTheme,
 ): void {
   const rect = plotRect(width, height);
@@ -164,26 +165,25 @@ export interface Probe {
   /** Position in the plot rectangle, 0 to 1, y upward. */
   fx: number;
   fy: number;
-  /** The values there, for a linear axis. */
-  x: number | null;
-  y: number | null;
+  /** The data values there. */
+  x: number;
+  y: number;
   /** The number of events in the bin there. */
   count: number;
 }
 
-export function probe(frame: DensityFrame, rect: PlotRect, px: number, py: number): Probe | null {
+export function probe(frame: GridFrame, rect: PlotRect, px: number, py: number): Probe | null {
   const fx = (px - rect.left) / rect.width;
   const fy = 1 - (py - rect.top) / rect.height;
   if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return null;
   const [columns, rows] = frame.header.bins;
   const column = Math.min(columns - 1, Math.floor(fx * columns));
   const row = Math.min(rows - 1, Math.floor(fy * rows));
-  const value = (axis: Axis, f: number) => (axis.scale === "linear" ? axis.min + f * (axis.max - axis.min) : null);
   return {
     fx,
     fy,
-    x: value(frame.header.x, fx),
-    y: value(frame.header.y, fy),
+    x: valueAt(frame.header.x, fx),
+    y: valueAt(frame.header.y, fy),
     count: frame.counts[row * columns + column] ?? 0,
   };
 }
