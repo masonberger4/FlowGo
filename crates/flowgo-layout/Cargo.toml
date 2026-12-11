@@ -22,6 +22,8 @@ flate2 = "1"
 crc32fast = "1"
 
 [dev-dependencies]
+# Reads the JPEG export back, as a check independent of the encoder.
+jpeg-decoder = { version = "0.3", default-features = false }
 serde_json = "1"
 crc32fast = "1"
 

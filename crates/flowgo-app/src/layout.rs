@@ -12,7 +12,7 @@
 //! of its layers, a few kilobytes each, whatever the size of the samples.
 //! The image is written band by band, so its resolution does not change the
 //! memory an export takes either. The file's extension picks its format:
-//! `.png`, or `.svg` and `.pdf`, whose lines and text are shapes that stay
+//! `.png` or `.jpg`, or `.svg` and `.pdf`, whose lines and text are shapes that stay
 //! sharp at any size. A batch to `.pdf` is one file with a page per sample
 //! (or per sheet of tiles).
 //!
@@ -40,7 +40,8 @@ use flowgo_layout::render::{MAX_PIXELS, below_box};
 use flowgo_layout::vector::MAX_POINTS;
 use flowgo_layout::{
     AxisScene, Body, ItemKind, LayerScene, LayoutRecord, Options, PdfWriter, PlotItem, PlotScene,
-    RenderError, Scene, SceneItem, TextScene, TickScene, render_pdf, render_png, render_svg, text_box_size,
+    RenderError, Scene, SceneItem, TextScene, TickScene, render_jpeg, render_pdf, render_png, render_svg,
+    text_box_size,
 };
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +65,9 @@ const DPI_RANGE: std::ops::RangeInclusive<f64> = 36.0..=1200.0;
 const PREVIEW_SCALE: f64 = 1.5;
 /// The memory one band of an image may take while it is drawn.
 const BAND_BYTES: usize = 8 << 20;
+
+/// The quality of a JPEG export.
+const JPEG_QUALITY: u8 = flowgo_layout::jpeg::DEFAULT_QUALITY;
 
 /// One layout as the interface gets it.
 #[derive(Debug, Clone, Serialize)]
@@ -136,7 +140,8 @@ pub struct RenderArgs {
 pub struct ExportArgs {
     /// The layout.
     pub id: u64,
-    /// The file to write: `.png`, `.svg`, `.pdf` or `.pptx` (a PowerPoint
+    /// The file to write: `.png`, `.jpg` (or `.jpeg`), `.svg`, `.pdf` or
+    /// `.pptx` (a PowerPoint
     /// deck of one slide). `.png` is added when it has no extension.
     pub path: PathBuf,
     /// Dots per inch of a PNG, 36 to 1200. 300 when left out.
@@ -150,6 +155,8 @@ pub struct ExportArgs {
 pub enum ExportFormat {
     /// An image of pixels.
     Png,
+    /// An image of pixels, smaller than a PNG but not exact.
+    Jpeg,
     /// A vector drawing for the web and drawing programs.
     Svg,
     /// A vector document; a batch puts every page in one file.
@@ -207,7 +214,7 @@ pub struct BatchArgs {
     pub id: u64,
     /// The group whose samples the layout is repeated over.
     pub group: u64,
-    /// The file to write: `.png`, `.svg`, `.pdf` or `.pptx`. A PDF holds
+    /// The file to write: `.png`, `.jpg`, `.svg`, `.pdf` or `.pptx`. A PDF holds
     /// every page in this one file, and a PowerPoint deck a slide per page. With more than one PNG or SVG image, each gets
     /// this name with a number (and, for pages, the sample's name) before
     /// the extension.
@@ -404,12 +411,13 @@ fn checked_path(path: &Path) -> Result<(PathBuf, ExportFormat), AppError> {
         .unwrap_or_default();
     let format = match extension.as_str() {
         "png" => ExportFormat::Png,
+        "jpg" | "jpeg" => ExportFormat::Jpeg,
         "svg" => ExportFormat::Svg,
         "pdf" => ExportFormat::Pdf,
         "pptx" => ExportFormat::Pptx,
         _ => {
             return Err(AppError::invalid(format!(
-                "FlowGo exports a layout as .png, .svg, .pdf or .pptx, not .{extension}."
+                "FlowGo exports a layout as .png, .jpg, .svg, .pdf or .pptx, not .{extension}."
             )));
         }
     };
@@ -479,6 +487,17 @@ fn write_image(
                 dpi,
                 band_bytes: BAND_BYTES,
             },
+            out,
+        )
+        .map(|done| (done.width, done.height))
+        .map_err(render_error),
+        ExportFormat::Jpeg => render_jpeg(
+            scene,
+            Options {
+                dpi,
+                band_bytes: BAND_BYTES,
+            },
+            JPEG_QUALITY,
             out,
         )
         .map(|done| (done.width, done.height))

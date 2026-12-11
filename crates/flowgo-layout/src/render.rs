@@ -43,7 +43,7 @@ pub enum RenderError {
     Size(String),
     /// The file could not be written.
     Io(std::io::Error),
-    /// The PNG encoder failed.
+    /// The PNG or JPEG encoder failed.
     Encode(String),
 }
 
@@ -661,13 +661,9 @@ pub(crate) fn draw_text<P: Painter + ?Sized>(band: &mut P, item: &TextScene) {
     }
 }
 
-/// Draws `scene` to `out` as a PNG.
-///
-/// The image is the page at [`Options::dpi`] on white. Memory use is one
-/// band of at most [`Options::band_bytes`] (and never less than nine rows
-/// of pixels), plus the scene.
-pub fn render_png<W: Write>(scene: &Scene, options: Options, out: W) -> Result<Rendered, RenderError> {
-    let per_point = options.dpi / 72.0;
+/// The width and height in pixels of `scene` drawn at `dpi`.
+pub(crate) fn pixel_size(scene: &Scene, dpi: f64) -> Result<(u32, u32), RenderError> {
+    let per_point = dpi / 72.0;
     let size = |points: f64| -> Result<u32, RenderError> {
         let pixels = (points * per_point).round();
         if pixels.is_finite() && pixels >= 1.0 && pixels <= f64::from(MAX_PIXELS) {
@@ -678,15 +674,16 @@ pub fn render_png<W: Write>(scene: &Scene, options: Options, out: W) -> Result<R
             )))
         }
     };
-    let (width, height) = (size(scene.width)?, size(scene.height)?);
-    let row_bytes = width as usize * 4;
-    let band_rows = (options.band_bytes / row_bytes)
-        .saturating_sub(2 * SPARE_ROWS as usize)
-        .clamp(1, height as usize) as u32;
-    let mut pixels = Pixmap::new(width, band_rows + 2 * SPARE_ROWS)
-        .ok_or_else(|| RenderError::Size("The image has no size.".to_owned()))?;
-    let font = Font::embedded();
+    Ok((size(scene.width)?, size(scene.height)?))
+}
 
+/// Draws `scene` to `out` as a PNG.
+///
+/// The image is the page at [`Options::dpi`] on white. Memory use is one
+/// band of at most [`Options::band_bytes`] (and never less than nine rows
+/// of pixels), plus the scene.
+pub fn render_png<W: Write>(scene: &Scene, options: Options, out: W) -> Result<Rendered, RenderError> {
+    let (width, height) = pixel_size(scene, options.dpi)?;
     let mut encoder = png::Encoder::new(out, width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
@@ -698,6 +695,31 @@ pub fn render_png<W: Write>(scene: &Scene, options: Options, out: W) -> Result<R
     }));
     let mut writer = encoder.write_header()?;
     let mut stream = writer.stream_writer()?;
+    let rendered = draw_rgb_bands(scene, options, width, height, |rows| {
+        stream.write_all(rows).map_err(RenderError::Io)
+    })?;
+    stream.finish()?;
+    writer.finish()?;
+    Ok(rendered)
+}
+
+/// Draws `scene` band by band and hands `sink` each band's rows as packed
+/// RGB, top to bottom.
+pub(crate) fn draw_rgb_bands(
+    scene: &Scene,
+    options: Options,
+    width: u32,
+    height: u32,
+    mut sink: impl FnMut(&[u8]) -> Result<(), RenderError>,
+) -> Result<Rendered, RenderError> {
+    let per_point = options.dpi / 72.0;
+    let row_bytes = width as usize * 4;
+    let band_rows = (options.band_bytes / row_bytes)
+        .saturating_sub(2 * SPARE_ROWS as usize)
+        .clamp(1, height as usize) as u32;
+    let mut pixels = Pixmap::new(width, band_rows + 2 * SPARE_ROWS)
+        .ok_or_else(|| RenderError::Size("The image has no size.".to_owned()))?;
+    let font = Font::embedded();
 
     let scale = per_point as f32;
     let mut rgb = vec![0u8; width as usize * band_rows as usize * 3];
@@ -729,12 +751,10 @@ pub fn render_png<W: Write>(scene: &Scene, options: Options, out: W) -> Result<R
         for (from, to) in drawn.chunks_exact(4).zip(packed.chunks_exact_mut(3)) {
             to.copy_from_slice(&from[..3]);
         }
-        stream.write_all(packed)?;
+        sink(packed)?;
         first_row += rows;
         bands += 1;
     }
-    stream.finish()?;
-    writer.finish()?;
     Ok(Rendered {
         width,
         height,

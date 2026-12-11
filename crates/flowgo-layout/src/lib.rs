@@ -28,6 +28,7 @@
 //! (`assets/`, SIL Open Font License), so a page looks the same on every
 //! computer and drawing needs no font of the system.
 
+pub mod jpeg;
 pub mod model;
 pub mod pptx;
 pub mod render;
@@ -35,6 +36,7 @@ pub mod scene;
 mod text;
 pub mod vector;
 
+pub use jpeg::render_jpeg;
 pub use model::{Item, ItemKind, Layer, LayoutRecord, ModelError, Page, PlotItem, TextItem, YMode};
 pub use render::{Options, RenderError, Rendered, render_png, text_box_size};
 pub use scene::{AxisScene, Body, LayerScene, PlotScene, Scene, SceneItem, TextScene, TickScene};
