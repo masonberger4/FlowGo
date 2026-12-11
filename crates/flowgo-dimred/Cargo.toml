@@ -1,6 +1,6 @@
 [package]
 name = "flowgo-dimred"
-description = "Dimensionality reduction for FlowGo: Barnes-Hut t-SNE with opt-SNE stopping, the way FlowJo's tSNE platform runs it"
+description = "Dimensionality reduction for FlowGo: Barnes-Hut t-SNE with opt-SNE stopping and UMAP, the way FlowJo runs them"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

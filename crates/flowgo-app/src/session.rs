@@ -366,6 +366,8 @@ pub struct Session {
     /// The default scales built so far, by their settings. Building a
     /// biexponential scale fills a table, and a plate shares a few.
     pub(crate) default_scales: Mutex<HashMap<String, Scale>>,
+    /// The t-SNE, UMAP or FlowSOM run in progress.
+    pub(crate) jobs: crate::embed::Jobs,
 }
 
 impl Session {
@@ -381,6 +383,7 @@ impl Session {
             cache: Mutex::new(None),
             evaluations,
             default_scales: Mutex::new(HashMap::new()),
+            jobs: crate::embed::Jobs::default(),
         }
     }
 
@@ -741,7 +744,7 @@ where
     }
 }
 
-fn report(open: &Open, step: Option<Step>) -> Result<StepReport, AppError> {
+pub(crate) fn report(open: &Open, step: Option<Step>) -> Result<StepReport, AppError> {
     Ok(StepReport {
         done: step.is_some(),
         label: step.map(|s| s.label),

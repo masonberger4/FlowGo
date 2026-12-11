@@ -30,6 +30,9 @@
 //! | `gates.auto.preview` | [`AutoPreviewArgs`](crate::auto::AutoPreviewArgs) | [`AutoPreview`](crate::auto::AutoPreview) |
 //! | `gates.auto.plate` | [`AutoPlateArgs`](crate::auto::AutoPlateArgs) | [`AutoPlateReport`](crate::auto::AutoPlateReport) |
 //! | `groups.list` | | list of [`GroupRow`](crate::groups::GroupRow) |
+//! | `keywords.list` | `sample` | [`SampleKeywords`](crate::keywords::SampleKeywords) |
+//! | `keywords.set` | `samples`, `name`, `value` | [`StepReport`](crate::StepReport) |
+//! | `keywords.revert` | `samples`, `name` | `StepReport` |
 //! | `groups.keywords` | | list of [`KeywordRow`](crate::groups::KeywordRow) |
 //! | `groups.create` | [`CreateGroup`](crate::groups::CreateGroup) | [`GroupReport`](crate::groups::GroupReport) |
 //! | `groups.update` | [`UpdateGroup`](crate::groups::UpdateGroup) | `GroupReport` |
@@ -50,6 +53,11 @@
 //! | `scales.fit` | [`FitArgs`](crate::fit::FitArgs) | [`ScaleSpec`](crate::ScaleSpec) |
 //! | `plot.frame` | [`PlotArgs`](crate::analysis::PlotArgs) | [`Frame`] |
 //! | `stats.compute` | [`StatArgs`](crate::analysis::StatArgs) | [`StatReply`](crate::analysis::StatReply) |
+//! | `embed.run` | [`RunArgs`](crate::embed::RunArgs) | [`RunReport`](crate::embed::RunReport) |
+//! | `embed.list` | [`ListArgs`](crate::embed::ListArgs) | list of [`EmbedRow`](crate::embed::EmbedRow) |
+//! | `embed.remove` | [`EmbedArgs`](crate::embed::EmbedArgs) | [`GateReport`](crate::GateReport) |
+//! | `embed.status`, `embed.cancel` | none | [`EmbedStatus`](crate::embed::EmbedStatus) |
+//! | `platforms.cellcycle` | [`CellCycleArgs`](crate::cellcycle::CellCycleArgs) | [`CellCycleResult`](crate::cellcycle::CellCycleResult) |
 //! | `plate.heatmap` | [`HeatmapArgs`](crate::plate::HeatmapArgs) | [`HeatmapReply`](crate::plate::HeatmapReply) |
 //! | `images.list` | [`ImageListArgs`](crate::images::ImageListArgs) | [`ImageList`](crate::images::ImageList) |
 //! | `images.read` | [`ImageReadArgs`](crate::images::ImageReadArgs) | [`Frame`] of one cell's channels |
@@ -181,6 +189,9 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "groups.remove_samples" => json(session.remove_from_group(&args(arguments)?)?),
         "groups.by_keyword" => json(session.groups_by_keyword(&args(arguments)?)?),
         "groups.apply" => json(session.apply_group(&args(arguments)?)?),
+        "keywords.list" => json(session.sample_keywords(&args(arguments)?)?),
+        "keywords.set" => json(session.set_keyword(&args(arguments)?)?),
+        "keywords.revert" => json(session.revert_keyword(&args(arguments)?)?),
         "derived.list" => json(session.derived()?),
         "derived.check" => json(session.check_formula(&args(arguments)?)?),
         "derived.put" => json(session.put_derived(args(arguments)?)?),
@@ -197,6 +208,12 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "scales.fit" => json(session.fit_scale(&args(arguments)?)?),
         "plot.frame" => Ok(Reply::Frame(session.plot_frame(&args(arguments)?)?)),
         "stats.compute" => json(session.statistics(&args(arguments)?)?),
+        "embed.run" => json(session.run_embedding(args(arguments)?)?),
+        "embed.list" => json(session.embeddings(&args(arguments)?)?),
+        "embed.remove" => json(session.remove_embedding(&args(arguments)?)?),
+        "embed.status" => json(session.embed_status()),
+        "embed.cancel" => json(session.embed_cancel()),
+        "platforms.cellcycle" => json(session.cell_cycle(&args(arguments)?)?),
         "plate.heatmap" => json(session.plate_heatmap(&args(arguments)?)?),
         "events.export" => json(session.export_events(&args(arguments)?)?),
         "images.list" => json(session.image_list(&args(arguments)?)?),
