@@ -209,3 +209,123 @@ fn a_template_gives_new_samples_the_groups_and_gates() {
     assert_eq!(call(&s, "workspace.state", json!({}))["samples"], 2);
     assert_eq!(gates(&s, second), 1);
 }
+
+fn layouts(session: &Session) -> Vec<Value> {
+    call(session, "layouts.list", json!({}))
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+fn population(session: &Session, sample: u64, name: &str) -> u64 {
+    call(session, "gates.tree", json!({ "sample": sample }))["populations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == name)
+        .unwrap_or_else(|| panic!("sample {sample} has no {name}"))["id"]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn a_template_carries_layouts_and_places_them_on_new_samples() {
+    let dir = scratch("layouts");
+    let s = Session::new(SessionConfig::under(dir.join("app")));
+    call(&s, "workspace.create", json!({ "path": dir.join("w.flowgo") }));
+    let added = call(
+        &s,
+        "samples.add",
+        json!({ "paths": [fixture(), variant(&dir, "copy one.fcs", 1)] }),
+    );
+    let plain = added["added"][0].as_u64().unwrap();
+    let copy = added["added"][1].as_u64().unwrap();
+    let made = call(
+        &s,
+        "groups.create",
+        json!({ "name": "Copies",
+                "criteria": [{ "keyword": "name", "test": "contains", "value": "copy" }] }),
+    );
+    let copies = made["ids"][0].as_u64().unwrap();
+    call(
+        &s,
+        "gates.add",
+        json!({ "sample": copy, "name": "Cells",
+                "gate": { "type": "polygon", "x": 0, "y": 1,
+                          "vertices": [[0.0, 0.0], [1e5, 0.0], [1e5, 1e5], [0.0, 1e5]] } }),
+    );
+    call(&s, "groups.apply", json!({ "group": copies, "from": copy }));
+    let cells = population(&s, copy, "Cells");
+
+    // An overlay of the copy's Cells over all of the plain sample, a text,
+    // and a layer whose population is gone, which the template drops.
+    let made = call(&s, "layouts.create", json!({ "name": "Overlay" }));
+    let id = layouts(&s)[0]["id"].as_u64().unwrap();
+    assert!(made["state"].is_object());
+    let layout = json!({
+        "name": "Overlay",
+        "items": [
+            { "id": 1, "kind": "plot", "x": 50, "y": 50, "width": 200, "height": 200,
+              "x_param": "FSC-A",
+              "layers": [
+                  { "sample": copy, "population": cells, "color": "#ff0000" },
+                  { "sample": plain, "color": "#0000ff", "control": true },
+                  { "sample": plain, "population": 999_999, "color": "#00ff00" }
+              ] },
+            { "id": 2, "kind": "text", "x": 50, "y": 300, "text": "Note", "size": 12 }
+        ]
+    });
+    call(&s, "layouts.update", json!({ "id": id, "layout": layout }));
+
+    let template = dir.join("Overlay.flowgot");
+    let saved = call(&s, "templates.save", json!({ "path": template }));
+    assert_eq!(saved["counts"]["layouts"], 1);
+
+    // The new workspace holds the layout, waiting: no samples to show yet.
+    let fresh = dir.join("fresh.flowgo");
+    let applied = call(
+        &s,
+        "templates.create",
+        json!({ "template": template, "path": fresh }),
+    );
+    assert_eq!(applied["counts"]["layouts"], 1);
+    assert!(layouts(&s).is_empty());
+
+    // Samples that fit: the copy takes the copy's place, with its own
+    // Cells, and the plain one the other place.
+    let later = call(
+        &s,
+        "samples.add",
+        json!({ "paths": [fixture(), variant(&dir, "copy two.fcs", 2)] }),
+    );
+    let new_plain = later["added"][0].as_u64().unwrap();
+    let new_copy = later["added"][1].as_u64().unwrap();
+    let rows = layouts(&s);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], id);
+    assert_eq!(rows[0]["name"], "Overlay");
+    assert_eq!(rows[0]["items"].as_array().unwrap().len(), 2);
+    let layers = rows[0]["items"][0]["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[0]["sample"], new_copy);
+    assert_eq!(layers[0]["population"], population(&s, new_copy, "Cells"));
+    assert_eq!(layers[1]["sample"], new_plain);
+    assert!(layers[1]["population"].is_null());
+    assert_eq!(layers[1]["control"], true);
+    assert!(dispatch(&s, "layouts.render", json!({ "id": id })).is_ok());
+
+    // One undo takes back the samples and the placing together.
+    call(&s, "history.undo", json!({}));
+    assert!(layouts(&s).is_empty());
+    assert_eq!(call(&s, "workspace.state", json!({}))["samples"], 0);
+
+    // With only a sample outside the group, the layout keeps waiting.
+    call(&s, "samples.add", json!({ "paths": [fixture()] }));
+    assert!(layouts(&s).is_empty());
+    call(
+        &s,
+        "samples.add",
+        json!({ "paths": [variant(&dir, "copy three.fcs", 4)] }),
+    );
+    assert_eq!(layouts(&s).len(), 1);
+}

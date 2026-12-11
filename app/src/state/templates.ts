@@ -16,12 +16,13 @@ function describe(counts: TemplateCounts): string {
   const parts = [plural(counts.groups, "group", "groups"), plural(counts.populations, "gate", "gates")];
   if (counts.matrices > 0) parts.push(plural(counts.matrices, "matrix", "matrices"));
   if (counts.derived > 0) parts.push(plural(counts.derived, "derived parameter", "derived parameters"));
+  if (counts.layouts > 0) parts.push(plural(counts.layouts, "layout", "layouts"));
   return parts.join(", ");
 }
 
 /**
  * Asks where to save, and writes the open workspace's groups with their
- * gates, the matrices and the derived parameters as a template, without
+ * gates, the matrices, the derived parameters and the layouts as a template, without
  * the samples. FlowJo's "Save as Template".
  */
 export async function saveTemplate(store: Store): Promise<void> {

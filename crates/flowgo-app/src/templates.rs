@@ -9,23 +9,27 @@
 //! - each group's own gates, axis scales and compensation (the trees whose
 //!   key is `group:<id>`);
 //! - the compensation and unmixing matrices;
-//! - the derived parameters.
+//! - the derived parameters;
+//! - the layouts, in a form that names no sample: each layer names its
+//!   population by its path of names and waits for samples to show (see
+//!   `template_layouts`).
 //!
 //! Everything about the samples themselves is left out: the samples, their
 //! own gates and scales, keyword edits, embeddings, the record of the
-//! controls a matrix was made from, layouts (whose layers name samples) and
-//! the links to a FlowJo workspace.
+//! controls a matrix was made from and the links to a FlowJo workspace.
 //!
 //! Starting a workspace from a template copies these into a new workspace
 //! file in one step of undo. Samples added to it later join the live groups
 //! whose rules they fit and get those groups' gates, as in any workspace, so
-//! a template does what FlowJo's does. Any workspace file can be used as a
+//! a template does what FlowJo's does. In the same step the template's
+//! layouts are placed on samples that have the populations they show. Any workspace file can be used as a
 //! template: the same filter is applied when one is read.
 //!
 //! Object ids are kept as they are, so a gate's parent and a group's tree
 //! still match; the new file is first told to give out no id at or below
 //! the highest one copied.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -39,6 +43,7 @@ use crate::derived::DERIVED_KIND;
 use crate::error::{AppError, file_name};
 use crate::groups::{GROUP_KIND, GroupRecord};
 use crate::session::{Session, WorkspaceState, same_file};
+use crate::template_layouts::{TEMPLATE_LAYOUT_KIND, template_layouts};
 
 /// The file extension of a FlowGo template, without the dot.
 pub const TEMPLATE_EXTENSION: &str = "flowgot";
@@ -73,6 +78,8 @@ pub struct TemplateCounts {
     pub matrices: usize,
     /// Derived parameters.
     pub derived: usize,
+    /// Layouts.
+    pub layouts: usize,
 }
 
 /// The reply to `templates.save`.
@@ -125,6 +132,7 @@ fn contents(file: &WorkspaceFile) -> Result<Contents, AppError> {
     let mut highest = 0_u64;
     let mut counts = TemplateCounts::default();
     let mut bad = None;
+    let mut groups = BTreeMap::new();
 
     file.for_each(GROUP_KIND, |id, bytes| {
         let (Ok(number), Ok(mut group)) = (id.parse::<u64>(), serde_json::from_slice::<GroupRecord>(bytes))
@@ -136,6 +144,7 @@ fn contents(file: &WorkspaceFile) -> Result<Contents, AppError> {
         group.excluded.clear();
         match serde_json::to_vec(&group) {
             Ok(value) => {
+                groups.insert(number, group);
                 highest = highest.max(number);
                 counts.groups += 1;
                 records.push(Record {
@@ -201,6 +210,18 @@ fn contents(file: &WorkspaceFile) -> Result<Contents, AppError> {
             value: bytes.to_vec(),
         });
     })?;
+
+    for (id, value) in template_layouts(file, &groups)? {
+        if let Ok(number) = id.parse::<u64>() {
+            highest = highest.max(number);
+        }
+        counts.layouts += 1;
+        records.push(Record {
+            kind: TEMPLATE_LAYOUT_KIND,
+            id,
+            value,
+        });
+    }
 
     if let Some(what) = bad {
         return Err(AppError::new(

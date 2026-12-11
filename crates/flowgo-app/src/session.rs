@@ -19,6 +19,7 @@ use crate::groups::{GROUP_KIND, JoinLiveGroups};
 use crate::sample::{
     AddSamples, Inspected, PANEL_KIND, PanelRecord, RemoveSamples, SAMPLE_KIND, SampleRecord, expand, inspect,
 };
+use crate::template_layouts::{PlaceTemplateLayouts, TEMPLATE_LAYOUT_KIND};
 
 /// The file extension of a FlowGo workspace, without the dot.
 pub const WORKSPACE_EXTENSION: &str = "flowgo";
@@ -567,15 +568,20 @@ impl Session {
         let mut added = Vec::new();
         if !items.is_empty() {
             // With groups in the workspace, the new samples get the gates
-            // of the live groups they fit in the same step of undo.
-            let step = if open.file.count(GROUP_KIND)? == 0 {
+            // of the live groups they fit in the same step of undo, and
+            // a template's waiting layouts are placed on them.
+            let step = if open.file.count(GROUP_KIND)? == 0 && open.file.count(TEMPLATE_LAYOUT_KIND)? == 0 {
                 run(open, |file| file.execute(&AddSamples { items }))?
             } else {
                 let sources = items.iter().map(|item| item.sample.source.clone()).collect();
                 let add = AddSamples { items };
                 let batch = Batch::new(
                     add.label(),
-                    vec![Box::new(add), Box::new(JoinLiveGroups { sources })],
+                    vec![
+                        Box::new(add),
+                        Box::new(JoinLiveGroups { sources }),
+                        Box::new(PlaceTemplateLayouts),
+                    ],
                 );
                 run(open, |file| file.execute(&batch))?
             };

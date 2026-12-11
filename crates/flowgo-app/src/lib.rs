@@ -61,6 +61,7 @@ pub mod proliferation;
 pub mod sample;
 mod session;
 pub mod tables;
+mod template_layouts;
 pub mod templates;
 
 pub use api::{Reply, dispatch};
