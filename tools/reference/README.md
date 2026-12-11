@@ -154,3 +154,22 @@ that share nothing with the medians, a Theil-Sen fit (scipy) and a Huber
 regression (scikit-learn) of every detector against the stain's detector; it
 needs `pip install scipy scikit-learn`. The output names controls as given on
 the command line and detectors only.
+
+## Gating-ML 2.0 against FlowKit
+
+`gatingml/flowkit_check.py` reads a Gating-ML document FlowGo wrote with
+[FlowKit](https://github.com/whitews/FlowKit) 1.3.2, an independent Gating-ML
+2.0 implementation, gates made-up events with it, and checks each gate's
+events against the gate's definition in data units: compensation through the
+document's `spectrumMatrix`, positions through its `flin`, `flog` and
+`logicle` transformations, and the NOT and AND gates.
+
+```sh
+FLOWGO_GATINGML_OUT=/tmp/flowgo.xml cargo test -p flowgo-wsp --test gatingml
+.venv/bin/pip install flowkit==1.3.2
+.venv/bin/python tools/reference/gatingml/flowkit_check.py /tmp/flowgo.xml
+```
+
+On 2026-12-10 every checked gate matched event for event (200,000 events).
+FlowKit's own export of the same document reads back in FlowGo with nothing
+left out.
