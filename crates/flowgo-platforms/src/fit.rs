@@ -130,7 +130,7 @@ fn sum_sq(r: &[f64]) -> f64 {
 }
 
 /// Solves `a x = b` in place (Gaussian elimination with partial pivoting).
-fn solve(a: &mut [f64], b: &mut [f64], n: usize) -> bool {
+pub(crate) fn solve(a: &mut [f64], b: &mut [f64], n: usize) -> bool {
     for col in 0..n {
         let pivot = (col..n)
             .max_by(|&x, &y| a[x * n + col].abs().total_cmp(&a[y * n + col].abs()))
