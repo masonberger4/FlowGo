@@ -59,6 +59,7 @@
 //! | `embed.list` | [`ListArgs`](crate::embed::ListArgs) | list of [`EmbedRow`](crate::embed::EmbedRow) |
 //! | `embed.remove` | [`EmbedArgs`](crate::embed::EmbedArgs) | [`GateReport`](crate::GateReport) |
 //! | `embed.status`, `embed.cancel` | none | [`EmbedStatus`](crate::embed::EmbedStatus) |
+//! | `plugins.list` | none | [`PluginList`](crate::embed::PluginList) |
 //! | `platforms.cellcycle` | [`CellCycleArgs`](crate::cellcycle::CellCycleArgs) | [`CellCycleResult`](crate::cellcycle::CellCycleResult) |
 //! | `plate.heatmap` | [`HeatmapArgs`](crate::plate::HeatmapArgs) | [`HeatmapReply`](crate::plate::HeatmapReply) |
 //! | `images.list` | [`ImageListArgs`](crate::images::ImageListArgs) | [`ImageList`](crate::images::ImageList) |
@@ -217,6 +218,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "embed.remove" => json(session.remove_embedding(&args(arguments)?)?),
         "embed.status" => json(session.embed_status()),
         "embed.cancel" => json(session.embed_cancel()),
+        "plugins.list" => json(session.plugins()),
         "platforms.cellcycle" => json(session.cell_cycle(&args(arguments)?)?),
         "plate.heatmap" => json(session.plate_heatmap(&args(arguments)?)?),
         "events.export" => json(session.export_events(&args(arguments)?)?),

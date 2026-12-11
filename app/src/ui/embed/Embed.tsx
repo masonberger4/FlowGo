@@ -2,11 +2,14 @@ import { useEffect } from "react";
 import "../../styles/cellcycle.css";
 import "../../styles/embed.css";
 import {
+  chosenPlugin,
   embedStore,
   METHOD_TITLES,
   pickInputs,
   progressShare,
+  runTitle,
   useEmbedState,
+  type EmbedStore,
   type EmbedMethod,
   type EmbedSettings,
   type EmbedState,
@@ -14,7 +17,7 @@ import {
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
 
-const METHODS: EmbedMethod[] = ["tsne", "umap", "flowsom"];
+const METHODS: EmbedMethod[] = ["tsne", "umap", "flowsom", "plugin"];
 
 /** A number box that only takes values in range. */
 function NumberSetting(props: {
@@ -50,9 +53,55 @@ function NumberSetting(props: {
   );
 }
 
+/** The plugin picker and the chosen plugin's settings. */
+function PluginSettings({ state, embed }: { state: EmbedState; embed: EmbedStore }) {
+  const off = state.running;
+  const plugins = state.plugins?.plugins ?? [];
+  const plugin = chosenPlugin(state);
+  if (plugins.length === 0) return <span className="em-none">No plugins installed</span>;
+  return (
+    <>
+      <label>
+        Plugin
+        <select aria-label="Plugin" value={state.plugin ?? ""} disabled={off} onChange={(event) => embed.pickPlugin(event.target.value)}>
+          {plugins.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+              {p.version ? ` ${p.version}` : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+      {plugin?.options.map((option) => {
+        const label = option.label ?? option.name;
+        const value = state.pluginOptions[option.name] ?? option.default;
+        const set = (text: string) => embed.change({ pluginOptions: { ...state.pluginOptions, [option.name]: text } });
+        return (
+          <label key={option.name}>
+            {label}
+            {option.choices.length > 0 ? (
+              <select aria-label={label} value={value} disabled={off} onChange={(event) => set(event.target.value)}>
+                {option.choices.map((choice) => (
+                  <option key={choice} value={choice}>
+                    {choice}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input type="text" aria-label={label} value={value} disabled={off} onChange={(event) => set(event.target.value)} />
+            )}
+          </label>
+        );
+      })}
+    </>
+  );
+}
+
 function Settings({ state, change }: { state: EmbedState; change: (patch: Partial<EmbedSettings>) => void }) {
   const off = state.running;
   switch (state.method) {
+    case "plugin":
+      return null;
     case "tsne":
       return (
         <>
@@ -111,7 +160,7 @@ function Progress({ state, cancel }: { state: EmbedState; cancel: () => void }) 
   );
 }
 
-/** t-SNE, UMAP and FlowSOM on a population, over the workbench. */
+/** t-SNE, UMAP, FlowSOM and plugins on a population, over the workbench. */
 export function Embed() {
   const store = useStore();
   const embed = embedStore(store);
@@ -133,8 +182,22 @@ export function Embed() {
   }, [embed, state.open]);
 
   if (!state.open) return null;
-  const title = METHOD_TITLES[state.method];
+  const plugin = chosenPlugin(state);
+  const isPlugin = state.method === "plugin";
+  const title = isPlugin ? (plugin?.name ?? "Plugin") : METHOD_TITLES[state.method];
   const downsamples = state.method !== "flowsom";
+  const eventsPlaceholder = isPlugin
+    ? plugin?.default_events
+      ? plugin.default_events.toLocaleString("en-US")
+      : "All"
+    : "20,000";
+  const explain = isPlugin
+    ? plugin
+      ? `${plugin.description ? `${plugin.description} ` : ""}${plugin.name} runs in its own process on the chosen parameters of ${state.populationName}, ${plugin.values === "scaled" ? "on their plot scales" : "as compensated values"}, and adds ${plugin.outputs.map((o) => o.name).join(", ")} as parameters you can plot and gate. If it fails, FlowGo says why and carries on.`
+      : `Plugins run in their own process. Put each plugin in its own folder, with a plugin.json, in ${state.plugins?.folder ?? "the plugins folder"}, then press Look again.`
+    : downsamples
+      ? `${title} maps the chosen parameters of ${state.populationName}, on their plot scales, onto new parameters you can plot and gate. Events beyond the limit are downsampled; events left out have no value.`
+      : `FlowSOM clusters every event of ${state.populationName} on the chosen parameters, on their plot scales, and adds each event's metacluster and node as parameters you can plot and gate.`;
 
   return (
     <div className="fj-veil">
@@ -161,12 +224,16 @@ export function Embed() {
                   value={method}
                   checked={method === state.method}
                   disabled={state.running}
-                  onChange={() => embed.change({ method })}
+                  onChange={() => {
+                    embed.change({ method });
+                    if (method === "plugin") embed.pickPlugin(state.plugin);
+                  }}
                 />
                 {METHOD_TITLES[method]}
               </label>
             ))}
           </div>
+          {isPlugin && <PluginSettings state={state} embed={embed} />}
           <Settings state={state} change={embed.change} />
           {downsamples && (
             <NumberSetting
@@ -174,7 +241,7 @@ export function Embed() {
               value={state.events}
               min={50}
               max={1_000_000}
-              placeholder="20,000"
+              placeholder={eventsPlaceholder}
               disabled={state.running}
               onChange={(v) => embed.change({ events: v })}
             />
@@ -214,15 +281,25 @@ export function Embed() {
           </section>
 
           <section className="em-side">
-            <p className="em-explain">
-              {downsamples
-                ? `${title} maps the chosen parameters of ${state.populationName}, on their plot scales, onto new parameters you can plot and gate. Events beyond the limit are downsampled; events left out have no value.`
-                : `FlowSOM clusters every event of ${state.populationName} on the chosen parameters, on their plot scales, and adds each event's metacluster and node as parameters you can plot and gate.`}
-            </p>
+            <p className="em-explain">{explain}</p>
+            {isPlugin && (
+              <p className="em-folder">
+                Plugins folder: <code>{state.plugins?.folder ?? ""}</code>{" "}
+                <button type="button" className="link-button" disabled={state.running} onClick={() => void embed.rescan()}>
+                  Look again
+                </button>
+              </p>
+            )}
+            {isPlugin &&
+              state.plugins?.broken.map((broken) => (
+                <p key={broken.id} className="em-problem">
+                  {broken.id}: {broken.problem}
+                </p>
+              ))}
             {state.running ? (
               <Progress state={state} cancel={() => void embed.cancel()} />
             ) : (
-              <button type="button" className="button primary" disabled={state.chosen.length === 0} onClick={() => void embed.run()}>
+              <button type="button" className="button primary" disabled={state.chosen.length === 0 || (isPlugin && plugin === null)} onClick={() => void embed.run()}>
                 Run {title} on {state.chosen.length} parameter{state.chosen.length === 1 ? "" : "s"}
               </button>
             )}
@@ -237,7 +314,7 @@ export function Embed() {
                 {state.runs.map((run) => (
                   <li key={run.id}>
                     <div>
-                      <strong>{METHOD_TITLES[run.spec.method]}</strong> {run.outputs.map((o) => o.name).join(", ")}
+                      <strong>{runTitle(state, run)}</strong> {run.outputs.map((o) => o.name).join(", ")}
                       <div className="em-summary">{run.summary}</div>
                     </div>
                     <button type="button" className="link-button" disabled={state.running} onClick={() => void embed.remove(run.id)}>
