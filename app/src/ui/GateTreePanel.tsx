@@ -2,6 +2,8 @@ import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState }
 import "../styles/panels.css";
 import type { PopulationRow } from "../engine/types";
 import { cellCycleStore } from "../state/cellCycle";
+import { kineticsStore } from "../state/kinetics";
+import { proliferationStore } from "../state/proliferation";
 import { embedStore } from "../state/embed";
 import { cellImagesStore } from "../state/cellImages";
 import { exportEvents } from "../state/exportEvents";
@@ -199,6 +201,8 @@ export function GateTreePanel() {
         { label: "Export events as CSV…", run: () => void exportEvents(store, { ...base, format: "csv" }) },
         { label: "Show cell images…", divided: true, run: () => void cellImagesStore(store).show(base) },
         { label: "Cell cycle…", run: () => void cellCycleStore(store).show(base) },
+        { label: "Proliferation…", run: () => void proliferationStore(store).show(base) },
+        { label: "Kinetics…", run: () => void kineticsStore(store).show(base) },
         { label: "t-SNE…", divided: true, run: () => void embedStore(store).show({ ...base, method: "tsne" }) },
         { label: "UMAP…", run: () => void embedStore(store).show({ ...base, method: "umap" }) },
         { label: "FlowSOM…", run: () => void embedStore(store).show({ ...base, method: "flowsom" }) },

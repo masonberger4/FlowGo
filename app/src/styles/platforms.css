@@ -1,0 +1,65 @@
+/* The proliferation and kinetics windows (ui/platforms/). They share the
+   cell cycle window's layout (cellcycle.css). */
+
+.pf-sheet {
+  --pf-gen-0: #257de0;
+  --pf-gen-1: #e0632a;
+  --pf-gen-2: #00a383;
+  --pf-gen-3: #a04fd6;
+  --pf-gen-4: #d4a20f;
+  --pf-gen-5: #d6457a;
+}
+
+.pf-swatch[data-gen="0"] { background: var(--pf-gen-0); }
+.pf-swatch[data-gen="1"] { background: var(--pf-gen-1); }
+.pf-swatch[data-gen="2"] { background: var(--pf-gen-2); }
+.pf-swatch[data-gen="3"] { background: var(--pf-gen-3); }
+.pf-swatch[data-gen="4"] { background: var(--pf-gen-4); }
+.pf-swatch[data-gen="5"] { background: var(--pf-gen-5); }
+
+.pf-sheet .cc-results {
+  width: 290px;
+  overflow-y: auto;
+}
+
+.kn-sheet {
+  --kn-line: #257de0;
+  --kn-range: rgb(0 163 131 / 16%);
+  --kn-threshold: #e0632a;
+}
+
+.kn-body {
+  flex-direction: column;
+}
+
+.kn-chart {
+  flex: 1;
+  min-height: 200px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.kn-results {
+  width: auto;
+  max-height: 40%;
+  overflow-y: auto;
+}
+
+.kn-table td,
+.kn-table th {
+  white-space: nowrap;
+}
+
+.kn-wait {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-soft);
+}
+
+.kn-remove {
+  border: none;
+  background: none;
+  color: var(--text-soft);
+  cursor: pointer;
+  font-size: 14px;
+}
