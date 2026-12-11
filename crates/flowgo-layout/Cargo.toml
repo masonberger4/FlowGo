@@ -16,9 +16,12 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "si
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 # Writes the image row by row as it is drawn.
 png = "0.18"
+# Checksums of the entries of a PowerPoint deck (already used by png).
+crc32fast = "1"
 
 [dev-dependencies]
 serde_json = "1"
+crc32fast = "1"
 
 [lints]
 workspace = true

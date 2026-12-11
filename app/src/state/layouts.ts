@@ -9,6 +9,11 @@ import { errorMessage, type ScaleRow, type TreeReply, type WorkspaceState } from
 
 import type { Store } from "./store";
 
+/** Export writes a PNG image, or a PowerPoint deck when the name ends in .pptx. */
+const PNG_FILTER = { name: "PNG image", extensions: ["png"] };
+const PPTX_FILTER = { name: "PowerPoint deck", extensions: ["pptx"] };
+const isDeck = (path: string): boolean => path.toLowerCase().endsWith(".pptx");
+
 export type YMode = "count" | "modal";
 
 /** One population of one sample, drawn on a plot. */
@@ -532,14 +537,18 @@ export class LayoutStore {
     if (!layout || !group) return;
     const { dpi, arrange, columns } = this.state;
     const path = await this.main.host.pickSavePath({
-      title: arrange === "pages" ? "Export a PNG for every sample" : "Export the batch as a PNG",
+      title: arrange === "pages" ? "Export a PNG or slide for every sample" : "Export the batch as a PNG or PowerPoint",
       defaultName: `${layout.name} ${group.name}.png`,
-      filters: [{ name: "PNG image", extensions: ["png"] }],
+      filters: [PNG_FILTER, PPTX_FILTER],
     });
     if (path === null) return;
     await this.main.perform(`Exporting ${layout.name} over ${group.name}`, async () => {
       const report = await this.main.host.call<BatchReport>("layouts.batch", { id: layout.id, group: group.id, path, dpi, arrange, columns });
-      const images = report.files.length === 1 ? "1 image" : `${report.files.length} images`;
+      const images = isDeck(path)
+        ? "1 PowerPoint deck"
+        : report.files.length === 1
+          ? "1 image"
+          : `${report.files.length} images`;
       const shown = report.files.slice(0, 3).map((file) => file.path);
       if (report.files.length > shown.length) shown.push(`and ${report.files.length - shown.length} more beside them`);
       this.main.toast("info", `Exported ${layout.name} for ${report.samples} samples of ${group.name}: ${images} at ${dpi} dpi.`, [...shown, ...report.warnings]);
@@ -556,9 +565,9 @@ export class LayoutStore {
     if (!layout) return;
     const { dpi } = this.state;
     const path = await this.main.host.pickSavePath({
-      title: "Export the layout as a PNG",
+      title: "Export the layout as a PNG or PowerPoint",
       defaultName: `${layout.name}.png`,
-      filters: [{ name: "PNG image", extensions: ["png"] }],
+      filters: [PNG_FILTER, PPTX_FILTER],
     });
     if (path === null) return;
     await this.main.perform(`Exporting ${layout.name}`, async () => {
