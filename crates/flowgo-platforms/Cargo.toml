@@ -1,6 +1,6 @@
 [package]
 name = "flowgo-platforms"
-description = "FlowGo's analysis platforms: cell cycle models fitted to DNA content histograms"
+description = "FlowGo's analysis platforms: cell cycle and proliferation models fitted to histograms"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
