@@ -543,3 +543,23 @@ export interface ExportedEvents {
   /** Samples left out, and why. */
   warnings: string[];
 }
+
+// ---- Gating-ML 2.0 (crates/flowgo-app/src/flowjo/gatingml.rs) ----
+
+export interface GatingMlExported {
+  path: string;
+  bytes: number;
+  populations: number;
+  /** One line for each population that is not in the file, with the reason. */
+  left_out: string[];
+  notes: string[];
+}
+
+export interface GatingMlImported {
+  populations: number;
+  scales: number;
+  /** One line for each gate that was not added, with the reason. */
+  left_out: string[];
+  notes: string[];
+  state: WorkspaceState;
+}

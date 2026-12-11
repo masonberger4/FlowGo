@@ -1,4 +1,5 @@
 import { useFlowJo } from "../state/flowjo";
+import { exportGatingMl, importGatingMl } from "../state/gatingml";
 import { useAppState, useStore } from "../state/store";
 import { CompButton } from "./comp/CompButton";
 import { FileIcon, FolderIcon, Mark, PlusIcon, RedoIcon, UndoIcon } from "./icons";
@@ -9,7 +10,7 @@ import { Menu } from "./Menu";
 export function TopBar() {
   const store = useStore();
   const flowjo = useFlowJo();
-  const { workspace, busy } = useAppState();
+  const { workspace, busy, focus, selected } = useAppState();
   const working = busy !== null;
 
   return (
@@ -26,6 +27,16 @@ export function TopBar() {
           { label: "Close workspace", disabled: !workspace.open, run: () => void store.closeWorkspace() },
           { label: "Open FlowJo workspace…", run: () => void flowjo.open() },
           { label: "Save for FlowJo…", disabled: !workspace.open || working, run: () => void flowjo.save() },
+          {
+            label: "Import Gating-ML gates…",
+            disabled: !workspace.open || working || (focus === null && selected.size === 0),
+            run: () => void importGatingMl(store),
+          },
+          {
+            label: "Export gates as Gating-ML…",
+            disabled: !workspace.open || working || focus === null,
+            run: () => void exportGatingMl(store),
+          },
         ]}
       />
       <div className="history" role="group" aria-label="History">

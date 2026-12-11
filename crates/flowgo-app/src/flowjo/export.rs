@@ -191,7 +191,7 @@ fn not_written(path: &Path, error: &dyn std::fmt::Display) -> AppError {
 }
 
 /// FlowJo's transform element for a scale.
-fn transform_of(scale: &Scale) -> Arc<TransformDef> {
+pub(crate) fn transform_of(scale: &Scale) -> Arc<TransformDef> {
     let wsp = scale.settings().to_wsp();
     Arc::new(TransformDef {
         element: wsp.element.to_owned(),
