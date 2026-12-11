@@ -12,6 +12,7 @@
 //!   and the ticks of every axis. The app builds it from a stored layout.
 //! * [`render`]: draws a scene to a PNG file.
 //! * [`vector`]: draws a scene to an SVG or a PDF file.
+//! * [`pptx`]: puts drawn pages on the slides of a PowerPoint deck.
 //!
 //! # Memory
 //!
@@ -28,6 +29,7 @@
 //! computer and drawing needs no font of the system.
 
 pub mod model;
+pub mod pptx;
 pub mod render;
 pub mod scene;
 mod text;

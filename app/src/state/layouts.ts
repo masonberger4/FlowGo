@@ -88,13 +88,14 @@ interface PictureHeader {
 }
 
 /** The kinds of file a layout exports as. */
-export type ExportFormat = "png" | "svg" | "pdf";
+export type ExportFormat = "png" | "svg" | "pdf" | "pptx";
 
 /** What each format is called in the save dialog, and whether it is drawn as shapes. */
 export const EXPORT_FORMATS: Record<ExportFormat, { label: string; filter: string; vector: boolean }> = {
   png: { label: "PNG", filter: "PNG image", vector: false },
   svg: { label: "SVG", filter: "SVG drawing", vector: true },
   pdf: { label: "PDF", filter: "PDF document", vector: true },
+  pptx: { label: "PowerPoint", filter: "PowerPoint deck", vector: false },
 };
 
 export interface ExportReport {
@@ -552,6 +553,8 @@ export class LayoutStore {
       title:
         format === "pdf"
           ? "Export the batch as one PDF"
+          : format === "pptx"
+            ? "Export the batch as one PowerPoint deck"
           : arrange === "pages"
             ? `Export a ${kind.label} for every sample`
             : `Export the batch as a ${kind.label}`,
@@ -567,6 +570,9 @@ export class LayoutStore {
       if (format === "pdf") {
         const pages = report.files[0]?.pages ?? 0;
         made = `a PDF of ${pages === 1 ? "1 page" : `${pages} pages`}`;
+      } else if (format === "pptx") {
+        const slides = report.files[0]?.pages ?? 0;
+        made = `a PowerPoint deck of ${slides === 1 ? "1 slide" : `${slides} slides`} at ${dpi} dpi`;
       } else {
         const noun = format === "png" ? "image" : `${kind.label} file`;
         const images = report.files.length === 1 ? `1 ${noun}` : `${report.files.length} ${noun}s`;
@@ -591,7 +597,7 @@ export class LayoutStore {
     const { dpi, format } = this.state;
     const kind = EXPORT_FORMATS[format];
     const path = await this.main.host.pickSavePath({
-      title: `Export the layout as ${format === "png" ? "a" : "an"} ${kind.label}`,
+      title: `Export the layout as ${format === "svg" ? "an SVG" : format === "pdf" ? "a PDF" : `a ${kind.label}`}`,
       defaultName: `${layout.name}.${format}`,
       filters: [{ name: kind.filter, extensions: [format] }],
     });

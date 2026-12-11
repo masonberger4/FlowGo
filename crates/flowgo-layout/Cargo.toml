@@ -18,9 +18,12 @@ ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 png = "0.18"
 # Compresses the drawing and the images of a PDF.
 flate2 = "1"
+# Checksums of the entries of a PowerPoint deck (already used by png).
+crc32fast = "1"
 
 [dev-dependencies]
 serde_json = "1"
+crc32fast = "1"
 
 [lints]
 workspace = true
