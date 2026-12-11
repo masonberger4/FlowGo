@@ -56,6 +56,7 @@ pub mod plate;
 pub mod plot;
 pub mod sample;
 mod session;
+pub mod templates;
 
 pub use api::{Reply, dispatch};
 pub use error::AppError;

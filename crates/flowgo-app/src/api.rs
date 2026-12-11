@@ -13,6 +13,8 @@
 //! | `workspace.create` | `path` | `WorkspaceState` |
 //! | `workspace.open` | `path` | `WorkspaceState` |
 //! | `workspace.close` | | `WorkspaceState` |
+//! | `templates.save` | [`SaveTemplate`](crate::templates::SaveTemplate) | [`TemplateSaved`](crate::templates::TemplateSaved) |
+//! | `templates.create` | [`CreateFromTemplate`](crate::templates::CreateFromTemplate) | [`TemplateApplied`](crate::templates::TemplateApplied) |
 //! | `recent.forget` | `path` | list of [`Recent`](crate::Recent) |
 //! | `samples.list` | | list of [`SampleRow`](crate::SampleRow) |
 //! | `samples.add` | `paths` | [`AddReport`](crate::AddReport) |
@@ -164,6 +166,8 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "workspace.create" => json(session.create_workspace(&args::<PathArgs>(arguments)?.path)?),
         "workspace.open" => json(session.open_workspace(&args::<PathArgs>(arguments)?.path)?),
         "workspace.close" => json(session.close_workspace()?),
+        "templates.save" => json(session.save_template(&args(arguments)?)?),
+        "templates.create" => json(session.create_from_template(&args(arguments)?)?),
         "recent.forget" => json(session.forget_recent(&args::<PathArgs>(arguments)?.path)),
         "samples.list" => json(session.samples()?),
         "samples.add" => json(session.add_samples(&args::<PathsArgs>(arguments)?.paths)?),
