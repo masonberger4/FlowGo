@@ -40,6 +40,7 @@
 
 pub mod analysis;
 pub mod api;
+pub mod assistant;
 pub mod auto;
 pub mod cellcycle;
 pub mod comp;

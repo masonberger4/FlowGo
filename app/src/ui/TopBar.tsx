@@ -1,3 +1,4 @@
+import { AssistantButton } from "./assistant/Assistant";
 import { useFlowJo } from "../state/flowjo";
 import { derivedStore } from "../state/derived";
 import { keywordsStore } from "../state/keywords";
@@ -83,6 +84,7 @@ export function TopBar() {
         </button>
       </div>
       <div className="topbar-space" />
+      <AssistantButton />
       <CompButton />
       <HeatmapButton />
       <LayoutsButton />

@@ -84,6 +84,11 @@
 //! | `comp.remove` | `id` | `CompReport` |
 //! | `comp.list` | | list of [`MatrixRow`](crate::comp::MatrixRow) |
 //! | `comp.get` | `id` | [`StoredMatrix`](crate::comp::StoredMatrix) |
+//! | `assistant.get` | | [`AssistantView`](crate::assistant::AssistantView) |
+//! | `assistant.set` | [`SettingsChange`](crate::assistant::SettingsChange) | `AssistantView` |
+//! | `assistant.activity` | `after` | tool calls since `after`, and the tool server's state |
+//! | `assistant.chat` | [`ChatArgs`](crate::assistant::ChatArgs) | [`ChatReply`](crate::assistant::ChatReply) |
+//! | `assistant.tools` | | the assistant's tools, as MCP lists them |
 //!
 //! Gates, scales and statistics name a parameter by its position in the
 //! sample, counted from 0, as `panel.get` lists them.
@@ -252,6 +257,11 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "comp.remove" => json(session.comp_remove(&args(arguments)?)?),
         "comp.list" => json(session.comp_list()?),
         "comp.get" => json(session.comp_get(&args(arguments)?)?),
+        "assistant.get" => json(crate::assistant::view(session)),
+        "assistant.set" => json(crate::assistant::change(session, args(arguments)?)?),
+        "assistant.activity" => json(crate::assistant::activity(session, &args(arguments)?)),
+        "assistant.chat" => json(crate::assistant::chat(session, args(arguments)?)?),
+        "assistant.tools" => json(crate::assistant::tools::mcp_list()),
         other => Err(AppError::invalid(format!("FlowGo has no command named {other}."))),
     }
 }

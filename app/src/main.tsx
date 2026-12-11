@@ -6,6 +6,7 @@ import { installStore, Store } from "./state/store";
 import { App } from "./ui/App";
 import "./styles/tokens.css";
 import "./styles/app.css";
+import "./styles/assistant.css";
 import "./styles/flowjo.css";
 import "./styles/cells.css";
 import "./styles/derived.css";

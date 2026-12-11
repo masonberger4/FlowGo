@@ -70,7 +70,11 @@ pub fn run() -> ExitCode {
                 // where it can be tried again and the reason is shown.
                 let _ = session.open_workspace(&path);
             }
-            app.manage(Arc::new(session));
+            let session = Arc::new(session);
+            // The assistant's tool server listens only while it is turned
+            // on in the Assistant settings.
+            flowgo_app::assistant::server::serve(&session);
+            app.manage(session);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![engine])

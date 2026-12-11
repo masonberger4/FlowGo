@@ -1,0 +1,68 @@
+# The Assistant
+
+FlowGo can be worked by an AI agent. Everything stays on this computer: the
+agent reaches FlowGo through a tool server on 127.0.0.1, and FlowGo reaches
+the model through an address you give it.
+
+Open it with the **Assistant** button in the top bar. Ask for work in plain
+words, such as "gate single live cells on every sample of plate 1, then make
+a table of % CD45+ per well". Each step the agent takes shows in the panel
+and happens in the workspace as an ordinary edit: it is on screen, on the
+Undo list and saved with the workspace. Steps that remove gates, replace a
+sample's gates or overwrite a file are held back until you say yes.
+
+The agent never gets events. Its tools hand out counts, statistics, names
+and ids, so a local model's context stays small.
+
+## With Hermes Agent
+
+1. In FlowGo, open **Assistant → Settings** and tick **Let agents on this
+   computer work in FlowGo**. The panel shows the lines to add to Hermes:
+
+   ```yaml
+   mcp_servers:
+     flowgo:
+       url: "http://127.0.0.1:4370/mcp"
+       headers:
+         Authorization: "Bearer <token from FlowGo>"
+       timeout: 600
+   ```
+
+   Add them to `~/.hermes/config.yaml` and run `/reload-mcp` in Hermes (or
+   restart it). `/tools` then lists FlowGo's tools. Hermes, in the terminal
+   or any of its chat platforms, can now work the workspace open in FlowGo.
+
+2. To talk to Hermes from FlowGo's panel, turn on Hermes's API server in
+   `~/.hermes/.env`:
+
+   ```sh
+   API_SERVER_ENABLED=true
+   API_SERVER_KEY=<a long random string>
+   ```
+
+   and run `hermes gateway`. In FlowGo's Assistant settings choose **An
+   agent**, keep the address `http://127.0.0.1:8642/v1` and model
+   `hermes-agent`, and paste the key. Hermes runs your model (for example
+   Qwen) and calls FlowGo's tools itself.
+
+## With a model server only
+
+Ollama, LM Studio, llama.cpp's server and vLLM all speak the same
+OpenAI-style API. Choose **A model server** in the settings, set its address
+(Ollama: `http://127.0.0.1:11434/v1`, LM Studio: `http://127.0.0.1:1234/v1`)
+and the model's name. FlowGo then sends the tools with each message and runs
+the model's tool calls itself, up to 24 rounds per message. A model with
+good tool calling of about 30B parameters or more handles multi-step plate
+work best.
+
+## For developers
+
+The engine side is `crates/flowgo-app/src/assistant`: `tools.rs` (the tool
+list, each tool one `dispatch` command), `mcp.rs` (MCP's JSON-RPC
+messages), `server.rs` (MCP over HTTP: POST `/mcp`, JSON replies, bearer
+token, refuses web-page origins and other host names), `client.rs` (the
+panel's HTTP client) and `mod.rs` (settings in `assistant.json`, the activity
+list, `assistant.chat`). The interface is `app/src/state/assistant.ts` and
+`app/src/ui/assistant/Assistant.tsx`. While the tool server is on, the
+interface asks for new steps every second and catches up with the
+workspace when there are any.

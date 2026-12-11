@@ -371,6 +371,8 @@ pub struct Session {
     pub(crate) default_scales: Mutex<HashMap<String, Scale>>,
     /// The t-SNE, UMAP or FlowSOM run in progress.
     pub(crate) jobs: crate::embed::Jobs,
+    /// The assistant's settings, activity and tool server state.
+    pub(crate) assistant: crate::assistant::AssistantState,
 }
 
 impl Session {
@@ -379,7 +381,9 @@ impl Session {
     pub fn new(config: SessionConfig) -> Session {
         let budget = MemoryBudget::new(config.memory_limit);
         let evaluations = Evaluations::new(&budget, EVALUATION_WAIT);
+        let assistant = crate::assistant::AssistantState::load(&config.data_dir);
         Session {
+            assistant,
             config,
             budget,
             open: Mutex::new(None),

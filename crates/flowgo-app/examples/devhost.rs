@@ -83,6 +83,7 @@ fn main() -> ExitCode {
         }
     };
     let session = Arc::new(Session::new(SessionConfig::under(&options.data)));
+    flowgo_app::assistant::server::serve(&session);
     let ui = Arc::new(options.ui);
     println!("FlowGo test host: http://127.0.0.1:{}", options.port);
 

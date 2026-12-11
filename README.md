@@ -69,6 +69,7 @@ four scales is not yet checked. The crate documentation says what is assumed.
 |---|---|
 | [`crates/flowgo-app`](crates/flowgo-app) | The engine behind the window, with no window in it: one open workspace, its samples, undo and redo, the event cache and the memory budget, behind one command interface (`dispatch`). A sample is stored as its path, its content identity and a few keywords, not as a copy of the file's keywords, and the samples of a plate share one stored parameter list. Also plot frames: the engine counts events into a grid and sends the grid, so a plot costs the interface 256 KiB whatever the size of the file. |
 | [`app`](app) | The interface (TypeScript, React) and, in [`app/src-tauri`](app/src-tauri), the desktop shell. Open or create a workspace, add FCS files or folders (also by dropping them on the window), a sample list that only draws the rows on screen, undo and redo from the journal, and a plot surface that paints on a 2D canvas and so needs no graphics card. The shell is thin: one window, one command that passes everything to `flowgo-app`. |
+| [Assistant](docs/assistant.md) | An AI agent that works the open workspace through FlowGo's own commands: a panel in the app, and a tool server (MCP, on this computer only) for agents such as Hermes Agent, with a local model. Its edits are ordinary edits, on the Undo list; it gets statistics, never events. |
 
 CI builds the Windows installer on every push: open the latest run of the
 `CI` workflow on GitHub and download the `FlowGo-windows-installer` artifact.
