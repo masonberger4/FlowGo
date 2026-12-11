@@ -1031,6 +1031,7 @@ dependencies = [
 name = "flowgo-layout"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "png",
  "serde",
  "serde_json",

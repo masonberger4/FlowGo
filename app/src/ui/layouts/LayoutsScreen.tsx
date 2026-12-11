@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { DPI_CHOICES, layoutStore, useLayoutState } from "../../state/layouts";
+import { DPI_CHOICES, EXPORT_FORMATS, type ExportFormat, layoutStore, useLayoutState } from "../../state/layouts";
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon, PlusIcon, WarningIcon } from "../icons";
 import { BackIcon, ExportIcon, PencilIcon } from "./icons";
@@ -11,7 +11,8 @@ const ZOOMS = [0.5, 0.75, 1, 1.5, 2];
 
 /**
  * The layouts screen: the list of layouts, the page of the one picked, and what the picked plot shows. The
- * engine draws the page, and the same drawing is what Export PNG writes.
+ * engine draws the page, and the same drawing is what Export writes, as PNG,
+ * SVG or PDF.
  */
 export function LayoutsScreen() {
   const layouts = layoutStore(useStore());
@@ -62,8 +63,18 @@ export function LayoutsScreen() {
         </div>
         <div className="layouts-space" />
         <label className="layouts-pick">
+          <span>Format</span>
+          <select aria-label="Export format" value={state.format} onChange={(event) => layouts.setFormat(event.target.value as ExportFormat)}>
+            {(Object.keys(EXPORT_FORMATS) as ExportFormat[]).map((format) => (
+              <option key={format} value={format}>
+                {EXPORT_FORMATS[format].label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="layouts-pick" title={EXPORT_FORMATS[state.format].vector ? "SVG and PDF are drawn as shapes, sharp at any size" : undefined}>
           <span>Resolution</span>
-          <select aria-label="Export resolution" value={state.dpi} onChange={(event) => layouts.setDpi(Number(event.target.value))}>
+          <select aria-label="Export resolution" disabled={EXPORT_FORMATS[state.format].vector} value={state.dpi} onChange={(event) => layouts.setDpi(Number(event.target.value))}>
             {DPI_CHOICES.map((dpi) => (
               <option key={dpi} value={dpi}>
                 {dpi} dpi
@@ -71,9 +82,9 @@ export function LayoutsScreen() {
             ))}
           </select>
         </label>
-        <button type="button" className="button primary" disabled={!layout} onClick={() => void layouts.exportPng()}>
+        <button type="button" className="button primary" disabled={!layout} onClick={() => void layouts.exportLayout()}>
           <ExportIcon />
-          <span>Export PNG</span>
+          <span>Export {EXPORT_FORMATS[state.format].label}</span>
         </button>
       </header>
       <div className="layouts-batch" role="group" aria-label="Batch">

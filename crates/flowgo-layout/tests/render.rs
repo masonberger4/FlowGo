@@ -4,8 +4,8 @@
 
 use flowgo_layout::render::{count_axis, smoothed};
 use flowgo_layout::{
-    AxisScene, Body, LayerScene, Options, PlotScene, Scene, SceneItem, TextScene, TickScene, YMode,
-    render_png, text_box_size,
+    AxisScene, Body, LayerScene, Options, PdfWriter, PlotScene, Scene, SceneItem, TextScene, TickScene,
+    YMode, render_pdf, render_png, render_svg, text_box_size,
 };
 
 fn bump(centre: f64, spread: f64, events: f64) -> Vec<u32> {
@@ -323,5 +323,99 @@ fn write_a_page_to_look_at() {
     if let Ok(path) = std::env::var("FLOWGO_LAYOUT_PNG") {
         let (file, _) = draw(&scene(), 72.0, 8 << 20);
         std::fs::write(path, file).unwrap();
+    }
+}
+
+#[test]
+fn an_svg_has_the_page_in_points_with_shapes_and_one_image_per_density() {
+    let scene = scene();
+    let mut file = Vec::new();
+    render_svg(&scene, &mut file).unwrap();
+    let svg = String::from_utf8(file).unwrap();
+    assert!(svg.starts_with("<?xml"));
+    assert!(svg.contains("width=\"612pt\" height=\"792pt\" viewBox=\"0 0 612 792\""));
+    assert!(svg.trim_end().ends_with("</svg>"));
+    // One density plot, one image; every element but the root closes itself.
+    assert_eq!(svg.matches("<image ").count(), 1);
+    let opened = svg.matches('<').count();
+    let closed = svg.matches("/>").count() + svg.matches("</svg>").count() * 2 + 1;
+    assert_eq!(opened, closed, "every tag is closed");
+    // Histograms are filled at 40% and outlined; text is shapes.
+    assert!(svg.contains("fill-opacity=\"0.4\""));
+    assert!(svg.contains("stroke-linejoin=\"round\""));
+    assert!(svg.matches("<path ").count() > 50);
+}
+
+/// The objects a PDF's cross-reference table points at, checked to start
+/// where it says.
+fn pdf_objects(pdf: &[u8]) -> usize {
+    let find = |what: &[u8]| pdf.windows(what.len()).rposition(|w| w == what).unwrap();
+    let tail = std::str::from_utf8(&pdf[find(b"startxref\n")..]).unwrap();
+    let start: usize = tail.lines().nth(1).unwrap().parse().unwrap();
+    let table = std::str::from_utf8(&pdf[start..]).unwrap();
+    assert!(table.starts_with("xref\n0 "));
+    let mut lines = table.lines().skip(1);
+    let count: usize = lines.next().unwrap()[2..].parse().unwrap();
+    lines.next();
+    for number in 1..count {
+        let offset: usize = lines.next().unwrap()[..10].parse().unwrap();
+        let head = format!("{number} 0 obj\n");
+        assert_eq!(
+            &pdf[offset..offset + head.len()],
+            head.as_bytes(),
+            "object {number}"
+        );
+    }
+    count - 1
+}
+
+#[test]
+fn a_pdf_is_well_formed_and_holds_a_page_per_scene() {
+    let scene = scene();
+    let mut file = Vec::new();
+    render_pdf(&scene, &mut file).unwrap();
+    assert!(file.starts_with(b"%PDF-1.4"));
+    assert!(file.ends_with(b"%%EOF\n"));
+    // Catalog, page tree, one image, the drawing and the page.
+    assert_eq!(pdf_objects(&file), 5);
+    let text = String::from_utf8_lossy(&file);
+    assert!(text.contains("/MediaBox [0 0 612 792]"));
+    assert!(text.contains("/ca 0.4"));
+    assert!(text.contains("/Interpolate false"));
+
+    let mut writer = PdfWriter::new(Vec::new()).unwrap();
+    for _ in 0..3 {
+        writer.page(&scene).unwrap();
+    }
+    assert_eq!(writer.pages(), 3);
+    let file = writer.finish().unwrap();
+    assert_eq!(pdf_objects(&file), 2 + 3 * 3);
+    assert!(String::from_utf8_lossy(&file).contains("/Count 3"));
+
+    assert!(PdfWriter::new(Vec::new()).unwrap().finish().is_err());
+    let huge = Scene {
+        width: 20_000.0,
+        ..scene
+    };
+    assert!(render_pdf(&huge, std::io::sink()).is_err());
+    assert!(render_svg(&huge, std::io::sink()).is_err());
+}
+
+#[test]
+fn write_vector_pages_to_look_at() {
+    if let Ok(path) = std::env::var("FLOWGO_LAYOUT_VECTOR") {
+        let scene = scene();
+        render_svg(&scene, std::fs::File::create(format!("{path}.svg")).unwrap()).unwrap();
+        render_pdf(&scene, std::fs::File::create(format!("{path}.pdf")).unwrap()).unwrap();
+        let mut file = std::fs::File::create(format!("{path}.png")).unwrap();
+        render_png(
+            &scene,
+            Options {
+                dpi: 144.0,
+                band_bytes: 8 << 20,
+            },
+            &mut file,
+        )
+        .unwrap();
     }
 }
