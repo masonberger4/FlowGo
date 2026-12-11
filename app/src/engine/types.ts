@@ -570,6 +570,7 @@ export interface TemplateCounts {
   populations: number;
   matrices: number;
   derived: number;
+  layouts: number;
 }
 
 export interface TemplateSaved {
