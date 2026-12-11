@@ -50,6 +50,7 @@ pub mod flowjo;
 pub mod gating;
 pub mod groups;
 pub mod images;
+pub mod keywords;
 pub mod layout;
 pub mod plate;
 pub mod plot;

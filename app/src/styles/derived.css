@@ -110,3 +110,58 @@
   color: var(--text);
   font-size: 13px;
 }
+
+/* The keywords dialog (src/ui/keywords) shares the derived dialog's layout. */
+
+.keywords-sheet {
+  width: min(960px, 100%);
+  height: min(620px, 100%);
+}
+
+.keywords-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.keywords-filter {
+  padding: 4px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.keywords-list tbody tr {
+  cursor: pointer;
+}
+
+.keywords-list tr.keywords-locked td {
+  color: var(--text-soft);
+  cursor: default;
+}
+
+.keywords-name {
+  white-space: nowrap;
+}
+
+.keywords-value {
+  word-break: break-all;
+}
+
+.keywords-was {
+  color: var(--text-soft);
+}
+
+.derived-form label.keywords-scope {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.derived-form label.keywords-scope input {
+  width: auto;
+}

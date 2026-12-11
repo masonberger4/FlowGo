@@ -100,7 +100,7 @@ impl Criterion {
         let found = if keyword == NAME_KEYWORD {
             Some(sample.name.as_str())
         } else {
-            sample.keywords.get(&keyword).map(String::as_str)
+            sample.value(&keyword)
         };
         // A sample without the keyword fits no rule, not even a negative
         // one: it says nothing about that keyword.
@@ -528,9 +528,9 @@ impl Session {
     pub fn group_keywords(&self) -> Result<Vec<KeywordRow>, AppError> {
         let guard = self.lock();
         let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
-        let mut values: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        let mut values: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
         for sample in open.samples.values() {
-            for (keyword, value) in &sample.keywords {
+            for (keyword, value) in sample.known_keywords() {
                 values.entry(keyword).or_default().insert(value);
             }
         }
@@ -538,7 +538,7 @@ impl Session {
         let mut rows: Vec<KeywordRow> = values
             .into_iter()
             .map(|(keyword, values)| KeywordRow {
-                keyword: keyword.to_owned(),
+                keyword,
                 values: values.len(),
             })
             .collect();
@@ -693,7 +693,7 @@ impl Session {
                 if keyword == NAME_KEYWORD {
                     Some(sample.name.as_str())
                 } else {
-                    sample.keywords.get(&keyword).map(String::as_str)
+                    sample.value(&keyword)
                 }
             })
             .filter(|value| !value.trim().is_empty())
@@ -823,6 +823,7 @@ mod tests {
             events: 1,
             panel: "p".to_owned(),
             keywords: BTreeMap::from([("$PLATEID".to_owned(), plate.to_owned())]),
+            edited: BTreeMap::new(),
         }
     }
 
