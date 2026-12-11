@@ -1,3 +1,4 @@
+import { qfacsStore } from "../../state/qfacs";
 import { heatmapStore } from "../../state/heatmap";
 import { useEffect } from "react";
 import { compStore, useCompState } from "../../state/comp";
@@ -38,6 +39,7 @@ export function CompButton() {
           // One screen at a time.
           layoutStore(store).hide();
           heatmapStore(store).hide();
+          qfacsStore(store).hide();
           comp.show();
         }
       }}

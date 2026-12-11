@@ -59,6 +59,7 @@ pub mod layout;
 pub mod plate;
 pub mod plot;
 pub mod proliferation;
+pub mod qfacs;
 pub mod sample;
 mod session;
 pub mod tables;

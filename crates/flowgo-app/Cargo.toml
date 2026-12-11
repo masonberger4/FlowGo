@@ -20,6 +20,7 @@ flowgo-journal = { path = "../flowgo-journal" }
 flowgo-layout = { path = "../flowgo-layout" }
 flowgo-platforms = { path = "../flowgo-platforms" }
 flowgo-plugin = { path = "../flowgo-plugin" }
+flowgo-qfacs = { path = "../flowgo-qfacs" }
 flowgo-table = { path = "../flowgo-table" }
 flowgo-wsp = { path = "../flowgo-wsp" }
 # The interface and the engine talk in JSON, and workspace objects owned by
