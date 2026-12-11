@@ -1,0 +1,87 @@
+/* The table editor (ui/tables/TableEditor.tsx). */
+
+.tables-sheet {
+  width: min(1200px, 100%);
+  height: min(760px, 100%);
+}
+
+.tables-body {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
+  gap: 18px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 20px 18px;
+}
+
+.tables-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.tables-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.tables-item {
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.tables-item:hover {
+  background: var(--hover, rgba(127, 127, 127, 0.12));
+}
+
+.tables-item.picked {
+  background: var(--accent-soft, rgba(80, 120, 255, 0.18));
+  font-weight: 600;
+}
+
+.tables-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.tables-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.tables-bar label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.tables-columns input:not([type="checkbox"]) {
+  width: 100%;
+}
+
+.tables-preview h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.tables-preview td {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.tables-summary th,
+.tables-summary td {
+  font-style: italic;
+}
