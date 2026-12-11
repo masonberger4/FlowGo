@@ -33,6 +33,7 @@
 //! The FlowJo file itself is never written to.
 
 mod export;
+mod gatingml;
 mod groups;
 mod import;
 mod layouts;
@@ -45,6 +46,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AppError, file_name};
 
 pub use export::{FlowJoSaveReport, SaveArgs};
+pub use gatingml::{GatingMlExportArgs, GatingMlExported, GatingMlImportArgs, GatingMlImported};
 pub use groups::{GROUP_LINK_KIND, GroupLink};
 pub use import::{
     ImportArgs, ImportReport, InspectArgs, WspGroupRow, WspPopulationRow, WspPreview, WspSampleRow,
