@@ -125,6 +125,7 @@ mod bytes;
 mod commands;
 mod error;
 mod evaluations;
+mod formula;
 mod model;
 mod source;
 mod stored;
@@ -135,8 +136,9 @@ pub use commands::{
 };
 pub use error::AnalysisError;
 pub use evaluations::{Evaluations, Held};
+pub use formula::{BoundFormula, Formula};
 pub use model::{Changes, Model, Resolved, TreeDef, Unresolved};
-pub use source::{CacheSource, gate_parameters, sample_parameters};
+pub use source::{CacheSource, DERIVED_BLOCK, gate_parameters, sample_parameters};
 pub use stored::{
     MATRIX_KIND, MatrixId, NamedRule, POPULATION_KIND, SAMPLE_MATRIX_KIND, SCALE_KIND, StoredPopulation,
     assignment_from_bytes, assignment_to_bytes, check_tree_key, created_matrices, created_populations,

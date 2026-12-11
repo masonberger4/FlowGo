@@ -443,3 +443,81 @@ fn an_edited_matrix_recomputes_only_the_gates_on_changed_outputs() {
         Err(AnalysisError::Invalid(_))
     ));
 }
+
+#[test]
+fn derived_parameters_are_computed_once_and_follow_their_inputs() {
+    use flowgo_analysis::{DERIVED_BLOCK, Formula};
+
+    let dir = TempDir::new("derived");
+    let budget = MemoryBudget::new(16 << 20);
+    let cache = EventCache::open(dir.path(), CacheConfig::default(), &budget).unwrap();
+    let id = SourceId::from_bytes([9; 16]);
+    // More than one block, and not a whole number of blocks.
+    let events = DERIVED_BLOCK * 2 + 123;
+    let column = |key: u32, values: &[f64]| {
+        let mut builder = cache
+            .builder(id, events, &[(ColumnKey::Parameter(key), ValueType::F64)])
+            .unwrap();
+        builder.push_f64(0, values).unwrap();
+        builder.finish().unwrap().remove(0)
+    };
+    let a: Vec<f64> = (0..events).map(|i| (i % 1000) as f64 * 10.0).collect();
+    let b: Vec<f64> = (0..events).map(|i| (i % 7) as f64).collect();
+    let (col_a, col_b) = (column(0, &a), column(1, &b));
+
+    let names: Vec<String> = ["A", "B", "Ratio"].iter().map(|n| (*n).to_owned()).collect();
+    let ratio = Formula::parse("[A] / [B]").unwrap().bind(&names).unwrap();
+    let mut source = CacheSource::new(id, events);
+    source.set(0, col_a.clone(), 1.0).unwrap();
+    source.set(1, col_b.clone(), 1.0).unwrap();
+    source.add_derived(&cache, 2, &ratio).unwrap();
+    let mut out = vec![0.0; usize::try_from(events).unwrap()];
+    source.read(2, 0, &mut out).unwrap();
+    for (i, got) in out.iter().enumerate() {
+        let want = if b[i] == 0.0 {
+            0.0
+        } else {
+            f64::from((a[i] / b[i]) as f32)
+        };
+        assert_eq!(*got, want, "event {i}");
+    }
+    let built = cache.stats();
+
+    // A second source finds the column in the cache.
+    let mut again = CacheSource::new(id, events);
+    again.set(0, col_a.clone(), 1.0).unwrap();
+    again.set(1, col_b.clone(), 1.0).unwrap();
+    again.add_derived(&cache, 2, &ratio).unwrap();
+    assert_eq!(again.fingerprint(2), source.fingerprint(2));
+    assert!(cache.stats().columns_reused > built.columns_reused);
+
+    // Other inputs or another formula give another column.
+    let mut rescaled = CacheSource::new(id, events);
+    rescaled.set(0, col_a.clone(), 10_000.0).unwrap();
+    rescaled.set(1, col_b.clone(), 1.0).unwrap();
+    rescaled.add_derived(&cache, 2, &ratio).unwrap();
+    assert_ne!(rescaled.fingerprint(2), source.fingerprint(2));
+    let product = Formula::parse("[A] * [B]").unwrap().bind(&names).unwrap();
+    again.add_derived(&cache, 2, &product).unwrap();
+    assert_ne!(again.fingerprint(2), source.fingerprint(2));
+    again.read(2, 5, &mut out[..1]).unwrap();
+    assert_eq!(out[0], a[5] * b[5]);
+
+    // A derived parameter of a derived parameter.
+    let names: Vec<String> = ["A", "B", "Ratio", "Twice"]
+        .iter()
+        .map(|n| (*n).to_owned())
+        .collect();
+    let twice = Formula::parse("2 * [Ratio]").unwrap().bind(&names).unwrap();
+    source.add_derived(&cache, 3, &twice).unwrap();
+    source.read(3, 3, &mut out[..1]).unwrap();
+    assert_eq!(out[0], 2.0 * f64::from((a[3] / b[3]) as f32));
+
+    // An input that is not loaded is an error.
+    let mut bare = CacheSource::new(id, events);
+    bare.set(0, col_a, 1.0).unwrap();
+    assert!(matches!(
+        bare.add_derived(&cache, 2, &ratio),
+        Err(AnalysisError::Invalid(_))
+    ));
+}

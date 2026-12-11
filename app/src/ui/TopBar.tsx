@@ -1,4 +1,5 @@
 import { useFlowJo } from "../state/flowjo";
+import { derivedStore } from "../state/derived";
 import { exportGatingMl, importGatingMl } from "../state/gatingml";
 import { useAppState, useStore } from "../state/store";
 import { CompButton } from "./comp/CompButton";
@@ -27,6 +28,11 @@ export function TopBar() {
           { label: "Close workspace", disabled: !workspace.open, run: () => void store.closeWorkspace() },
           { label: "Open FlowJo workspace…", run: () => void flowjo.open() },
           { label: "Save for FlowJo…", disabled: !workspace.open || working, run: () => void flowjo.save() },
+          {
+            label: "Derived parameters…",
+            disabled: !workspace.open || working,
+            run: () => derivedStore(store).show(),
+          },
           {
             label: "Import Gating-ML gates…",
             disabled: !workspace.open || working || (focus === null && selected.size === 0),
