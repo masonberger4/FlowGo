@@ -90,6 +90,11 @@ impl CacheSource {
         Ok(())
     }
 
+    /// The data set the columns are of.
+    pub fn source_id(&self) -> SourceId {
+        self.source
+    }
+
     /// Whether the parameter at `parameter` can be read.
     pub fn has(&self, parameter: ParameterId) -> bool {
         self.slots.get(parameter).is_some_and(Option::is_some)

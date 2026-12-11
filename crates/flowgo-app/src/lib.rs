@@ -42,6 +42,7 @@ pub mod auto;
 pub mod cellcycle;
 pub mod comp;
 pub mod derived;
+pub mod embed;
 mod error;
 pub mod export;
 pub mod fit;
