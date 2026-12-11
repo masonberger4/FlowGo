@@ -64,6 +64,7 @@ export interface MemoryReport {
 export interface AppInfo {
   version: string;
   workspace_extension: string;
+  template_extension: string;
   cache_dir: string;
   memory: MemoryReport;
   recent: Recent[];
@@ -561,5 +562,22 @@ export interface GatingMlImported {
   /** One line for each gate that was not added, with the reason. */
   left_out: string[];
   notes: string[];
+  state: WorkspaceState;
+}
+
+export interface TemplateCounts {
+  groups: number;
+  populations: number;
+  matrices: number;
+  derived: number;
+}
+
+export interface TemplateSaved {
+  path: string;
+  counts: TemplateCounts;
+}
+
+export interface TemplateApplied {
+  counts: TemplateCounts;
   state: WorkspaceState;
 }

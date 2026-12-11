@@ -1,4 +1,5 @@
-//! Layouts: pages of plots and overlays, and their export to PNG.
+//! Layouts: pages of plots and overlays, and their export to PNG, SVG and
+//! PDF.
 //!
 //! A layout is stored in the journal under [`LAYOUT_KIND`] as one small
 //! JSON object ([`LayoutRecord`]), so creating, changing and removing one
@@ -10,7 +11,10 @@
 //! through the event cache, so a page of many overlays holds only the bins
 //! of its layers, a few kilobytes each, whatever the size of the samples.
 //! The image is written band by band, so its resolution does not change the
-//! memory an export takes either.
+//! memory an export takes either. The file's extension picks its format:
+//! `.png`, or `.svg` and `.pdf`, whose lines and text are shapes that stay
+//! sharp at any size. A batch to `.pdf` is one file with a page per sample
+//! (or per sheet of tiles).
 //!
 //! A layer whose sample, population or parameter is gone does not stop the
 //! page: the rest is drawn and the reply lists what was left out.
@@ -33,9 +37,10 @@ use flowgo_journal::{CommandError, Edit, Effect, Step};
 use flowgo_layout::model::parse_color;
 use flowgo_layout::pptx::{Deck, PptxError};
 use flowgo_layout::render::{MAX_PIXELS, below_box};
+use flowgo_layout::vector::MAX_POINTS;
 use flowgo_layout::{
-    AxisScene, Body, ItemKind, LayerScene, LayoutRecord, Options, PlotItem, PlotScene, RenderError, Rendered,
-    Scene, SceneItem, TextScene, TickScene, render_png, text_box_size,
+    AxisScene, Body, ItemKind, LayerScene, LayoutRecord, Options, PdfWriter, PlotItem, PlotScene,
+    RenderError, Scene, SceneItem, TextScene, TickScene, render_pdf, render_png, render_svg, text_box_size,
 };
 use serde::{Deserialize, Serialize};
 
@@ -131,13 +136,39 @@ pub struct RenderArgs {
 pub struct ExportArgs {
     /// The layout.
     pub id: u64,
-    /// The file to write. `.png` is added when it has no extension. A
-    /// name ending in `.pptx` writes a PowerPoint deck with the page on
-    /// its one slide.
+    /// The file to write: `.png`, `.svg`, `.pdf` or `.pptx` (a PowerPoint
+    /// deck of one slide). `.png` is added when it has no extension.
     pub path: PathBuf,
-    /// Dots per inch, 36 to 1200. 300 when left out.
+    /// Dots per inch of a PNG, 36 to 1200. 300 when left out.
     #[serde(default)]
     pub dpi: Option<f64>,
+}
+
+/// The kind of file a layout is exported as, from its extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    /// An image of pixels.
+    Png,
+    /// A vector drawing for the web and drawing programs.
+    Svg,
+    /// A vector document; a batch puts every page in one file.
+    Pdf,
+    /// A PowerPoint deck of PNG pictures, a slide per page; a batch puts
+    /// every page in one file.
+    Pptx,
+}
+
+impl ExportFormat {
+    /// Whether the file is shapes, sized in points, not pixels.
+    fn vector(self) -> bool {
+        matches!(self, ExportFormat::Svg | ExportFormat::Pdf)
+    }
+
+    /// Whether a batch puts every page in one file.
+    fn one_file(self) -> bool {
+        matches!(self, ExportFormat::Pdf | ExportFormat::Pptx)
+    }
 }
 
 /// The reply of `layouts.export`.
@@ -145,9 +176,11 @@ pub struct ExportArgs {
 pub struct ExportReport {
     /// The file written.
     pub path: PathBuf,
-    /// The image's width in pixels.
+    /// The file's format.
+    pub format: ExportFormat,
+    /// The image's width: pixels for a PNG, points for SVG and PDF.
     pub width: u32,
-    /// The image's height in pixels.
+    /// The image's height, in the same unit as the width.
     pub height: u32,
     /// The file's size in bytes.
     pub bytes: u64,
@@ -174,10 +207,10 @@ pub struct BatchArgs {
     pub id: u64,
     /// The group whose samples the layout is repeated over.
     pub group: u64,
-    /// The file to write. With more than one image, each gets this name
-    /// with a number (and, for pages, the sample's name) before `.png`.
-    /// A name ending in `.pptx` writes one PowerPoint deck instead, with
-    /// a slide per page or per sheet of tiles.
+    /// The file to write: `.png`, `.svg`, `.pdf` or `.pptx`. A PDF holds
+    /// every page in this one file, and a PowerPoint deck a slide per page. With more than one PNG or SVG image, each gets
+    /// this name with a number (and, for pages, the sample's name) before
+    /// the extension.
     pub path: PathBuf,
     /// Dots per inch, 36 to 1200. 300 when left out.
     #[serde(default)]
@@ -196,10 +229,13 @@ pub struct BatchArgs {
 pub struct BatchFile {
     /// The file.
     pub path: PathBuf,
-    /// Its width in pixels.
+    /// Its width: pixels for a PNG, points for SVG and PDF (of the first
+    /// page).
     pub width: u32,
-    /// Its height in pixels.
+    /// Its height, in the same unit as the width.
     pub height: u32,
+    /// Its pages: 1, or for a PDF the pages it holds.
+    pub pages: usize,
     /// Its size in bytes.
     pub bytes: u64,
 }
@@ -207,6 +243,8 @@ pub struct BatchFile {
 /// The reply of `layouts.batch`.
 #[derive(Debug, Clone, Serialize)]
 pub struct BatchReport {
+    /// The files' format.
+    pub format: ExportFormat,
     /// The images written, in the order of the samples.
     pub files: Vec<BatchFile>,
     /// How many samples were drawn.
@@ -352,7 +390,7 @@ fn checked_dpi(dpi: Option<f64>) -> Result<f64, AppError> {
     }
 }
 
-fn checked_path(path: &Path) -> Result<PathBuf, AppError> {
+fn checked_path(path: &Path) -> Result<(PathBuf, ExportFormat), AppError> {
     let mut path = path.to_path_buf();
     if path.as_os_str().is_empty() {
         return Err(AppError::invalid("The image needs a file name."));
@@ -360,34 +398,50 @@ fn checked_path(path: &Path) -> Result<PathBuf, AppError> {
     if path.extension().is_none() {
         path.set_extension("png");
     }
-    Ok(path)
+    let extension = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let format = match extension.as_str() {
+        "png" => ExportFormat::Png,
+        "svg" => ExportFormat::Svg,
+        "pdf" => ExportFormat::Pdf,
+        "pptx" => ExportFormat::Pptx,
+        _ => {
+            return Err(AppError::invalid(format!(
+                "FlowGo exports a layout as .png, .svg, .pdf or .pptx, not .{extension}."
+            )));
+        }
+    };
+    Ok((path, format))
 }
 
-/// Writes a scene to a PNG file and gives the image's size and the file's.
-///
-/// The image is written beside the target and moved into place when it is
-/// complete, so a failed export never leaves half a file under the name
-/// asked for.
-fn write_png(scene: &Scene, dpi: f64, path: &Path) -> Result<(Rendered, u64), AppError> {
+/// The part file beside `path` that an export writes before it is moved
+/// into place.
+fn part_of(path: &Path) -> PathBuf {
     let mut part = path.to_path_buf().into_os_string();
     part.push(".part");
-    let part = PathBuf::from(part);
-    let io = |error: std::io::Error| {
-        AppError::new("io", format!("{} could not be written: {error}.", path.display()))
-    };
-    let written = (|| -> Result<Rendered, AppError> {
-        let mut out = BufWriter::new(File::create(&part).map_err(io)?);
-        let done = render_png(
-            scene,
-            Options {
-                dpi,
-                band_bytes: BAND_BYTES,
-            },
-            &mut out,
-        )
-        .map_err(render_error)?;
-        out.flush().map_err(io)?;
-        out.get_ref().sync_all().map_err(io)?;
+    PathBuf::from(part)
+}
+
+fn io_error(path: &Path) -> impl Fn(std::io::Error) -> AppError + '_ {
+    move |error| AppError::new("io", format!("{} could not be written: {error}.", path.display()))
+}
+
+/// Writes a file with `write` beside the target and moves it into place
+/// when it is complete, so a failed export never leaves half a file under
+/// the name asked for. Gives `write`'s result and the file's size.
+fn write_whole<T>(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> Result<T, AppError>,
+) -> Result<(T, u64), AppError> {
+    let part = part_of(path);
+    let io = io_error(path);
+    let written = (|| -> Result<T, AppError> {
+        let mut out = BufWriter::new(File::create(&part).map_err(&io)?);
+        let done = write(&mut out)?;
+        out.flush().map_err(&io)?;
+        out.get_ref().sync_all().map_err(&io)?;
         Ok(done)
     })();
     let done = match written {
@@ -402,6 +456,251 @@ fn write_png(scene: &Scene, dpi: f64, path: &Path) -> Result<(Rendered, u64), Ap
         return Err(io(error));
     }
     Ok((done, fs::metadata(path).map_or(0, |meta| meta.len())))
+}
+
+/// A page's size in whole points.
+fn points(scene: &Scene) -> (u32, u32) {
+    (scene.width.round() as u32, scene.height.round() as u32)
+}
+
+/// Writes a scene to a file of `format` and gives its width and height
+/// (pixels, or points for a vector file) and the file's size.
+fn write_image(
+    scene: &Scene,
+    dpi: f64,
+    format: ExportFormat,
+    path: &Path,
+    name: &str,
+) -> Result<(u32, u32, u64), AppError> {
+    let ((width, height), bytes) = write_whole(path, |out| match format {
+        ExportFormat::Png => render_png(
+            scene,
+            Options {
+                dpi,
+                band_bytes: BAND_BYTES,
+            },
+            out,
+        )
+        .map(|done| (done.width, done.height))
+        .map_err(render_error),
+        ExportFormat::Svg => render_svg(scene, out)
+            .map(|()| points(scene))
+            .map_err(render_error),
+        ExportFormat::Pdf => render_pdf(scene, out)
+            .map(|()| points(scene))
+            .map_err(render_error),
+        ExportFormat::Pptx => {
+            let mut deck = Deck::new(&mut *out, scene.width, scene.height).map_err(deck_error)?;
+            let slide = deck
+                .add(
+                    scene,
+                    Options {
+                        dpi,
+                        band_bytes: BAND_BYTES,
+                    },
+                    name,
+                )
+                .map_err(deck_error)?;
+            deck.finish().map_err(deck_error)?;
+            Ok((slide.rendered.width, slide.rendered.height))
+        }
+    })?;
+    Ok((width, height, bytes))
+}
+
+fn deck_error(error: PptxError) -> AppError {
+    match error {
+        PptxError::Render(error) => render_error(error),
+        PptxError::Io(error) => AppError::new("io", format!("The deck could not be written: {error}.")),
+        PptxError::TooLarge(why) => AppError::invalid(why),
+    }
+}
+
+/// Where a batch's pages go: a file each, or the pages of one PDF or
+/// PowerPoint deck.
+enum BatchOut {
+    Files {
+        dpi: f64,
+        format: ExportFormat,
+        files: Vec<BatchFile>,
+    },
+    Pdf {
+        path: PathBuf,
+        writer: Option<Box<PdfWriter<BufWriter<File>>>>,
+        size: (u32, u32),
+    },
+    Deck {
+        path: PathBuf,
+        dpi: f64,
+        deck: Option<Box<Deck<BufWriter<File>>>>,
+        size: (u32, u32),
+    },
+}
+
+impl BatchOut {
+    fn new(dpi: f64, format: ExportFormat, path: &Path) -> BatchOut {
+        match format {
+            ExportFormat::Pdf => BatchOut::Pdf {
+                path: path.to_path_buf(),
+                writer: None,
+                size: (0, 0),
+            },
+            ExportFormat::Pptx => BatchOut::Deck {
+                path: path.to_path_buf(),
+                dpi,
+                deck: None,
+                size: (0, 0),
+            },
+            _ => BatchOut::Files {
+                dpi,
+                format,
+                files: Vec::new(),
+            },
+        }
+    }
+
+    /// Writes one page, to `path` when each page is its own file. `name`
+    /// is a slide's alternative text.
+    fn page(&mut self, scene: &Scene, path: PathBuf, name: &str) -> Result<(), AppError> {
+        match self {
+            BatchOut::Files { dpi, format, files } => {
+                let (width, height, bytes) = write_image(scene, *dpi, *format, &path, name)?;
+                files.push(BatchFile {
+                    path,
+                    width,
+                    height,
+                    pages: 1,
+                    bytes,
+                });
+                Ok(())
+            }
+            BatchOut::Pdf { path, writer, size } => {
+                if writer.is_none() {
+                    let file = File::create(part_of(path)).map_err(io_error(path))?;
+                    *writer = Some(Box::new(
+                        PdfWriter::new(BufWriter::new(file)).map_err(render_error)?,
+                    ));
+                    *size = points(scene);
+                }
+                match writer.as_mut() {
+                    Some(writer) => writer.page(scene).map_err(render_error),
+                    None => Ok(()),
+                }
+            }
+            BatchOut::Deck {
+                path,
+                dpi,
+                deck,
+                size,
+            } => {
+                let deck = match deck {
+                    Some(deck) => deck,
+                    None => {
+                        let file = File::create(part_of(path)).map_err(io_error(path))?;
+                        deck.insert(Box::new(
+                            Deck::new(BufWriter::new(file), scene.width, scene.height).map_err(deck_error)?,
+                        ))
+                    }
+                };
+                let slide = deck
+                    .add(
+                        scene,
+                        Options {
+                            dpi: *dpi,
+                            band_bytes: BAND_BYTES,
+                        },
+                        name,
+                    )
+                    .map_err(deck_error)?;
+                if *size == (0, 0) {
+                    *size = (slide.rendered.width, slide.rendered.height);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Ends the batch and gives the files written.
+    fn finish(self) -> Result<Vec<BatchFile>, AppError> {
+        match self {
+            BatchOut::Files { files, .. } => Ok(files),
+            BatchOut::Pdf { path, writer, size } => {
+                let Some(writer) = writer else {
+                    return Ok(Vec::new());
+                };
+                let part = part_of(&path);
+                let io = io_error(&path);
+                let pages = writer.pages();
+                let finished = writer
+                    .finish()
+                    .map_err(render_error)
+                    .and_then(|out| out.into_inner().map_err(|error| io(error.into_error())))
+                    .and_then(|file| file.sync_all().map_err(&io))
+                    .and_then(|()| fs::rename(&part, &path).map_err(&io));
+                if let Err(error) = finished {
+                    let _ = fs::remove_file(&part);
+                    return Err(error);
+                }
+                let bytes = fs::metadata(&path).map_or(0, |meta| meta.len());
+                Ok(vec![BatchFile {
+                    bytes,
+                    path: path.clone(),
+                    width: size.0,
+                    height: size.1,
+                    pages,
+                }])
+            }
+            BatchOut::Deck { path, deck, size, .. } => {
+                let Some(deck) = deck else {
+                    return Ok(Vec::new());
+                };
+                let part = part_of(&path);
+                let io = io_error(&path);
+                let pages = deck.slides();
+                let finished = deck
+                    .finish()
+                    .map_err(deck_error)
+                    .and_then(|out| out.into_inner().map_err(|error| io(error.into_error())))
+                    .and_then(|file| file.sync_all().map_err(&io))
+                    .and_then(|()| fs::rename(&part, &path).map_err(&io));
+                if let Err(error) = finished {
+                    let _ = fs::remove_file(&part);
+                    return Err(error);
+                }
+                let bytes = fs::metadata(&path).map_or(0, |meta| meta.len());
+                Ok(vec![BatchFile {
+                    bytes,
+                    path: path.clone(),
+                    width: size.0,
+                    height: size.1,
+                    pages,
+                }])
+            }
+        }
+    }
+
+    /// Takes away a PDF or deck begun but not finished.
+    fn abandon(self) {
+        match self {
+            BatchOut::Pdf {
+                path,
+                writer: Some(writer),
+                ..
+            } => {
+                drop(writer);
+                let _ = fs::remove_file(part_of(&path));
+            }
+            BatchOut::Deck {
+                path,
+                deck: Some(deck),
+                ..
+            } => {
+                drop(deck);
+                let _ = fs::remove_file(part_of(&path));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Every layout of the workspace by id.
@@ -464,107 +763,6 @@ fn checked(mut record: LayoutRecord) -> Result<LayoutRecord, AppError> {
     record.name = record.name.trim().to_owned();
     record.check().map_err(|error| AppError::invalid(error.0))?;
     Ok(record)
-}
-
-/// Whether a path names a PowerPoint deck rather than a PNG image.
-fn is_deck(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("pptx"))
-}
-
-fn deck_error(error: PptxError) -> AppError {
-    match error {
-        PptxError::Render(error) => render_error(error),
-        PptxError::Io(error) => AppError::new("io", format!("The deck could not be written: {error}.")),
-        PptxError::TooLarge(why) => AppError::invalid(why),
-    }
-}
-
-/// A PowerPoint deck being written beside its target, moved into place by
-/// [`DeckFile::finish`], so a failed export never leaves half a file under
-/// the name asked for. The deck starts with its first page, whose size
-/// becomes the slides' size.
-struct DeckFile {
-    path: PathBuf,
-    part: PathBuf,
-    deck: Option<Deck<BufWriter<File>>>,
-    first: Option<Rendered>,
-}
-
-impl DeckFile {
-    fn new(path: &Path) -> DeckFile {
-        let mut part = path.to_path_buf().into_os_string();
-        part.push(".part");
-        DeckFile {
-            path: path.to_path_buf(),
-            part: PathBuf::from(part),
-            deck: None,
-            first: None,
-        }
-    }
-
-    fn add(&mut self, scene: &Scene, dpi: f64, name: &str) -> Result<(), AppError> {
-        let deck = match &mut self.deck {
-            Some(deck) => deck,
-            None => {
-                let file = File::create(&self.part).map_err(|error| {
-                    AppError::new(
-                        "io",
-                        format!("{} could not be written: {error}.", self.path.display()),
-                    )
-                })?;
-                self.deck
-                    .insert(Deck::new(BufWriter::new(file), scene.width, scene.height).map_err(deck_error)?)
-            }
-        };
-        let slide = deck
-            .add(
-                scene,
-                Options {
-                    dpi,
-                    band_bytes: BAND_BYTES,
-                },
-                name,
-            )
-            .map_err(deck_error)?;
-        self.first.get_or_insert(slide.rendered);
-        Ok(())
-    }
-
-    /// Closes the deck and moves it into place: the first slide's picture
-    /// size and the file's size.
-    fn finish(mut self) -> Result<(Rendered, u64), AppError> {
-        let (Some(deck), Some(first)) = (self.deck.take(), self.first) else {
-            return Err(AppError::invalid("The deck has no page to put on a slide."));
-        };
-        let io = |error: std::io::Error| {
-            AppError::new(
-                "io",
-                format!("{} could not be written: {error}.", self.path.display()),
-            )
-        };
-        let written = (|| -> Result<(), AppError> {
-            let out = deck.finish().map_err(deck_error)?;
-            let file = out.into_inner().map_err(|error| io(error.into_error()))?;
-            file.sync_all().map_err(io)?;
-            drop(file);
-            fs::rename(&self.part, &self.path).map_err(io)
-        })();
-        if let Err(error) = written {
-            let _ = fs::remove_file(&self.part);
-            return Err(error);
-        }
-        Ok((first, fs::metadata(&self.path).map_or(0, |meta| meta.len())))
-    }
-}
-
-impl Drop for DeckFile {
-    fn drop(&mut self) {
-        // Still holding the deck means it was never finished.
-        if self.deck.take().is_some() {
-            let _ = fs::remove_file(&self.part);
-        }
-    }
 }
 
 fn render_error(error: RenderError) -> AppError {
@@ -923,24 +1121,19 @@ impl Session {
         })
     }
 
-    /// Writes a layout to a PNG file.
+    /// Writes a layout to a PNG, SVG or PDF file.
     pub fn export_layout(&self, arguments: &ExportArgs) -> Result<ExportReport, AppError> {
         let layout = self.layout(arguments.id)?;
         let dpi = checked_dpi(arguments.dpi)?;
-        let path = checked_path(&arguments.path)?;
+        let (path, format) = checked_path(&arguments.path)?;
         let (scene, warnings) = self.layout_scene(&layout);
-        let (done, bytes) = if is_deck(&path) {
-            let mut deck = DeckFile::new(&path);
-            deck.add(&scene, dpi, &layout.name)?;
-            deck.finish()?
-        } else {
-            write_png(&scene, dpi, &path)?
-        };
+        let (width, height, bytes) = write_image(&scene, dpi, format, &path, &layout.name)?;
         Ok(ExportReport {
             bytes,
             path,
-            width: done.width,
-            height: done.height,
+            format,
+            width,
+            height,
             warnings,
         })
     }
@@ -997,7 +1190,8 @@ impl Session {
     }
 
     /// Repeats a layout over the samples of a group and writes the result
-    /// as PNG files: a page per sample, or sheets of tiles.
+    /// as PNG or SVG files, or as the pages of one PDF: a page per sample,
+    /// or sheets of tiles.
     ///
     /// One page (or one sheet) is counted, drawn and written before the
     /// next is begun, so the batch takes the memory of its largest image's
@@ -1005,7 +1199,7 @@ impl Session {
     pub fn batch_layout(&self, arguments: &BatchArgs) -> Result<BatchReport, AppError> {
         let layout = self.layout(arguments.id)?;
         let dpi = checked_dpi(arguments.dpi)?;
-        let path = checked_path(&arguments.path)?;
+        let (path, format) = checked_path(&arguments.path)?;
         let columns = arguments.columns.unwrap_or(1);
         if !(1..=24).contains(&columns) {
             return Err(AppError::invalid("A grid has 1 to 24 tiles in a row."));
@@ -1039,21 +1233,7 @@ impl Session {
                 }
             }
         };
-        let mut files = Vec::new();
-        let mut deck = is_deck(&path).then(|| DeckFile::new(&path));
-        let mut file = |scene: &Scene, path: PathBuf, name: &str| -> Result<(), AppError> {
-            if let Some(deck) = &mut deck {
-                return deck.add(scene, dpi, name);
-            }
-            let (done, bytes) = write_png(scene, dpi, &path)?;
-            files.push(BatchFile {
-                path,
-                width: done.width,
-                height: done.height,
-                bytes,
-            });
-            Ok(())
-        };
+        let mut out = BatchOut::new(dpi, format, &path);
         let mut page_of = |sample: u64| -> Result<(String, Scene), AppError> {
             let target = self.sampled(sample)?;
             let (page, missing) = self.iterated(&layout, &target, &mut templates);
@@ -1064,62 +1244,65 @@ impl Session {
         };
         let digits = group.members.len().to_string().len();
 
-        match arguments.arrange {
-            Arrange::Pages => {
-                for (at, sample) in group.members.iter().enumerate() {
-                    let (name, scene) = page_of(*sample)?;
-                    let suffix = format!("{:0digits$}-{}", at + 1, file_part(&name));
-                    file(&scene, numbered(&path, suffix.trim_end_matches('-')), &name)?;
-                }
-            }
-            Arrange::Grid => {
-                // The tile is measured on the first sample's page; every
-                // page has the same items in the same places.
-                let (_, first) = page_of(group.members[0])?;
-                let [left, top, right, bottom] = extent(&first)
-                    .ok_or_else(|| AppError::invalid("The layout has nothing on its page to draw."))?;
-                drop(first);
-                let (tile_width, tile_height) = (right - left, bottom - top);
-                let rows_per_sheet =
-                    ((f64::from(MAX_PIXELS) * 72.0 / dpi / tile_height).floor() as usize).max(1);
-                let per_sheet = rows_per_sheet * columns as usize;
-                let sheets = group.members.len().div_ceil(per_sheet);
-                for (sheet, members) in group.members.chunks(per_sheet).enumerate() {
-                    let rows = members.len().div_ceil(columns as usize);
-                    let mut scene = Scene {
-                        width: tile_width * f64::from(columns.min(members.len() as u32)),
-                        height: tile_height * rows as f64,
-                        items: Vec::new(),
-                    };
-                    for (at, sample) in members.iter().enumerate() {
-                        let (_, page) = page_of(*sample)?;
-                        let (column, row) = (at % columns as usize, at / columns as usize);
-                        scene.items.extend(moved(
-                            page.items,
-                            tile_width * column as f64 - left,
-                            tile_height * row as f64 - top,
-                        ));
+        let mut drawn = || -> Result<(), AppError> {
+            match arguments.arrange {
+                Arrange::Pages => {
+                    for (at, sample) in group.members.iter().enumerate() {
+                        let (name, scene) = page_of(*sample)?;
+                        let suffix = format!("{:0digits$}-{}", at + 1, file_part(&name));
+                        out.page(&scene, numbered(&path, suffix.trim_end_matches('-')), &name)?;
                     }
-                    let target = if sheets == 1 {
-                        path.clone()
+                }
+                Arrange::Grid => {
+                    // The tile is measured on the first sample's page; every
+                    // page has the same items in the same places.
+                    let (_, first) = page_of(group.members[0])?;
+                    let [left, top, right, bottom] = extent(&first)
+                        .ok_or_else(|| AppError::invalid("The layout has nothing on its page to draw."))?;
+                    drop(first);
+                    let (tile_width, tile_height) = (right - left, bottom - top);
+                    let tallest = if format.vector() {
+                        MAX_POINTS
                     } else {
-                        numbered(&path, &format!("{:0w$}", sheet + 1, w = sheets.to_string().len()))
+                        f64::from(MAX_PIXELS) * 72.0 / dpi
                     };
-                    file(&scene, target, &format!("Sheet {}", sheet + 1))?;
+                    let rows_per_sheet = ((tallest / tile_height).floor() as usize).max(1);
+                    let per_sheet = rows_per_sheet * columns as usize;
+                    let sheets = group.members.len().div_ceil(per_sheet);
+                    for (sheet, members) in group.members.chunks(per_sheet).enumerate() {
+                        let rows = members.len().div_ceil(columns as usize);
+                        let mut scene = Scene {
+                            width: tile_width * f64::from(columns.min(members.len() as u32)),
+                            height: tile_height * rows as f64,
+                            items: Vec::new(),
+                        };
+                        for (at, sample) in members.iter().enumerate() {
+                            let (_, page) = page_of(*sample)?;
+                            let (column, row) = (at % columns as usize, at / columns as usize);
+                            scene.items.extend(moved(
+                                page.items,
+                                tile_width * column as f64 - left,
+                                tile_height * row as f64 - top,
+                            ));
+                        }
+                        let target = if sheets == 1 || format.one_file() {
+                            path.clone()
+                        } else {
+                            numbered(&path, &format!("{:0w$}", sheet + 1, w = sheets.to_string().len()))
+                        };
+                        out.page(&scene, target, &format!("Sheet {}", sheet + 1))?;
+                    }
                 }
             }
-        }
-        if let Some(deck) = deck {
-            let (first, bytes) = deck.finish()?;
-            files.push(BatchFile {
-                path: path.clone(),
-                width: first.width,
-                height: first.height,
-                bytes,
-            });
+            Ok(())
+        };
+        if let Err(error) = drawn() {
+            out.abandon();
+            return Err(error);
         }
         Ok(BatchReport {
-            files,
+            format,
+            files: out.finish()?,
             samples: group.members.len(),
             warnings,
         })

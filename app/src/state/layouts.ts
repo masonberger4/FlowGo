@@ -9,11 +9,6 @@ import { errorMessage, type ScaleRow, type TreeReply, type WorkspaceState } from
 
 import type { Store } from "./store";
 
-/** Export writes a PNG image, or a PowerPoint deck when the name ends in .pptx. */
-const PNG_FILTER = { name: "PNG image", extensions: ["png"] };
-const PPTX_FILTER = { name: "PowerPoint deck", extensions: ["pptx"] };
-const isDeck = (path: string): boolean => path.toLowerCase().endsWith(".pptx");
-
 export type YMode = "count" | "modal";
 
 /** One population of one sample, drawn on a plot. */
@@ -92,8 +87,21 @@ interface PictureHeader {
   warnings: string[];
 }
 
+/** The kinds of file a layout exports as. */
+export type ExportFormat = "png" | "svg" | "pdf" | "pptx";
+
+/** What each format is called in the save dialog, and whether it is drawn as shapes. */
+export const EXPORT_FORMATS: Record<ExportFormat, { label: string; filter: string; vector: boolean }> = {
+  png: { label: "PNG", filter: "PNG image", vector: false },
+  svg: { label: "SVG", filter: "SVG drawing", vector: true },
+  pdf: { label: "PDF", filter: "PDF document", vector: true },
+  pptx: { label: "PowerPoint", filter: "PowerPoint deck", vector: false },
+};
+
 export interface ExportReport {
   path: string;
+  format: ExportFormat;
+  /** Pixels for a PNG, points for SVG and PDF. */
   width: number;
   height: number;
   bytes: number;
@@ -103,7 +111,8 @@ export interface ExportReport {
 export type Arrange = "pages" | "grid";
 
 export interface BatchReport {
-  files: { path: string; width: number; height: number; bytes: number }[];
+  format: ExportFormat;
+  files: { path: string; width: number; height: number; pages: number; bytes: number }[];
   samples: number;
   warnings: string[];
 }
@@ -136,6 +145,8 @@ export interface LayoutState {
   drawing: boolean;
   /** Dots per inch of the exported image. */
   dpi: number;
+  /** The kind of file Export writes. */
+  format: ExportFormat;
   /** The workspace's groups. */
   groups: BatchGroup[];
   /** The group the layout is repeated over, when a batch is being set up. */
@@ -196,6 +207,7 @@ const START: LayoutState = {
   picture: null,
   drawing: false,
   dpi: 300,
+  format: "png",
   groups: [],
   batchGroup: null,
   batchAt: 0,
@@ -300,7 +312,7 @@ export class LayoutStore {
     this.dropPicture();
     this.scales.clear();
     this.trees.clear();
-    this.set({ ...START, dpi: this.state.dpi });
+    this.set({ ...START, dpi: this.state.dpi, format: this.state.format });
   };
 
   /** Reads the layouts again and draws the page again when the workspace has changed. */
@@ -535,23 +547,38 @@ export class LayoutStore {
     const layout = this.current();
     const group = this.batchGroup();
     if (!layout || !group) return;
-    const { dpi, arrange, columns } = this.state;
+    const { dpi, arrange, columns, format } = this.state;
+    const kind = EXPORT_FORMATS[format];
     const path = await this.main.host.pickSavePath({
-      title: arrange === "pages" ? "Export a PNG or slide for every sample" : "Export the batch as a PNG or PowerPoint",
-      defaultName: `${layout.name} ${group.name}.png`,
-      filters: [PNG_FILTER, PPTX_FILTER],
+      title:
+        format === "pdf"
+          ? "Export the batch as one PDF"
+          : format === "pptx"
+            ? "Export the batch as one PowerPoint deck"
+          : arrange === "pages"
+            ? `Export a ${kind.label} for every sample`
+            : `Export the batch as a ${kind.label}`,
+      defaultName: `${layout.name} ${group.name}.${format}`,
+      filters: [{ name: kind.filter, extensions: [format] }],
     });
     if (path === null) return;
     await this.main.perform(`Exporting ${layout.name} over ${group.name}`, async () => {
       const report = await this.main.host.call<BatchReport>("layouts.batch", { id: layout.id, group: group.id, path, dpi, arrange, columns });
-      const images = isDeck(path)
-        ? "1 PowerPoint deck"
-        : report.files.length === 1
-          ? "1 image"
-          : `${report.files.length} images`;
       const shown = report.files.slice(0, 3).map((file) => file.path);
       if (report.files.length > shown.length) shown.push(`and ${report.files.length - shown.length} more beside them`);
-      this.main.toast("info", `Exported ${layout.name} for ${report.samples} samples of ${group.name}: ${images} at ${dpi} dpi.`, [...shown, ...report.warnings]);
+      let made: string;
+      if (format === "pdf") {
+        const pages = report.files[0]?.pages ?? 0;
+        made = `a PDF of ${pages === 1 ? "1 page" : `${pages} pages`}`;
+      } else if (format === "pptx") {
+        const slides = report.files[0]?.pages ?? 0;
+        made = `a PowerPoint deck of ${slides === 1 ? "1 slide" : `${slides} slides`} at ${dpi} dpi`;
+      } else {
+        const noun = format === "png" ? "image" : `${kind.label} file`;
+        const images = report.files.length === 1 ? `1 ${noun}` : `${report.files.length} ${noun}s`;
+        made = kind.vector ? images : `${images} at ${dpi} dpi`;
+      }
+      this.main.toast("info", `Exported ${layout.name} for ${report.samples} samples of ${group.name}: ${made}.`, [...shown, ...report.warnings]);
     });
   }
 
@@ -559,22 +586,28 @@ export class LayoutStore {
 
   setDpi = (dpi: number): void => this.set({ dpi });
 
-  /** Asks where to save, and writes the layout on the page there as a PNG. */
-  async exportPng(): Promise<void> {
+  setFormat = (format: ExportFormat): void => {
+    if (format in EXPORT_FORMATS) this.set({ format });
+  };
+
+  /** Asks where to save, and writes the layout on the page there in the chosen format. */
+  async exportLayout(): Promise<void> {
     const layout = this.current();
     if (!layout) return;
-    const { dpi } = this.state;
+    const { dpi, format } = this.state;
+    const kind = EXPORT_FORMATS[format];
     const path = await this.main.host.pickSavePath({
-      title: "Export the layout as a PNG or PowerPoint",
-      defaultName: `${layout.name}.png`,
-      filters: [PNG_FILTER, PPTX_FILTER],
+      title: `Export the layout as ${format === "svg" ? "an SVG" : format === "pdf" ? "a PDF" : `a ${kind.label}`}`,
+      defaultName: `${layout.name}.${format}`,
+      filters: [{ name: kind.filter, extensions: [format] }],
     });
     if (path === null) return;
     await this.main.perform(`Exporting ${layout.name}`, async () => {
       const report = await this.main.host.call<ExportReport>("layouts.export", { id: layout.id, path, dpi });
+      const size = `${report.width.toLocaleString("en-US")} by ${report.height.toLocaleString("en-US")}`;
       this.main.toast(
         "info",
-        `Exported ${layout.name}: ${report.width.toLocaleString("en-US")} by ${report.height.toLocaleString("en-US")} pixels at ${dpi} dpi.`,
+        kind.vector ? `Exported ${layout.name} as ${kind.label}: ${size} points.` : `Exported ${layout.name}: ${size} pixels at ${dpi} dpi.`,
         [report.path, ...report.warnings],
       );
     });
