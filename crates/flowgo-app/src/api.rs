@@ -43,6 +43,12 @@
 //! | `groups.remove_samples` | `GroupSamples` | `GroupReport` |
 //! | `groups.by_keyword` | `keyword` | `GroupReport` |
 //! | `groups.apply` | [`ApplyGroup`](crate::groups::ApplyGroup) | `GateReport` |
+//! | `tables.list` | | list of [`TableRow`](crate::tables::TableRow) |
+//! | `tables.create` | [`CreateTable`](crate::tables::CreateTable) | [`TableReport`](crate::tables::TableReport) |
+//! | `tables.update` | [`UpdateTable`](crate::tables::UpdateTable) | `TableReport` |
+//! | `tables.remove` | `id` | `TableReport` |
+//! | `tables.preview` | [`RunTable`](crate::tables::RunTable) | [`TablePreview`](crate::tables::TablePreview) |
+//! | `tables.export` | `RunTable` with `path` | [`TableExported`](crate::tables::TableExported) |
 //! | `layouts.list` | | list of [`LayoutRow`](crate::layout::LayoutRow) |
 //! | `layouts.create` | [`CreateLayout`](crate::layout::CreateLayout) | [`LayoutReport`](crate::layout::LayoutReport) |
 //! | `layouts.update` | [`UpdateLayout`](crate::layout::UpdateLayout) | `LayoutReport` |
@@ -197,6 +203,12 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "keywords.list" => json(session.sample_keywords(&args(arguments)?)?),
         "keywords.set" => json(session.set_keyword(&args(arguments)?)?),
         "keywords.revert" => json(session.revert_keyword(&args(arguments)?)?),
+        "tables.list" => json(session.tables()?),
+        "tables.create" => json(session.create_table(args(arguments)?)?),
+        "tables.update" => json(session.update_table(args(arguments)?)?),
+        "tables.remove" => json(session.remove_table(&args(arguments)?)?),
+        "tables.preview" => json(session.preview_table(&args(arguments)?)?),
+        "tables.export" => json(session.export_table(&args(arguments)?)?),
         "derived.list" => json(session.derived()?),
         "derived.check" => json(session.check_formula(&args(arguments)?)?),
         "derived.put" => json(session.put_derived(args(arguments)?)?),

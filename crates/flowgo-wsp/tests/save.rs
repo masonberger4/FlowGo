@@ -1228,3 +1228,55 @@ fn a_model_that_is_not_of_the_file_is_an_error_not_a_panic() {
         );
     }
 }
+
+#[test]
+fn edited_keywords_of_a_sample_in_the_file_replace_only_its_keywords() {
+    let before = original();
+    let mut edited = before.clone();
+    edited.samples[0].keyword_edits = vec![
+        ("$fil".to_owned(), "Renamed <well> & co.fcs".to_owned()),
+        ("Treatment".to_owned(), "drug \"A\"".to_owned()),
+    ];
+    let text = saved(&edited);
+    let after = reread(&text);
+    let keywords = |workspace: &Workspace, source: &str, at: usize| {
+        let mut found = Vec::new();
+        read_keywords(
+            &mut Cursor::new(source.as_bytes()),
+            &workspace.samples[at],
+            |name, value| {
+                found.push((name.to_owned(), value.to_owned()));
+            },
+        )
+        .expect("the keywords read");
+        found
+    };
+    let mut wanted = keywords(&before, WORKSPACE, 0);
+    let file = wanted
+        .iter_mut()
+        .find(|(name, _)| name == "$FIL")
+        .expect("the file has $FIL");
+    file.1 = "Renamed <well> & co.fcs".to_owned();
+    wanted.push(("Treatment".to_owned(), "drug \"A\"".to_owned()));
+    // Same order and names, the edit in place of the file's value, the new one last.
+    assert_eq!(keywords(&after, &text, 0), wanted);
+    assert_eq!(after.samples[0].keyword_count, wanted.len());
+    // Everything else is as it was.
+    assert_eq!(content(&after), content(&before));
+    for sample in &before.samples[1..] {
+        assert!(text.contains(&WORKSPACE[sample.span.start as usize..sample.span.end as usize]));
+    }
+    // Without edits nothing changes.
+    let mut out = Vec::new();
+    let (unchanged, _) = edits(&before, &before.clone(), no_keywords);
+    assert!(unchanged.is_empty());
+    save(
+        &mut Cursor::new(WORKSPACE.as_bytes()),
+        &before,
+        &before.clone(),
+        no_keywords,
+        &mut out,
+    )
+    .expect("the workspace saves");
+    assert_eq!(out, WORKSPACE.as_bytes());
+}

@@ -9,6 +9,7 @@ import { CellImages } from "./cells/CellImages";
 import { CompScreen } from "./comp/CompScreen";
 import { DerivedParameters } from "./derived/DerivedParameters";
 import { KeywordEditor } from "./keywords/KeywordEditor";
+import { TableEditor } from "./tables/TableEditor";
 import { FlowJoImport } from "./flowjo/FlowJoImport";
 import { GateTreePanel } from "./GateTreePanel";
 import { HeatmapScreen } from "./heatmap/HeatmapScreen";
@@ -84,6 +85,7 @@ export function App() {
       {workspace.open && <Embed />}
       {workspace.open && <DerivedParameters />}
       {workspace.open && <KeywordEditor />}
+      {workspace.open && <TableEditor />}
       <Toasts />
       <SaveOnClose />
       {dropping && (

@@ -961,6 +961,7 @@ dependencies = [
  "flowgo-layout",
  "flowgo-platforms",
  "flowgo-plugin",
+ "flowgo-table",
  "flowgo-wsp",
  "serde",
  "serde_json",
@@ -1044,6 +1045,7 @@ dependencies = [
 name = "flowgo-layout"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "flate2",
  "png",
  "serde",

@@ -1,0 +1,318 @@
+// The table editor: the workspace's tables, the one being edited, its
+// preview over a group, and export to Excel or CSV. A store of its own,
+// made from the main store, like the keyword editor's.
+//
+// Every change to a table is sent whole with `tables.update`, so it is one
+// step of undo (crates/flowgo-app/src/tables.rs).
+
+import { useSyncExternalStore } from "react";
+import type { PopulationRow, ScaleRow, TreeReply, WorkspaceState } from "../engine/types";
+import type { Store } from "./store";
+
+/** What a column shows: a statistic of a population, or a keyword. */
+export type ColumnSpec =
+  | {
+      kind: "statistic";
+      /** The population's names from the top of the tree; empty for all events. */
+      path: string[];
+      stat: string;
+      parameter?: string;
+      percentile?: number;
+      /** The ancestor's name, for `freq_of`. */
+      of?: string;
+    }
+  | { kind: "keyword"; name: string };
+
+export type ColumnRecord = ColumnSpec & { rename?: string; hidden?: boolean };
+
+export interface TableRecord {
+  v?: number;
+  name: string;
+  columns: ColumnRecord[];
+}
+
+/** One row of `tables.list`. */
+export interface TableRow extends TableRecord {
+  id: number;
+  /** Each column's header as FlowJo would write it, hidden ones included. */
+  headers: string[];
+}
+
+interface TableReport {
+  done: boolean;
+  label: string | null;
+  ids: number[];
+  tables: TableRow[];
+  state: WorkspaceState;
+}
+
+export interface PreviewRow {
+  sample: number | null;
+  label: string;
+  cells: string[];
+}
+
+export interface TablePreview {
+  headers: string[];
+  rows: PreviewRow[];
+  samples: number;
+  cut: boolean;
+  problems: string[];
+}
+
+interface TableExported {
+  path: string;
+  rows: number;
+  columns: number;
+  problems: string[];
+}
+
+interface GroupChoice {
+  id: number;
+  name: string;
+  members: number[];
+}
+
+/** A statistic a column can show. */
+export interface TableStat {
+  stat: string;
+  label: string;
+  parameter: boolean;
+}
+
+/** The statistics on offer, in the order of FlowJo's list. */
+export const TABLE_STATS: readonly TableStat[] = [
+  { stat: "count", label: "Count", parameter: false },
+  { stat: "freq_parent", label: "Freq. of Parent", parameter: false },
+  { stat: "freq_grandparent", label: "Freq. of Grandparent", parameter: false },
+  { stat: "freq_total", label: "Freq. of Total", parameter: false },
+  { stat: "freq_of", label: "Freq. of ancestor", parameter: false },
+  { stat: "median", label: "Median", parameter: true },
+  { stat: "mean", label: "Mean", parameter: true },
+  { stat: "geometric_mean", label: "Geometric Mean", parameter: true },
+  { stat: "mode", label: "Mode", parameter: true },
+  { stat: "percentile", label: "Percentile", parameter: true },
+  { stat: "sd", label: "SD", parameter: true },
+  { stat: "cv", label: "CV", parameter: true },
+  { stat: "robust_sd", label: "Robust SD", parameter: true },
+  { stat: "robust_cv", label: "Robust CV", parameter: true },
+  { stat: "mad", label: "Median Abs Dev", parameter: true },
+  { stat: "mad_percent", label: "%rMAD", parameter: true },
+];
+
+export function tableStat(stat: string): TableStat {
+  return TABLE_STATS.find((row) => row.stat === stat) ?? (TABLE_STATS[0] as TableStat);
+}
+
+/** Each population's names from the top of the tree, in the tree's order. */
+export function populationPaths(populations: readonly PopulationRow[]): string[][] {
+  const byId = new Map(populations.map((row) => [row.id, row]));
+  const pathOf = (row: PopulationRow): string[] => {
+    const names: string[] = [];
+    let at: PopulationRow | undefined = row;
+    let guard = 0;
+    while (at !== undefined && guard++ < 1000) {
+      names.unshift(at.name);
+      at = at.parent === null ? undefined : byId.get(at.parent);
+    }
+    return names;
+  };
+  return populations.map(pathOf);
+}
+
+export interface TablesState {
+  open: boolean;
+  tables: TableRow[];
+  /** The table being edited. */
+  current: number | null;
+  groups: GroupChoice[];
+  /** The group whose samples are the rows; null for every sample. */
+  group: number | null;
+  /** The populations to choose from, as paths of names. */
+  paths: string[][];
+  parameters: ScaleRow[];
+  preview: TablePreview | null;
+  loading: boolean;
+}
+
+const EMPTY: TablesState = {
+  open: false,
+  tables: [],
+  current: null,
+  groups: [],
+  group: null,
+  paths: [],
+  parameters: [],
+  preview: null,
+  loading: false,
+};
+
+export class TablesStore {
+  private state: TablesState = EMPTY;
+  private listeners = new Set<() => void>();
+  private asked = 0;
+
+  constructor(private readonly main: Store) {}
+
+  get = (): TablesState => this.state;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  private set(patch: Partial<TablesState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+
+  show = (): void => {
+    this.set({ open: true });
+    void this.load();
+  };
+
+  hide = (): void => this.set({ open: false, preview: null });
+
+  current(): TableRow | null {
+    return this.state.tables.find((table) => table.id === this.state.current) ?? null;
+  }
+
+  /** Reads the tables, groups, populations and parameters again, then the preview. */
+  async load(): Promise<void> {
+    const { host } = this.main;
+    const [tables, groups] = await Promise.all([
+      host.call<TableRow[]>("tables.list").catch(() => [] as TableRow[]),
+      host.call<GroupChoice[]>("groups.list").catch(() => [] as GroupChoice[]),
+    ]);
+    const current = tables.some((table) => table.id === this.state.current) ? this.state.current : (tables[0]?.id ?? null);
+    const group = groups.some((row) => row.id === this.state.group) ? this.state.group : null;
+    // Populations and parameters from the sample in focus, or else the first.
+    const { focus, samples } = this.main.get();
+    const sample = focus ?? samples[0]?.id ?? null;
+    let paths: string[][] = [];
+    let parameters: ScaleRow[] = [];
+    if (sample !== null) {
+      const tree = await host.call<TreeReply>("gates.tree", { sample }).catch(() => null);
+      paths = tree ? populationPaths(tree.populations) : [];
+      parameters = await host.call<ScaleRow[]>("scales.list", { sample }).catch(() => [] as ScaleRow[]);
+    }
+    this.set({ tables, groups, current, group, paths, parameters });
+    await this.refresh();
+  }
+
+  /** Computes the preview of the table being edited. */
+  async refresh(): Promise<void> {
+    const { current, group } = this.state;
+    const asked = ++this.asked;
+    if (current === null) {
+      this.set({ preview: null, loading: false });
+      return;
+    }
+    this.set({ loading: true });
+    try {
+      const preview = await this.main.host.call<TablePreview>("tables.preview", { id: current, group });
+      if (asked === this.asked) this.set({ preview });
+    } catch {
+      if (asked === this.asked) this.set({ preview: null });
+    } finally {
+      if (asked === this.asked) this.set({ loading: false });
+    }
+  }
+
+  pick = (id: number): void => {
+    this.set({ current: id, preview: null });
+    void this.refresh();
+  };
+
+  pickGroup = (group: number | null): void => {
+    this.set({ group });
+    void this.refresh();
+  };
+
+  private async adopt(report: TableReport | null, pick?: number): Promise<void> {
+    if (report === null) return;
+    this.set({ tables: report.tables, current: pick ?? this.state.current });
+    await this.refresh();
+  }
+
+  async create(): Promise<void> {
+    const report = await this.main.command<TableReport>("tables.create", {});
+    await this.adopt(report, report?.ids[0]);
+  }
+
+  async remove(): Promise<void> {
+    const table = this.current();
+    if (!table) return;
+    const report = await this.main.command<TableReport>("tables.remove", { id: table.id });
+    if (report !== null) this.set({ current: report.tables[0]?.id ?? null });
+    await this.adopt(report, report?.tables[0]?.id);
+  }
+
+  /** Stores the table being edited with this change, as one step of undo. */
+  async change(label: string, edit: (table: TableRecord) => TableRecord): Promise<void> {
+    const table = this.current();
+    if (!table) return;
+    const { id, headers: _headers, ...record } = table;
+    const report = await this.main.command<TableReport>("tables.update", { id, table: edit(record), label });
+    await this.adopt(report);
+  }
+
+  rename = (name: string): Promise<void> => this.change("Rename table", (table) => ({ ...table, name }));
+
+  addColumn = (column: ColumnRecord): Promise<void> =>
+    this.change("Add column", (table) => ({ ...table, columns: [...table.columns, column] }));
+
+  removeColumn = (at: number): Promise<void> =>
+    this.change("Remove column", (table) => ({ ...table, columns: table.columns.filter((_, i) => i !== at) }));
+
+  moveColumn = (at: number, by: -1 | 1): Promise<void> =>
+    this.change("Move column", (table) => {
+      const columns = [...table.columns];
+      const to = at + by;
+      if (to < 0 || to >= columns.length) return table;
+      [columns[at], columns[to]] = [columns[to] as ColumnRecord, columns[at] as ColumnRecord];
+      return { ...table, columns };
+    });
+
+  setColumn = (at: number, patch: Partial<Pick<ColumnRecord, "rename" | "hidden">>, label: string): Promise<void> =>
+    this.change(label, (table) => ({
+      ...table,
+      columns: table.columns.map((column, i) => (i === at ? ({ ...column, ...patch } as ColumnRecord) : column)),
+    }));
+
+  /** Asks where to save, and writes the table there as Excel or CSV. */
+  async exportTable(): Promise<void> {
+    const table = this.current();
+    if (!table) return;
+    const { group } = this.state;
+    const path = await this.main.host.pickSavePath({
+      title: "Export the table",
+      defaultName: `${table.name}.xlsx`,
+      filters: [
+        { name: "Excel workbook", extensions: ["xlsx"] },
+        { name: "CSV", extensions: ["csv"] },
+      ],
+    });
+    if (path === null) return;
+    await this.main.perform(`Exporting ${table.name}`, async () => {
+      const report = await this.main.host.call<TableExported>("tables.export", { id: table.id, group, path });
+      const rows = report.rows === 1 ? "1 sample" : `${report.rows.toLocaleString("en-US")} samples`;
+      this.main.toast("info", `Exported ${table.name}: ${rows}, ${report.columns} columns.`, [report.path, ...report.problems]);
+    });
+  }
+}
+
+const stores = new WeakMap<Store, TablesStore>();
+
+export function tablesStore(main: Store): TablesStore {
+  let store = stores.get(main);
+  if (store === undefined) {
+    store = new TablesStore(main);
+    stores.set(main, store);
+  }
+  return store;
+}
+
+export function useTablesState(store: TablesStore): TablesState {
+  return useSyncExternalStore(store.subscribe, store.get);
+}
