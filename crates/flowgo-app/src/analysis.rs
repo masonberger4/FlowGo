@@ -20,6 +20,7 @@ use flowgo_gate::{EventSource, Gate, Interval, ParameterId, PopulationId, Rule, 
 use flowgo_journal::{Command, Step};
 use serde::{Deserialize, Serialize};
 
+use crate::derived::{self, SampleDerived};
 use crate::error::AppError;
 use crate::gating::{
     GateReport, GateSpec, PopulationRow, ScaleRow, ScaleSpec, StatSpec, TreeReply, reshaped, rule_kind,
@@ -190,6 +191,9 @@ pub(crate) struct Sampled {
     pub(crate) names: Vec<String>,
     /// The sample's matrix, ready to apply, when it has one that fits it.
     unmixer: Option<Unmixer>,
+    /// The workspace's derived parameters this sample has, in the order
+    /// of their names after the results of the matrix.
+    formulas: Vec<SampleDerived>,
     /// What stands behind each result of the matrix, in the order of the
     /// names that follow the file's own.
     derived: Vec<Derived>,
@@ -257,6 +261,11 @@ impl Sampled {
                 Err(error) => matrix_problem = Some(error.to_string()),
             }
         }
+        // Derived parameters come last, so that a formula can use the
+        // results of the matrix.
+        let matrix_end = names.len();
+        let formulas = derived::for_sample(&derived::stored(open)?, &mut names);
+        debug_assert_eq!(names.len(), matrix_end + formulas.len());
         Ok(Sampled {
             id: sample,
             def: open.model.tree(&key).cloned(),
@@ -267,6 +276,7 @@ impl Sampled {
             panel,
             names,
             unmixer,
+            formulas,
             derived,
             matrix_problem,
             rescale,
@@ -282,13 +292,26 @@ impl Sampled {
         self.panel.parameters.len()
     }
 
+    /// Where the results of the sample's matrix end and its derived
+    /// parameters begin.
+    pub(crate) fn matrix_end(&self) -> usize {
+        self.panel.parameters.len() + self.derived.len()
+    }
+
+    /// The derived parameter at `position`, when it is one.
+    fn formula_at(&self, position: usize) -> Option<&SampleDerived> {
+        position
+            .checked_sub(self.matrix_end())
+            .and_then(|at| self.formulas.get(at))
+    }
+
     pub(crate) fn described(&self, position: usize) -> (Option<&str>, f64) {
         match self.panel.parameters.get(position) {
             Some(parameter) => (parameter.label.as_deref(), parameter.range),
-            None => {
-                let derived = &self.derived[position - self.panel.parameters.len()];
-                (derived.label.as_deref(), derived.range)
-            }
+            None => match self.derived.get(position - self.panel.parameters.len()) {
+                Some(derived) => (derived.label.as_deref(), derived.range),
+                None => (None, self.formula_at(position).map_or(f64::NAN, |f| f.max)),
+            },
         }
     }
 
@@ -311,6 +334,13 @@ impl Sampled {
 
     /// FlowGo's default scale for the parameter at `position`.
     fn default_spec(&self, position: usize) -> ScaleSpec {
+        // A derived parameter is shown on the linear range it was given.
+        if let Some(formula) = self.formula_at(position) {
+            return ScaleSpec::Linear {
+                min: formula.min,
+                max: formula.max,
+            };
+        }
         // A result of the matrix is shown like the detector it is named
         // after: "Comp-B5 (575)-A" like "B5 (575)-A".
         let (_, range) = self.described(position);
@@ -499,14 +529,45 @@ impl Session {
         // Computed from the file as it is now, so the cache can never hand
         // back the columns of an older version of the file.
         let id = SourceId::of(&file)?;
-        Ok(CacheSource::for_sample(
-            &self.cache()?,
-            &file,
-            id,
-            sample.unmixer.as_ref(),
-            wanted,
-            sample.rescale,
-        )?)
+        // A derived parameter needs its inputs, which may be derived in
+        // turn, but only from parameters before it: one pass from the end
+        // finds them all.
+        let end = sample.matrix_end();
+        let mut needed: Vec<bool> = vec![false; sample.names.len()];
+        for position in wanted {
+            if let Some(slot) = needed.get_mut(*position) {
+                *slot = true;
+            }
+        }
+        for (at, formula) in sample.formulas.iter().enumerate().rev() {
+            if needed[end + at] {
+                for input in formula.formula.inputs() {
+                    needed[*input] = true;
+                }
+            }
+        }
+        let base: Vec<ParameterId> = wanted
+            .iter()
+            .copied()
+            .filter(|p| *p < end)
+            .chain((0..end).filter(|p| needed[*p] && !wanted.contains(p)))
+            .collect();
+        let cache = self.cache()?;
+        let mut source =
+            CacheSource::for_sample(&cache, &file, id, sample.unmixer.as_ref(), &base, sample.rescale)?;
+        for (at, formula) in sample.formulas.iter().enumerate() {
+            if needed[end + at] {
+                source.add_derived(&cache, end + at, &formula.formula)?;
+            }
+        }
+        if let Some(beyond) = wanted.iter().find(|p| **p >= sample.names.len()) {
+            return Err(AppError::invalid(format!(
+                "{} has no parameter {}.",
+                record.name,
+                beyond + 1
+            )));
+        }
+        Ok(source)
     }
 
     /// The sample's gates evaluated, and its events for the gates'

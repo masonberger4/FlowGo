@@ -39,6 +39,7 @@ pub mod analysis;
 pub mod api;
 pub mod auto;
 pub mod comp;
+pub mod derived;
 mod error;
 pub mod export;
 pub mod fit;

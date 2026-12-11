@@ -465,7 +465,7 @@ impl Session {
         let compensated = parts.iter().any(|part| {
             part.positions
                 .iter()
-                .any(|at| *at >= part.sample.file_parameters())
+                .any(|at| (part.sample.file_parameters()..part.sample.matrix_end()).contains(at))
         });
         let mut keywords = Vec::with_capacity(file.keywords().len() + 4);
         for keyword in file.keywords().iter() {

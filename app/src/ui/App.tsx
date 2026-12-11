@@ -5,6 +5,7 @@ import { layoutStore, useLayoutState } from "../state/layouts";
 import { useAppState, useStore } from "../state/store";
 import { CellImages } from "./cells/CellImages";
 import { CompScreen } from "./comp/CompScreen";
+import { DerivedParameters } from "./derived/DerivedParameters";
 import { FlowJoImport } from "./flowjo/FlowJoImport";
 import { GateTreePanel } from "./GateTreePanel";
 import { HeatmapScreen } from "./heatmap/HeatmapScreen";
@@ -76,6 +77,7 @@ export function App() {
       <StatusBar />
       <FlowJoImport />
       {workspace.open && <CellImages />}
+      {workspace.open && <DerivedParameters />}
       <Toasts />
       <SaveOnClose />
       {dropping && (
