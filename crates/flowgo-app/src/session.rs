@@ -744,7 +744,7 @@ where
     }
 }
 
-fn report(open: &Open, step: Option<Step>) -> Result<StepReport, AppError> {
+pub(crate) fn report(open: &Open, step: Option<Step>) -> Result<StepReport, AppError> {
     Ok(StepReport {
         done: step.is_some(),
         label: step.map(|s| s.label),

@@ -30,6 +30,9 @@
 //! | `gates.auto.preview` | [`AutoPreviewArgs`](crate::auto::AutoPreviewArgs) | [`AutoPreview`](crate::auto::AutoPreview) |
 //! | `gates.auto.plate` | [`AutoPlateArgs`](crate::auto::AutoPlateArgs) | [`AutoPlateReport`](crate::auto::AutoPlateReport) |
 //! | `groups.list` | | list of [`GroupRow`](crate::groups::GroupRow) |
+//! | `keywords.list` | `sample` | [`SampleKeywords`](crate::keywords::SampleKeywords) |
+//! | `keywords.set` | `samples`, `name`, `value` | [`StepReport`](crate::StepReport) |
+//! | `keywords.revert` | `samples`, `name` | `StepReport` |
 //! | `groups.keywords` | | list of [`KeywordRow`](crate::groups::KeywordRow) |
 //! | `groups.create` | [`CreateGroup`](crate::groups::CreateGroup) | [`GroupReport`](crate::groups::GroupReport) |
 //! | `groups.update` | [`UpdateGroup`](crate::groups::UpdateGroup) | `GroupReport` |
@@ -186,6 +189,9 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "groups.remove_samples" => json(session.remove_from_group(&args(arguments)?)?),
         "groups.by_keyword" => json(session.groups_by_keyword(&args(arguments)?)?),
         "groups.apply" => json(session.apply_group(&args(arguments)?)?),
+        "keywords.list" => json(session.sample_keywords(&args(arguments)?)?),
+        "keywords.set" => json(session.set_keyword(&args(arguments)?)?),
+        "keywords.revert" => json(session.revert_keyword(&args(arguments)?)?),
         "derived.list" => json(session.derived()?),
         "derived.check" => json(session.check_formula(&args(arguments)?)?),
         "derived.put" => json(session.put_derived(args(arguments)?)?),
