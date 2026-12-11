@@ -7,6 +7,7 @@ import { CellCycle } from "./cellcycle/CellCycle";
 import { Kinetics } from "./platforms/Kinetics";
 import { Proliferation } from "./platforms/Proliferation";
 import { Embed } from "./embed/Embed";
+import { AssistantPanel } from "./assistant/Assistant";
 import { CellImages } from "./cells/CellImages";
 import { CompScreen } from "./comp/CompScreen";
 import { DerivedParameters } from "./derived/DerivedParameters";
@@ -90,6 +91,7 @@ export function App() {
       {workspace.open && <DerivedParameters />}
       {workspace.open && <KeywordEditor />}
       {workspace.open && <TableEditor />}
+      <AssistantPanel />
       <Toasts />
       <SaveOnClose />
       {dropping && (

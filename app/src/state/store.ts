@@ -373,6 +373,16 @@ export class Store {
       await this.follow(report.state);
     });
 
+  /**
+   * Catches up with changes made outside the interface, such as an
+   * assistant's edits through the tool server.
+   */
+  sync = async (): Promise<void> => {
+    const workspace = await this.host.call<WorkspaceState>("workspace.state");
+    const before = this.state.workspace;
+    if (workspace.revision !== before.revision || workspace.path !== before.path) await this.follow(workspace);
+  };
+
   undo = (): Promise<void> => this.step("history.undo");
   redo = (): Promise<void> => this.step("history.redo");
 

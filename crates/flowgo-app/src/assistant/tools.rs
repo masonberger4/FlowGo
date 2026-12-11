@@ -1,0 +1,652 @@
+//! The tools an assistant may use, and how each runs.
+//!
+//! Each tool is one engine command (or two, for `sample_parameters`) sent
+//! through [`dispatch`], so an assistant's edits are ordinary edits: they
+//! show on screen, land in the undo history and are saved like the
+//! person's own. No tool hands out events: replies are counts, statistics,
+//! names and ids, cut short when they run long.
+
+use serde_json::{Map, Value, json};
+
+use crate::{AppError, Reply, Session, dispatch};
+
+/// The longest tool reply sent to a model, in characters.
+const MAX_REPLY: usize = 24_000;
+
+/// When a tool needs the person's OK before it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirm {
+    /// Never: it reads, or it is an edit that undo takes back.
+    Never,
+    /// Always: it removes or replaces work.
+    Always,
+    /// When the file in `path` exists, since writing it replaces it.
+    IfFileExists,
+    /// For `copy_gates`: unless `keep` is true, since copies replace the
+    /// gates a sample has.
+    UnlessKeep,
+}
+
+/// One tool.
+#[derive(Debug, Clone)]
+pub struct Tool {
+    /// The tool's name, as models see it.
+    pub name: &'static str,
+    /// The engine command it runs.
+    pub command: &'static str,
+    /// What it does, for the model.
+    pub description: &'static str,
+    /// Whether it changes the workspace or writes a file.
+    pub edits: bool,
+    /// When it needs the person's OK.
+    pub confirm: Confirm,
+    /// Its arguments, as a JSON Schema.
+    pub schema: Value,
+}
+
+fn object(properties: Value, required: &[&str]) -> Value {
+    json!({ "type": "object", "properties": properties, "required": required })
+}
+
+fn id(description: &str) -> Value {
+    json!({ "type": "integer", "description": description })
+}
+
+fn ids(description: &str) -> Value {
+    json!({ "type": "array", "items": { "type": "integer" }, "description": description })
+}
+
+fn text(description: &str) -> Value {
+    json!({ "type": "string", "description": description })
+}
+
+fn confirmed() -> Value {
+    json!({ "type": "boolean", "description": "True only after the person has said yes to this step." })
+}
+
+const GATE_SHAPE: &str = "The outline, tagged by type. Polygon: {\"type\":\"polygon\",\"x\":X,\"y\":Y,\"vertices\":[[x,y],...]} in data units. Rectangle: {\"type\":\"rectangle\",\"x\":X,\"y\":Y,\"x_range\":{\"min\":a,\"max\":b},\"y_range\":{\"min\":c,\"max\":d}}, a missing min or max runs to the end of the axis. X and Y are parameter positions from sample_parameters.";
+
+/// Every tool, in the order models are shown them.
+pub fn tools() -> Vec<Tool> {
+    let sample = || id("The sample's id, from list_samples.");
+    vec![
+        Tool {
+            name: "workspace_state",
+            command: "workspace.state",
+            description: "Whether a workspace is open, its name, its number of samples and events, and what undo and redo would do.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "list_samples",
+            command: "samples.list",
+            description: "The samples in the workspace: id, file name, events, well, plate, cytometer and number of parameters.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "sample_parameters",
+            command: "panel.get",
+            description: "A sample's parameters with their positions. Gates, statistics and scales name a parameter by its position.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({ "sample": sample() }), &["sample"]),
+        },
+        Tool {
+            name: "sample_keywords",
+            command: "keywords.list",
+            description: "A sample's FCS keywords. Pass filter to keep only keywords whose name or value holds that text.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({ "sample": sample(), "filter": text("Text the keyword's name or value must hold, case ignored.") }),
+                &["sample"],
+            ),
+        },
+        Tool {
+            name: "gating_tree",
+            command: "gates.tree",
+            description: "A sample's populations, parents before children, with ids, names, gates and event counts.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({ "sample": sample() }), &["sample"]),
+        },
+        Tool {
+            name: "compute_stats",
+            command: "stats.compute",
+            description: "Statistics of a sample's populations, computed as FlowJo does. stat is one of count, freq_parent, freq_grandparent, freq_total, freq_of, mean, geometric_mean, median, percentile, mode, sd, cv, robust_sd, robust_cv, mad, mad_percent.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({
+                    "sample": sample(),
+                    "requests": {
+                        "type": "array",
+                        "description": "The statistics to compute.",
+                        "items": object(json!({
+                            "population": id("The population's id from gating_tree; leave out for all events."),
+                            "stat": text("The statistic."),
+                            "parameter": id("The parameter's position, for a statistic of a parameter."),
+                            "percentile": { "type": "number", "description": "0 to 100, for percentile." },
+                            "of": id("The other population, for freq_of.")
+                        }), &["stat"])
+                    }
+                }),
+                &["sample", "requests"],
+            ),
+        },
+        Tool {
+            name: "axis_scales",
+            command: "scales.list",
+            description: "The axis scale of each of a sample's parameters.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({ "sample": sample() }), &["sample"]),
+        },
+        Tool {
+            name: "list_groups",
+            command: "groups.list",
+            description: "The workspace's groups with their ids, rules and members.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "list_tables",
+            command: "tables.list",
+            description: "The workspace's tables with their ids and columns.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "preview_table",
+            command: "tables.preview",
+            description: "A table's values: one row per sample of the group, or of the workspace.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({ "id": id("The table's id."), "group": id("The group whose samples are the rows; leave out for all samples.") }),
+                &["id"],
+            ),
+        },
+        Tool {
+            name: "list_layouts",
+            command: "layouts.list",
+            description: "The workspace's layouts with their ids.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "list_compensation",
+            command: "comp.list",
+            description: "The compensation matrices and which samples use them.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "history",
+            command: "history.list",
+            description: "The latest steps in the undo history.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({ "limit": id("How many steps; 20 when left out.") }), &[]),
+        },
+        Tool {
+            name: "add_samples",
+            command: "samples.add",
+            description: "Adds FCS files, or every FCS file in folders, to the workspace.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({ "paths": { "type": "array", "items": { "type": "string" }, "description": "Full paths of files or folders." } }),
+                &["paths"],
+            ),
+        },
+        Tool {
+            name: "add_gate",
+            command: "gates.add",
+            description: "Draws a gate on a sample and makes a new population.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({
+                    "sample": sample(),
+                    "name": text("The population's name."),
+                    "parent": id("The population it is drawn on; leave out for all events."),
+                    "gate": { "type": "object", "description": GATE_SHAPE }
+                }),
+                &["sample", "gate"],
+            ),
+        },
+        Tool {
+            name: "edit_gates",
+            command: "gates.edit",
+            description: "Changes the outlines of existing gates, as one undo step.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({
+                    "sample": sample(),
+                    "edits": {
+                        "type": "array",
+                        "items": object(json!({ "id": id("The population."), "gate": { "type": "object", "description": GATE_SHAPE } }), &["id", "gate"])
+                    }
+                }),
+                &["sample", "edits"],
+            ),
+        },
+        Tool {
+            name: "rename_gate",
+            command: "gates.rename",
+            description: "Renames a population.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({ "sample": sample(), "id": id("The population."), "name": text("Its new name.") }),
+                &["sample", "id", "name"],
+            ),
+        },
+        Tool {
+            name: "remove_gates",
+            command: "gates.remove",
+            description: "Removes populations and everything gated from them. Needs the person's OK.",
+            edits: true,
+            confirm: Confirm::Always,
+            schema: object(
+                json!({ "sample": sample(), "ids": ids("The populations."), "confirmed": confirmed() }),
+                &["sample", "ids"],
+            ),
+        },
+        Tool {
+            name: "copy_gates",
+            command: "gates.copy",
+            description: "Copies a sample's gates to other samples. The copies replace their gates unless keep is true, which then needs the person's OK.",
+            edits: true,
+            confirm: Confirm::UnlessKeep,
+            schema: object(
+                json!({
+                    "from": id("The sample whose gates are copied."),
+                    "to": ids("The samples to copy to; leave out for every other sample."),
+                    "keep": { "type": "boolean", "description": "True to add the copies next to existing gates." },
+                    "confirmed": confirmed()
+                }),
+                &["from"],
+            ),
+        },
+        Tool {
+            name: "auto_gate_samples",
+            command: "gates.auto.plate",
+            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x). Each step is placed inside the one before.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({
+                    "like": id("The sample whose parameter positions the steps use."),
+                    "samples": ids("The samples to gate."),
+                    "steps": {
+                        "type": "array",
+                        "items": object(json!({
+                            "kind": { "type": "string", "enum": ["cells", "single_cells", "live"] },
+                            "name": text("The population's name."),
+                            "x": id("The x parameter's position in sample like."),
+                            "y": id("The y parameter's position in sample like.")
+                        }), &["kind", "x", "y"])
+                    }
+                }),
+                &["like", "samples", "steps"],
+            ),
+        },
+        Tool {
+            name: "set_axis_scale",
+            command: "scales.set",
+            description: "Sets a parameter's axis scale. scale is tagged by type: {\"type\":\"linear\",\"min\":..,\"max\":..}, {\"type\":\"log\",\"offset\":..,\"decades\":..}, {\"type\":\"biex\",\"pos\":..,\"neg\":..,\"width_basis\":..,\"max_range\":..}; leave it out for FlowGo's default.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({
+                    "sample": sample(),
+                    "parameter": id("The parameter's position."),
+                    "scale": { "type": "object" },
+                    "all": { "type": "boolean", "description": "True for every sample with a parameter of this name." }
+                }),
+                &["sample", "parameter"],
+            ),
+        },
+        Tool {
+            name: "create_group",
+            command: "groups.create",
+            description: "Makes a group from samples or from keyword rules.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({
+                    "name": text("The group's name."),
+                    "samples": ids("Samples to put in by hand."),
+                    "criteria": {
+                        "type": "array",
+                        "items": object(json!({
+                            "keyword": text("Such as $FIL, or NAME for the file name."),
+                            "test": { "type": "string", "enum": ["contains", "does_not_contain", "equals", "does_not_equal", "starts_with", "ends_with"] },
+                            "value": text("The text to compare with."),
+                            "connector": { "type": "string", "enum": ["and", "or"] }
+                        }), &["keyword", "value"])
+                    }
+                }),
+                &["name"],
+            ),
+        },
+        Tool {
+            name: "add_to_group",
+            command: "groups.add_samples",
+            description: "Puts samples into a group.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({ "group": id("The group."), "samples": ids("The samples.") }),
+                &["group", "samples"],
+            ),
+        },
+        Tool {
+            name: "group_by_keyword",
+            command: "groups.by_keyword",
+            description: "Makes one group for each value of a keyword.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(json!({ "keyword": text("The keyword.") }), &["keyword"]),
+        },
+        Tool {
+            name: "apply_group_gates",
+            command: "groups.apply",
+            description: "Gives every member of a group the gates of one sample, replacing theirs. Needs the person's OK.",
+            edits: true,
+            confirm: Confirm::Always,
+            schema: object(
+                json!({ "group": id("The group."), "from": id("The sample whose gates become the group's."), "confirmed": confirmed() }),
+                &["group"],
+            ),
+        },
+        Tool {
+            name: "set_keyword",
+            command: "keywords.set",
+            description: "Sets a keyword's value on samples.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({ "samples": ids("The samples."), "name": text("The keyword."), "value": text("Its value.") }),
+                &["samples", "name", "value"],
+            ),
+        },
+        Tool {
+            name: "create_table",
+            command: "tables.create",
+            description: "Makes a table. Each column is {\"kind\":\"statistic\",\"path\":[population names from the top],\"stat\":stat,\"parameter\":short name} or {\"kind\":\"keyword\",\"name\":keyword}.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({ "name": text("The table's name."), "columns": { "type": "array", "items": { "type": "object" } } }),
+                &[],
+            ),
+        },
+        Tool {
+            name: "update_table",
+            command: "tables.update",
+            description: "Replaces a table with a changed copy: read it with list_tables, change it, send it whole.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({ "id": id("The table."), "table": { "type": "object", "description": "The whole table." }, "label": text("The step's name in the undo history.") }),
+                &["id", "table"],
+            ),
+        },
+        Tool {
+            name: "undo",
+            command: "history.undo",
+            description: "Takes back the last step.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "redo",
+            command: "history.redo",
+            description: "Does again the step undo took back.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "export_table",
+            command: "tables.export",
+            description: "Writes a table to a .xlsx or .csv file. Replacing a file that exists needs the person's OK.",
+            edits: true,
+            confirm: Confirm::IfFileExists,
+            schema: object(
+                json!({ "id": id("The table."), "group": id("The group whose samples are the rows."), "path": text("The file to write."), "confirmed": confirmed() }),
+                &["id", "path"],
+            ),
+        },
+        Tool {
+            name: "export_layout",
+            command: "layouts.export",
+            description: "Writes a layout to .png, .jpg, .svg, .pdf or .pptx. Replacing a file that exists needs the person's OK.",
+            edits: true,
+            confirm: Confirm::IfFileExists,
+            schema: object(
+                json!({ "id": id("The layout."), "path": text("The file to write."), "dpi": { "type": "number" }, "confirmed": confirmed() }),
+                &["id", "path"],
+            ),
+        },
+        Tool {
+            name: "save_flowjo_workspace",
+            command: "flowjo.save",
+            description: "Saves the workspace as a FlowJo .wsp file. Replacing a file that exists needs the person's OK.",
+            edits: true,
+            confirm: Confirm::IfFileExists,
+            schema: object(
+                json!({ "path": text("The .wsp file to write."), "confirmed": confirmed() }),
+                &["path"],
+            ),
+        },
+    ]
+}
+
+/// What a tool call gave back, as text for the model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    /// The reply, or why the tool did not run.
+    pub text: String,
+    /// Whether it failed or was held back.
+    pub error: bool,
+    /// Whether it was held back for the person's OK.
+    pub held: bool,
+}
+
+impl Outcome {
+    fn failed(text: impl Into<String>) -> Outcome {
+        Outcome {
+            text: text.into(),
+            error: true,
+            held: false,
+        }
+    }
+}
+
+/// Runs a tool by name.
+pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
+    let Some(tool) = tools().into_iter().find(|tool| tool.name == name) else {
+        return Outcome::failed(format!("FlowGo has no tool named {name}."));
+    };
+    let mut arguments = match arguments {
+        Value::Object(map) => map,
+        Value::Null => Map::new(),
+        _ => return Outcome::failed("The arguments must be a JSON object."),
+    };
+    let yes = arguments
+        .remove("confirmed")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !yes && let Some(why) = needs_ok(&tool, &arguments) {
+        return Outcome {
+            text: format!(
+                "Held back: {why} Ask the person first, and call {} again with confirmed: true only if they say yes.",
+                tool.name
+            ),
+            error: true,
+            held: true,
+        };
+    }
+    let result = match tool.name {
+        "sample_parameters" => parameters(session, &arguments),
+        "sample_keywords" => {
+            let filter = arguments
+                .remove("filter")
+                .and_then(|v| v.as_str().map(str::to_lowercase));
+            run(session, tool.command, arguments).map(|value| match filter {
+                Some(filter) => keep_matching(value, &filter),
+                None => value,
+            })
+        }
+        "history" => {
+            arguments.entry("limit").or_insert(json!(20));
+            run(session, tool.command, arguments)
+        }
+        _ => run(session, tool.command, arguments),
+    };
+    match result {
+        Ok(value) => Outcome {
+            text: shorten(value.to_string()),
+            error: false,
+            held: false,
+        },
+        Err(error) => Outcome::failed(error.message),
+    }
+}
+
+fn needs_ok(tool: &Tool, arguments: &Map<String, Value>) -> Option<String> {
+    match tool.confirm {
+        Confirm::Never => None,
+        Confirm::Always => Some(format!("{} removes or replaces work.", tool.name)),
+        Confirm::UnlessKeep => (!arguments.get("keep").and_then(Value::as_bool).unwrap_or(false))
+            .then(|| "copied gates replace the gates the samples have now.".to_string()),
+        Confirm::IfFileExists => {
+            let path = arguments.get("path").and_then(Value::as_str)?;
+            let mut path = std::path::PathBuf::from(path);
+            if tool.name == "save_flowjo_workspace" && path.extension().is_none() {
+                path.set_extension("wsp");
+            }
+            path.exists()
+                .then(|| format!("{} exists and would be replaced.", path.display()))
+        }
+    }
+}
+
+fn run(session: &Session, command: &str, arguments: Map<String, Value>) -> Result<Value, AppError> {
+    match dispatch(session, command, Value::Object(arguments))? {
+        Reply::Json(value) => Ok(value),
+        Reply::Frame(_) => Err(AppError::invalid(
+            "That command answers with image data, which tools do not hand out.",
+        )),
+    }
+}
+
+/// A sample's parameters, numbered.
+fn parameters(session: &Session, arguments: &Map<String, Value>) -> Result<Value, AppError> {
+    let sample = arguments
+        .get("sample")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| AppError::invalid("sample must be a sample id from list_samples."))?;
+    let samples = run(session, "samples.list", Map::new())?;
+    let panel = samples
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row.get("id").and_then(Value::as_u64) == Some(sample))
+        .and_then(|row| row.get("panel").cloned())
+        .ok_or_else(|| AppError::not_found(format!("The workspace has no sample {sample}.")))?;
+    let mut request = Map::new();
+    request.insert("id".into(), panel);
+    let record = run(session, "panel.get", request)?;
+    let rows: Vec<Value> = record
+        .get("parameters")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(position, p)| {
+            json!({ "position": position, "name": p.get("name"), "label": p.get("label"), "range": p.get("range") })
+        })
+        .collect();
+    Ok(json!({ "sample": sample, "parameters": rows }))
+}
+
+/// Keeps, in each list of the reply, the entries that hold `filter`.
+fn keep_matching(value: Value, filter: &str) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(key, value)| match value {
+                    Value::Array(items) => (
+                        key,
+                        Value::Array(
+                            items
+                                .into_iter()
+                                .filter(|item| item.to_string().to_lowercase().contains(filter))
+                                .collect(),
+                        ),
+                    ),
+                    other => (key, other),
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn shorten(mut text: String) -> String {
+    if text.len() > MAX_REPLY {
+        let mut end = MAX_REPLY;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str(" … (cut short; ask for less, such as one sample or a filter)");
+    }
+    text
+}
+
+/// The tools in MCP's `tools/list` form.
+pub fn mcp_list() -> Value {
+    Value::Array(
+        tools()
+            .into_iter()
+            .map(|tool| {
+                json!({
+                    "name": tool.name,
+                    "description": tool.description,
+                    "inputSchema": tool.schema,
+                    "annotations": { "readOnlyHint": !tool.edits, "destructiveHint": tool.confirm != Confirm::Never }
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The tools in the OpenAI chat-completions `tools` form.
+pub fn openai_list() -> Value {
+    Value::Array(
+        tools()
+            .into_iter()
+            .map(|tool| {
+                json!({
+                    "type": "function",
+                    "function": { "name": tool.name, "description": tool.description, "parameters": tool.schema }
+                })
+            })
+            .collect(),
+    )
+}
