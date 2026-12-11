@@ -196,6 +196,8 @@ pub struct AppInfo {
     pub version: &'static str,
     /// The extension of workspace files, without the dot.
     pub workspace_extension: &'static str,
+    /// The extension of template files, without the dot.
+    pub template_extension: &'static str,
     /// The folder of the event cache.
     pub cache_dir: String,
     /// The engine's memory use.
@@ -410,6 +412,7 @@ impl Session {
         Ok(AppInfo {
             version: env!("CARGO_PKG_VERSION"),
             workspace_extension: WORKSPACE_EXTENSION,
+            template_extension: crate::templates::TEMPLATE_EXTENSION,
             cache_dir: self.config.cache_dir.display().to_string(),
             memory: self.memory(),
             recent: self.recent(),
@@ -453,7 +456,7 @@ impl Session {
         self.open_file(path)
     }
 
-    fn open_file(&self, path: &Path) -> Result<WorkspaceState, AppError> {
+    pub(crate) fn open_file(&self, path: &Path) -> Result<WorkspaceState, AppError> {
         // Opened before the current workspace is closed, so that a file that
         // cannot be opened leaves the current one in place.
         let already = self
@@ -712,7 +715,7 @@ impl Session {
 
 /// Whether two paths name the same file, as far as can be told without
 /// opening it.
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (fs::canonicalize(a), fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
@@ -744,7 +747,7 @@ where
     }
 }
 
-fn report(open: &Open, step: Option<Step>) -> Result<StepReport, AppError> {
+pub(crate) fn report(open: &Open, step: Option<Step>) -> Result<StepReport, AppError> {
     Ok(StepReport {
         done: step.is_some(),
         label: step.map(|s| s.label),

@@ -492,6 +492,12 @@ pub struct Sample {
     pub keyword_count: usize,
     /// Where the copied keywords are in the file.
     pub keywords_span: Option<Span>,
+    /// Keywords set in the workspace, by name and value. [`save`](crate::save)
+    /// writes each over the copied keyword of the same name, compared
+    /// without regard to case, or adds it, and keeps the rest as the file
+    /// has them. Empty when the reader makes the sample: a value FlowJo
+    /// copied, edited or not, is among the copied keywords.
+    pub keyword_edits: Vec<(String, String)>,
     /// Children of the `Sample` element the reader has no rule for, by name
     /// and place.
     pub other: Vec<(String, Span)>,

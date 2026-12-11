@@ -76,14 +76,47 @@ pub struct SampleRecord {
     /// The few keywords the sample list shows, by upper-case name.
     #[serde(default)]
     pub keywords: BTreeMap<String, String>,
+    /// Keywords set in the workspace, by name as the person wrote it. Each
+    /// takes the place of the file's keyword of the same name, compared
+    /// without regard to case, or adds one the file does not have. The FCS
+    /// file itself is never changed (see [`crate::keywords`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub edited: BTreeMap<String, String>,
 }
 
 impl SampleRecord {
     fn keyword(&self, names: &[&str]) -> Option<&str> {
-        names
+        names.iter().find_map(|name| self.value(name))
+    }
+
+    /// The workspace's edit of a keyword, by its name in any case.
+    pub fn edit_of(&self, name: &str) -> Option<(&str, &str)> {
+        self.edited
             .iter()
-            .find_map(|name| self.keywords.get(*name))
-            .map(String::as_str)
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+
+    /// The value of a keyword the sample list keeps, or that the workspace
+    /// set, by its upper-case name. A workspace edit wins.
+    pub fn value(&self, upper: &str) -> Option<&str> {
+        match self.edit_of(upper) {
+            Some((_, value)) => Some(value),
+            None => self.keywords.get(upper).map(String::as_str),
+        }
+    }
+
+    /// Every keyword [`value`](Self::value) can give, by upper-case name.
+    pub fn known_keywords(&self) -> BTreeMap<String, &str> {
+        let mut all: BTreeMap<String, &str> = self
+            .keywords
+            .iter()
+            .map(|(key, value)| (key.clone(), value.as_str()))
+            .collect();
+        for (key, value) in &self.edited {
+            all.insert(key.to_uppercase(), value);
+        }
+        all
     }
 
     /// The well the sample was recorded from, when the file names one.
@@ -193,6 +226,7 @@ pub fn inspect(path: &Path) -> Result<Inspected, AppError> {
             events: file.event_count(),
             panel,
             keywords,
+            edited: BTreeMap::new(),
         },
         panel_bytes,
     })

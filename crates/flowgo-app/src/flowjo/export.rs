@@ -51,6 +51,7 @@ use super::{LINK_KIND, ORIGIN_KIND, OriginRecord, SampleLink, unreadable};
 use crate::error::{AppError, file_name};
 use crate::gating::ScaleSpec;
 use crate::groups::{GroupRecord, stored as stored_groups, tree_key};
+use crate::keywords::with_edits;
 use crate::layout::stored as stored_layouts;
 use crate::sample::{PanelRecord, SampleRecord};
 use crate::session::{Open, Session};
@@ -360,7 +361,7 @@ struct Writer<'a> {
     notes: Vec<String>,
     /// The FCS file of each sample that is new to the FlowJo workspace, by
     /// the `sampleID` it was given.
-    new_files: HashMap<String, String>,
+    new_files: HashMap<String, (String, BTreeMap<String, String>)>,
 }
 
 impl Writer<'_> {
@@ -631,7 +632,8 @@ impl Writer<'_> {
             ));
         }
 
-        self.new_files.insert(wsp_id.clone(), record.path.clone());
+        self.new_files
+            .insert(wsp_id.clone(), (record.path.clone(), record.edited.clone()));
         Some(Sample {
             id: wsp_id,
             name: record.name.clone(),
@@ -816,6 +818,13 @@ impl Session {
                                 samples, matrices, ..
                             } = &mut edited;
                             writer.update(&original, before, &mut samples[at], matrices, *id, link);
+                            if let Some(record) = snapshot.samples.get(id) {
+                                samples[at].keyword_edits = record
+                                    .edited
+                                    .iter()
+                                    .map(|(name, value)| (name.clone(), value.clone()))
+                                    .collect();
+                            }
                         } else {
                             removed.push(before.id.clone());
                         }
@@ -872,7 +881,7 @@ impl Session {
                     let keywords = |sample: &Sample| {
                         files
                             .get(&sample.id)
-                            .map(|file| fcs_keywords(file))
+                            .map(|(file, edited)| with_edits(fcs_keywords(file), edited))
                             .unwrap_or_default()
                     };
                     let report = save(&mut source, &original, &edited, keywords, &mut out)
@@ -910,7 +919,7 @@ impl Session {
                     let keywords = |sample: &Sample| {
                         files
                             .get(&sample.id)
-                            .map(|file| fcs_keywords(file))
+                            .map(|(file, edited)| with_edits(fcs_keywords(file), edited))
                             .unwrap_or_default()
                     };
                     write_new(&workspace, keywords, &mut out).map_err(|e| not_written(&path, &e))?;

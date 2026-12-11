@@ -1615,3 +1615,100 @@ fn layouts_made_in_flowgo_are_written_whole() {
     );
     assert_eq!(texts[0].attr("z"), Some("1"));
 }
+
+#[test]
+fn tables_come_in_with_a_flowjo_workspace() {
+    let dir = scratch("tables");
+    let data = dir.join("fcs");
+    fs::create_dir_all(&data).unwrap();
+    let mut workspace = Workspace::default();
+    let mut keywords = BTreeMap::new();
+    for (number, file) in [FIRST, SECOND].into_iter().enumerate() {
+        fs::copy(fixture(file), data.join(file)).unwrap();
+        let (sample, copied) = flowjo_sample(&(number + 1).to_string(), &data.join(file));
+        keywords.insert(sample.id.clone(), copied);
+        workspace.samples.push(sample);
+    }
+    let parameter = workspace.samples[0].parameters[0].name.to_string();
+    let column = |attributes: &[(&str, &str)]| XmlNode::new("TColumn", attributes);
+    let mut table = XmlNode::new("Table", &[("name", "Stats"), ("isBatch", "0")]);
+    let labelled = format!("{parameter} :: Label");
+    table.children = vec![
+        column(&[
+            ("analysisPath", "Cells/Low"),
+            ("statistic", "fj.stat.freqofparent"),
+            ("parameterName", ""),
+            ("rename", "Low cells"),
+            ("formula", ""),
+            ("ishiddencolumn", "0"),
+            ("valueType", "statistic"),
+        ]),
+        column(&[
+            ("analysisPath", "Cells"),
+            ("statistic", "Median"),
+            ("parameterName", &labelled),
+            ("rename", ""),
+            ("formula", ""),
+            ("ishiddencolumn", "0"),
+            ("valueType", "statistic"),
+        ]),
+        column(&[
+            ("analysisPath", "Cells"),
+            ("statistic", "Count"),
+            ("parameterName", ""),
+            ("formula", "a+b"),
+            ("valueType", "statistic"),
+        ]),
+    ];
+    let mut editor = XmlNode::new("TableEditor", &[("title", "Tables"), ("current", "Stats")]);
+    editor.children = vec![table];
+    workspace.sections.push(Section {
+        name: "TableEditor".into(),
+        span: Span::default(),
+        node: Some(editor),
+    });
+    let wsp = dir.join("Table plate.wsp");
+    let mut out = Vec::new();
+    write_new(&workspace, |sample| keywords[&sample.id].clone(), &mut out).unwrap();
+    fs::write(&wsp, out).unwrap();
+
+    let s = session(&dir);
+    let report = call(
+        &s,
+        "flowjo.import",
+        json!({ "path": wsp, "target": dir.join("w.flowgo") }),
+    );
+    assert_eq!(report["tables"], 1);
+    assert!(
+        report["left_out"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.as_str().unwrap().starts_with("Table Stats: column")),
+        "{report}"
+    );
+    let tables = call(&s, "tables.list", json!({}));
+    let id = tables[0]["id"].as_u64().unwrap();
+    assert_eq!(tables[0]["name"], "Stats");
+    assert_eq!(
+        tables[0]["columns"].as_array().unwrap().len(),
+        2,
+        "formula column left out"
+    );
+    assert_eq!(tables[0]["headers"][0], "Low cells");
+
+    let preview = call(&s, "tables.preview", json!({ "id": id, "summary_rows": false }));
+    // The first file has the parameter; the second does not, and says so.
+    let rows = preview["rows"].as_array().unwrap();
+    assert!(
+        rows[0]["cells"].as_array().unwrap().iter().all(|c| c != ""),
+        "{preview}"
+    );
+    assert!(rows[1]["cells"][0].as_str().unwrap().ends_with('%'));
+    assert_eq!(rows[1]["cells"][1], "");
+    assert_eq!(preview["problems"].as_array().unwrap().len(), 1, "{preview}");
+
+    // A second import of the same file does not make the table again.
+    let again = call(&s, "flowjo.import", json!({ "path": wsp }));
+    assert_eq!(again["tables"], 0);
+}

@@ -1,6 +1,9 @@
 import { useFlowJo } from "../state/flowjo";
 import { derivedStore } from "../state/derived";
+import { keywordsStore } from "../state/keywords";
+import { tablesStore } from "../state/tables";
 import { exportGatingMl, importGatingMl } from "../state/gatingml";
+import { newFromTemplate, saveTemplate } from "../state/templates";
 import { useAppState, useStore } from "../state/store";
 import { CompButton } from "./comp/CompButton";
 import { FileIcon, FolderIcon, Mark, PlusIcon, RedoIcon, UndoIcon } from "./icons";
@@ -25,6 +28,8 @@ export function TopBar() {
         items={[
           { label: "New workspace…", hint: "Ctrl+N", run: () => void store.newWorkspace() },
           { label: "Open workspace…", hint: "Ctrl+O", run: () => void store.openWorkspace() },
+          { label: "New workspace from template…", disabled: working, run: () => void newFromTemplate(store) },
+          { label: "Save as template…", disabled: !workspace.open || working, run: () => void saveTemplate(store) },
           { label: "Close workspace", disabled: !workspace.open, run: () => void store.closeWorkspace() },
           { label: "Open FlowJo workspace…", run: () => void flowjo.open() },
           { label: "Save for FlowJo…", disabled: !workspace.open || working, run: () => void flowjo.save() },
@@ -32,6 +37,16 @@ export function TopBar() {
             label: "Derived parameters…",
             disabled: !workspace.open || working,
             run: () => derivedStore(store).show(),
+          },
+          {
+            label: "Keywords…",
+            disabled: !workspace.open || working || focus === null,
+            run: () => keywordsStore(store).show(),
+          },
+          {
+            label: "Tables…",
+            disabled: !workspace.open || working,
+            run: () => tablesStore(store).show(),
           },
           {
             label: "Import Gating-ML gates…",

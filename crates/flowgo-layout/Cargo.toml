@@ -1,6 +1,6 @@
 [package]
 name = "flowgo-layout"
-description = "FlowGo's layout pages: plots and overlays placed on a page, drawn to PNG in a fixed amount of memory"
+description = "FlowGo's layout pages: plots and overlays placed on a page, drawn to PNG in a fixed amount of memory, or to SVG and PDF"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,9 +16,14 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "si
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
 # Writes the image row by row as it is drawn.
 png = "0.18"
+# Compresses the drawing and the images of a PDF.
+flate2 = "1"
+# Checksums of the entries of a PowerPoint deck (already used by png).
+crc32fast = "1"
 
 [dev-dependencies]
 serde_json = "1"
+crc32fast = "1"
 
 [lints]
 workspace = true

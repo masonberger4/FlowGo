@@ -13,6 +13,8 @@
 //! | `workspace.create` | `path` | `WorkspaceState` |
 //! | `workspace.open` | `path` | `WorkspaceState` |
 //! | `workspace.close` | | `WorkspaceState` |
+//! | `templates.save` | [`SaveTemplate`](crate::templates::SaveTemplate) | [`TemplateSaved`](crate::templates::TemplateSaved) |
+//! | `templates.create` | [`CreateFromTemplate`](crate::templates::CreateFromTemplate) | [`TemplateApplied`](crate::templates::TemplateApplied) |
 //! | `recent.forget` | `path` | list of [`Recent`](crate::Recent) |
 //! | `samples.list` | | list of [`SampleRow`](crate::SampleRow) |
 //! | `samples.add` | `paths` | [`AddReport`](crate::AddReport) |
@@ -30,6 +32,9 @@
 //! | `gates.auto.preview` | [`AutoPreviewArgs`](crate::auto::AutoPreviewArgs) | [`AutoPreview`](crate::auto::AutoPreview) |
 //! | `gates.auto.plate` | [`AutoPlateArgs`](crate::auto::AutoPlateArgs) | [`AutoPlateReport`](crate::auto::AutoPlateReport) |
 //! | `groups.list` | | list of [`GroupRow`](crate::groups::GroupRow) |
+//! | `keywords.list` | `sample` | [`SampleKeywords`](crate::keywords::SampleKeywords) |
+//! | `keywords.set` | `samples`, `name`, `value` | [`StepReport`](crate::StepReport) |
+//! | `keywords.revert` | `samples`, `name` | `StepReport` |
 //! | `groups.keywords` | | list of [`KeywordRow`](crate::groups::KeywordRow) |
 //! | `groups.create` | [`CreateGroup`](crate::groups::CreateGroup) | [`GroupReport`](crate::groups::GroupReport) |
 //! | `groups.update` | [`UpdateGroup`](crate::groups::UpdateGroup) | `GroupReport` |
@@ -38,6 +43,12 @@
 //! | `groups.remove_samples` | `GroupSamples` | `GroupReport` |
 //! | `groups.by_keyword` | `keyword` | `GroupReport` |
 //! | `groups.apply` | [`ApplyGroup`](crate::groups::ApplyGroup) | `GateReport` |
+//! | `tables.list` | | list of [`TableRow`](crate::tables::TableRow) |
+//! | `tables.create` | [`CreateTable`](crate::tables::CreateTable) | [`TableReport`](crate::tables::TableReport) |
+//! | `tables.update` | [`UpdateTable`](crate::tables::UpdateTable) | `TableReport` |
+//! | `tables.remove` | `id` | `TableReport` |
+//! | `tables.preview` | [`RunTable`](crate::tables::RunTable) | [`TablePreview`](crate::tables::TablePreview) |
+//! | `tables.export` | `RunTable` with `path` | [`TableExported`](crate::tables::TableExported) |
 //! | `layouts.list` | | list of [`LayoutRow`](crate::layout::LayoutRow) |
 //! | `layouts.create` | [`CreateLayout`](crate::layout::CreateLayout) | [`LayoutReport`](crate::layout::LayoutReport) |
 //! | `layouts.update` | [`UpdateLayout`](crate::layout::UpdateLayout) | `LayoutReport` |
@@ -163,6 +174,8 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "workspace.create" => json(session.create_workspace(&args::<PathArgs>(arguments)?.path)?),
         "workspace.open" => json(session.open_workspace(&args::<PathArgs>(arguments)?.path)?),
         "workspace.close" => json(session.close_workspace()?),
+        "templates.save" => json(session.save_template(&args(arguments)?)?),
+        "templates.create" => json(session.create_from_template(&args(arguments)?)?),
         "recent.forget" => json(session.forget_recent(&args::<PathArgs>(arguments)?.path)),
         "samples.list" => json(session.samples()?),
         "samples.add" => json(session.add_samples(&args::<PathsArgs>(arguments)?.paths)?),
@@ -188,6 +201,15 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "groups.remove_samples" => json(session.remove_from_group(&args(arguments)?)?),
         "groups.by_keyword" => json(session.groups_by_keyword(&args(arguments)?)?),
         "groups.apply" => json(session.apply_group(&args(arguments)?)?),
+        "keywords.list" => json(session.sample_keywords(&args(arguments)?)?),
+        "keywords.set" => json(session.set_keyword(&args(arguments)?)?),
+        "keywords.revert" => json(session.revert_keyword(&args(arguments)?)?),
+        "tables.list" => json(session.tables()?),
+        "tables.create" => json(session.create_table(args(arguments)?)?),
+        "tables.update" => json(session.update_table(args(arguments)?)?),
+        "tables.remove" => json(session.remove_table(&args(arguments)?)?),
+        "tables.preview" => json(session.preview_table(&args(arguments)?)?),
+        "tables.export" => json(session.export_table(&args(arguments)?)?),
         "derived.list" => json(session.derived()?),
         "derived.check" => json(session.check_formula(&args(arguments)?)?),
         "derived.put" => json(session.put_derived(args(arguments)?)?),

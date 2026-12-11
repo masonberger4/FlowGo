@@ -52,6 +52,7 @@ pub mod flowjo;
 pub mod gating;
 pub mod groups;
 pub mod images;
+pub mod keywords;
 pub mod kinetics;
 pub mod layout;
 pub mod plate;
@@ -59,6 +60,8 @@ pub mod plot;
 pub mod proliferation;
 pub mod sample;
 mod session;
+pub mod tables;
+pub mod templates;
 
 pub use api::{Reply, dispatch};
 pub use error::AppError;

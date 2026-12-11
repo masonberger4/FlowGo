@@ -271,6 +271,38 @@ fn a_page_of_overlays_is_drawn_and_exported() {
         "io"
     );
 
+    // The extension picks the format; a vector file is sized in points.
+    let report = call(
+        &s,
+        "layouts.export",
+        json!({ "id": id, "path": dir.join("page.SVG") }),
+    );
+    assert_eq!(report["format"], "svg");
+    assert_eq!(
+        (report["width"].as_u64(), report["height"].as_u64()),
+        (Some(612), Some(792))
+    );
+    let svg = fs::read_to_string(dir.join("page.SVG")).unwrap();
+    assert!(svg.contains("viewBox=\"0 0 612 792\"") && svg.trim_end().ends_with("</svg>"));
+    let report = call(
+        &s,
+        "layouts.export",
+        json!({ "id": id, "path": dir.join("page.pdf") }),
+    );
+    assert_eq!(report["format"], "pdf");
+    let pdf = fs::read(dir.join("page.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF-") && pdf.ends_with(b"%%EOF\n"));
+    assert_eq!(pdf.len() as u64, report["bytes"].as_u64().unwrap());
+    assert_eq!(
+        code(
+            &s,
+            "layouts.export",
+            json!({ "id": id, "path": dir.join("page.gif") })
+        ),
+        "invalid"
+    );
+    assert!(!dir.join("page.gif").exists());
+
     // Nothing of the layout holds events: the workspace's memory use stays
     // within the budget after drawing.
     let memory = call(&s, "memory.stats", json!({}));
@@ -455,4 +487,42 @@ fn a_layout_is_repeated_over_a_group() {
         "invalid"
     );
     assert!(!dir.join("no.png").exists());
+
+    // To PDF: one file, a page per sample, and a sheet per page of tiles.
+    let report = call(
+        &s,
+        "layouts.batch",
+        json!({ "id": id, "group": group, "path": dir.join("plate.pdf") }),
+    );
+    assert_eq!(report["format"], "pdf");
+    let files = report["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{report}");
+    assert_eq!(files[0]["pages"], 3);
+    assert_eq!(
+        (files[0]["width"].as_u64(), files[0]["height"].as_u64()),
+        (Some(612), Some(792))
+    );
+    let pdf = fs::read(dir.join("plate.pdf")).unwrap();
+    assert!(String::from_utf8_lossy(&pdf).contains("/Count 3"));
+    assert!(!dir.join("plate.pdf.part").exists());
+    let report = call(
+        &s,
+        "layouts.batch",
+        json!({ "id": id, "group": group, "path": dir.join("tiles.pdf"), "arrange": "grid", "columns": 3 }),
+    );
+    assert_eq!(report["files"].as_array().unwrap().len(), 1);
+    assert_eq!(report["files"][0]["pages"], 1);
+    // SVG: a file per sample, as PNG.
+    let report = call(
+        &s,
+        "layouts.batch",
+        json!({ "id": id, "group": group, "path": dir.join("pages.svg") }),
+    );
+    assert_eq!(report["files"].as_array().unwrap().len(), 3);
+    assert!(
+        report["files"][0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("pages-1-a.svg")
+    );
 }
