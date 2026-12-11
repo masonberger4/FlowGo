@@ -5,7 +5,7 @@
 use flowgo_layout::render::{count_axis, smoothed};
 use flowgo_layout::{
     AxisScene, Body, LayerScene, Options, PdfWriter, PlotScene, Scene, SceneItem, TextScene, TickScene,
-    YMode, render_pdf, render_png, render_svg, text_box_size,
+    YMode, render_jpeg, render_pdf, render_png, render_svg, text_box_size,
 };
 
 fn bump(centre: f64, spread: f64, events: f64) -> Vec<u32> {
@@ -418,4 +418,68 @@ fn write_vector_pages_to_look_at() {
         )
         .unwrap();
     }
+}
+
+#[test]
+fn a_jpeg_is_the_page_as_drawn_whatever_the_bands() {
+    let scene = scene();
+    let (png_file, _) = draw(&scene, 150.0, 64 << 20);
+    let (_, expected) = decode(&png_file);
+    // Small bands whose rows are not a multiple of eight, and one band.
+    for band_bytes in [200_000, 64 << 20] {
+        let mut file = Vec::new();
+        let done = render_jpeg(
+            &scene,
+            Options {
+                dpi: 150.0,
+                band_bytes,
+            },
+            92,
+            &mut file,
+        )
+        .unwrap();
+        let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(&file));
+        let pixels = decoder.decode().unwrap();
+        let info = decoder.info().unwrap();
+        assert_eq!(
+            (u32::from(info.width), u32::from(info.height)),
+            (done.width, done.height)
+        );
+        assert_eq!(info.pixel_format, jpeg_decoder::PixelFormat::RGB24);
+        assert_eq!(pixels.len(), expected.len());
+        let total: u64 = pixels
+            .iter()
+            .zip(&expected)
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        let mean = total as f64 / pixels.len() as f64;
+        assert!(mean < 2.0, "mean difference {mean}");
+        // JFIF density: dots per inch.
+        assert_eq!(&file[6..11], b"JFIF\0");
+        assert_eq!((file[13], u16::from_be_bytes([file[14], file[15]])), (1, 150));
+    }
+}
+
+#[test]
+fn a_jpeg_at_any_quality_decodes() {
+    let scene = scene();
+    let mut sizes = Vec::new();
+    for quality in [1, 50, 100] {
+        let mut file = Vec::new();
+        render_jpeg(
+            &scene,
+            Options {
+                dpi: 72.0,
+                band_bytes: 1 << 20,
+            },
+            quality,
+            &mut file,
+        )
+        .unwrap();
+        jpeg_decoder::Decoder::new(std::io::Cursor::new(&file))
+            .decode()
+            .unwrap();
+        sizes.push(file.len());
+    }
+    assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2], "{sizes:?}");
 }

@@ -284,6 +284,22 @@ fn a_page_of_overlays_is_drawn_and_exported() {
     );
     let svg = fs::read_to_string(dir.join("page.SVG")).unwrap();
     assert!(svg.contains("viewBox=\"0 0 612 792\"") && svg.trim_end().ends_with("</svg>"));
+    // .jpg and .jpeg are JPEG images in pixels, at the dots per inch given.
+    for name in ["page.jpg", "page.JPEG"] {
+        let report = call(
+            &s,
+            "layouts.export",
+            json!({ "id": id, "path": dir.join(name), "dpi": 72 }),
+        );
+        assert_eq!(report["format"], "jpeg");
+        assert_eq!(
+            (report["width"].as_u64(), report["height"].as_u64()),
+            (Some(612), Some(792))
+        );
+        let jpeg = fs::read(dir.join(name)).unwrap();
+        assert!(jpeg.starts_with(&[0xff, 0xd8]) && jpeg.ends_with(&[0xff, 0xd9]));
+        assert_eq!(jpeg.len() as u64, report["bytes"].as_u64().unwrap());
+    }
     let report = call(
         &s,
         "layouts.export",
@@ -525,4 +541,14 @@ fn a_layout_is_repeated_over_a_group() {
             .unwrap()
             .ends_with("pages-1-a.svg")
     );
+    // JPEG: a file per sample, as PNG.
+    let report = call(
+        &s,
+        "layouts.batch",
+        json!({ "id": id, "group": group, "path": dir.join("pages.jpg"), "dpi": 72 }),
+    );
+    let files = report["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    assert!(files[0]["path"].as_str().unwrap().ends_with("pages-1-a.jpg"));
+    assert_eq!(files[0]["width"], 612);
 }

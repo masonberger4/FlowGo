@@ -88,11 +88,12 @@ interface PictureHeader {
 }
 
 /** The kinds of file a layout exports as. */
-export type ExportFormat = "png" | "svg" | "pdf" | "pptx";
+export type ExportFormat = "png" | "jpg" | "svg" | "pdf" | "pptx";
 
 /** What each format is called in the save dialog, and whether it is drawn as shapes. */
 export const EXPORT_FORMATS: Record<ExportFormat, { label: string; filter: string; vector: boolean }> = {
   png: { label: "PNG", filter: "PNG image", vector: false },
+  jpg: { label: "JPEG", filter: "JPEG image", vector: false },
   svg: { label: "SVG", filter: "SVG drawing", vector: true },
   pdf: { label: "PDF", filter: "PDF document", vector: true },
   pptx: { label: "PowerPoint", filter: "PowerPoint deck", vector: false },
@@ -559,7 +560,7 @@ export class LayoutStore {
             ? `Export a ${kind.label} for every sample`
             : `Export the batch as a ${kind.label}`,
       defaultName: `${layout.name} ${group.name}.${format}`,
-      filters: [{ name: kind.filter, extensions: [format] }],
+      filters: [{ name: kind.filter, extensions: format === "jpg" ? ["jpg", "jpeg"] : [format] }],
     });
     if (path === null) return;
     await this.main.perform(`Exporting ${layout.name} over ${group.name}`, async () => {
@@ -574,7 +575,7 @@ export class LayoutStore {
         const slides = report.files[0]?.pages ?? 0;
         made = `a PowerPoint deck of ${slides === 1 ? "1 slide" : `${slides} slides`} at ${dpi} dpi`;
       } else {
-        const noun = format === "png" ? "image" : `${kind.label} file`;
+        const noun = format === "png" || format === "jpg" ? "image" : `${kind.label} file`;
         const images = report.files.length === 1 ? `1 ${noun}` : `${report.files.length} ${noun}s`;
         made = kind.vector ? images : `${images} at ${dpi} dpi`;
       }
@@ -599,7 +600,7 @@ export class LayoutStore {
     const path = await this.main.host.pickSavePath({
       title: `Export the layout as ${format === "svg" ? "an SVG" : format === "pdf" ? "a PDF" : `a ${kind.label}`}`,
       defaultName: `${layout.name}.${format}`,
-      filters: [{ name: kind.filter, extensions: [format] }],
+      filters: [{ name: kind.filter, extensions: format === "jpg" ? ["jpg", "jpeg"] : [format] }],
     });
     if (path === null) return;
     await this.main.perform(`Exporting ${layout.name}`, async () => {
