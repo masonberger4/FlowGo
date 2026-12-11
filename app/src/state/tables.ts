@@ -9,7 +9,7 @@ import { useSyncExternalStore } from "react";
 import type { PopulationRow, ScaleRow, TreeReply, WorkspaceState } from "../engine/types";
 import type { Store } from "./store";
 
-/** What a column shows: a statistic of a population, or a keyword. */
+/** What a column shows: a statistic of a population, a keyword, or a FlowJo formula over other columns. */
 export type ColumnSpec =
   | {
       kind: "statistic";
@@ -21,7 +21,8 @@ export type ColumnSpec =
       /** The ancestor's name, for `freq_of`. */
       of?: string;
     }
-  | { kind: "keyword"; name: string };
+  | { kind: "keyword"; name: string }
+  | { kind: "formula"; formula: string };
 
 export type ColumnRecord = ColumnSpec & { rename?: string; hidden?: boolean };
 

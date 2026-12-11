@@ -60,7 +60,10 @@ impl Default for TableOptions {
     }
 }
 
-/// The values of a table's visible columns for one sample.
+/// The values of all a table's columns for one sample, hidden ones
+/// included, since a formula column may read a hidden column. Formula
+/// columns are [`Value::Missing`] here: [`TableRun`] computes them once it
+/// has every row.
 ///
 /// The sample is gated once, and every statistic the table asks about is
 /// computed in the gating engine's usual passes over it. A column whose
@@ -74,8 +77,9 @@ pub fn sample_values<S: EventSource + ?Sized>(
     let mut values = Vec::new();
     let mut requests = Vec::new();
     let mut asked = Vec::new();
-    for column in definition.visible() {
+    for column in &definition.columns {
         match &column.value {
+            ColumnValue::Formula(_) => values.push(Value::Missing),
             ColumnValue::Keyword(name) => {
                 values.push((sample.keywords)(name).map_or(Value::Missing, Value::Text));
             }
@@ -236,6 +240,12 @@ pub struct TableRun<'d, K: TableSink> {
     rows: u64,
     /// The row being built, reused from row to row.
     cells: Vec<Cell>,
+    /// For a table with formula columns: every row, by sample name, with a
+    /// value per column of the definition, kept until the formulas can be
+    /// computed at [`TableRun::finish`]. A formula may read the first row,
+    /// the row before or the row after, so such a table is written at the
+    /// end rather than row by row.
+    held: Option<Vec<(String, Vec<Value>)>>,
 }
 
 impl<'d, K: TableSink> TableRun<'d, K> {
@@ -258,6 +268,11 @@ impl<'d, K: TableSink> TableRun<'d, K> {
             sink,
             rows: 0,
             cells,
+            held: definition
+                .columns
+                .iter()
+                .any(|column| matches!(column.value, ColumnValue::Formula(_)))
+                .then(Vec::new),
         })
     }
 
@@ -267,11 +282,13 @@ impl<'d, K: TableSink> TableRun<'d, K> {
         mut sample: SampleInput<'_, S>,
     ) -> Result<(), TableError> {
         let values = sample_values(self.definition, &mut sample)?;
-        self.add_row(sample.name, &values)
+        self.add_full_row(sample.name, values)
     }
 
     /// Writes a row from values the caller already has, one per visible
-    /// column.
+    /// column. Hidden columns are empty to the table's formulas; to give
+    /// them values, use [`TableRun::add_full_row`]. Values given for
+    /// formula columns are replaced by the formulas' results.
     pub fn add_row(&mut self, name: &str, values: &[Value]) -> Result<(), TableError> {
         if values.len() != self.columns.len() {
             return Err(TableError::WrongColumnCount {
@@ -279,6 +296,52 @@ impl<'d, K: TableSink> TableRun<'d, K> {
                 found: values.len(),
             });
         }
+        if self.held.is_some() {
+            let mut given = values.iter();
+            let full = self
+                .definition
+                .columns
+                .iter()
+                .map(|column| {
+                    if column.hidden {
+                        Value::Missing
+                    } else {
+                        given.next().cloned().unwrap_or(Value::Missing)
+                    }
+                })
+                .collect();
+            return self.add_full_row(name, full);
+        }
+        self.write_values(name, values)
+    }
+
+    /// Writes a row from values the caller already has, one per column of
+    /// the definition, hidden ones included.
+    pub fn add_full_row(&mut self, name: &str, values: Vec<Value>) -> Result<(), TableError> {
+        if values.len() != self.definition.columns.len() {
+            return Err(TableError::WrongColumnCount {
+                expected: self.definition.columns.len(),
+                found: values.len(),
+            });
+        }
+        if let Some(held) = &mut self.held {
+            held.push((name.to_owned(), values));
+            self.rows += 1;
+            return Ok(());
+        }
+        let shown: Vec<Value> = self
+            .definition
+            .columns
+            .iter()
+            .zip(values)
+            .filter(|(column, _)| !column.hidden)
+            .map(|(_, value)| value)
+            .collect();
+        self.write_values(name, &shown)
+    }
+
+    /// Writes one row of visible values.
+    fn write_values(&mut self, name: &str, values: &[Value]) -> Result<(), TableError> {
         self.cells.clear();
         self.cells.push(Cell::Text(name.to_owned()));
         for ((value, column), summary) in values.iter().zip(&self.columns).zip(&mut self.summaries) {
@@ -312,7 +375,27 @@ impl<'d, K: TableSink> TableRun<'d, K> {
     /// itself does: its SD of a column is the SD of the numbers on the page.
     /// A column with no numbers has empty cells in both rows, and the SD of
     /// a single sample is empty.
+    ///
+    /// A table with formula columns computes them here and writes its rows.
+    /// A formula that cannot be computed leaves its cells empty; the reason
+    /// is given by [`crate::formula::check`].
     pub fn finish(mut self) -> Result<K, TableError> {
+        if let Some(held) = self.held.take() {
+            let (names, mut rows): (Vec<String>, Vec<Vec<Value>>) = held.into_iter().unzip();
+            crate::formula::fill(self.definition, &mut rows);
+            for (name, values) in names.iter().zip(rows) {
+                let shown: Vec<Value> = self
+                    .definition
+                    .columns
+                    .iter()
+                    .zip(values)
+                    .filter(|(column, _)| !column.hidden)
+                    .map(|(_, value)| value)
+                    .collect();
+                self.write_values(name, &shown)?;
+                self.rows -= 1;
+            }
+        }
         if self.options.summary_rows {
             let rows: [SummaryRow; 2] = [("Mean", Summary::mean), ("SD", Summary::sd)];
             for (label, statistic) in rows {

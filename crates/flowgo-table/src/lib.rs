@@ -99,6 +99,7 @@ mod engine;
 mod error;
 mod file;
 mod format;
+pub mod formula;
 mod sink;
 mod xlsx;
 

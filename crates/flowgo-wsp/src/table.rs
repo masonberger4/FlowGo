@@ -38,8 +38,8 @@ impl Table<'_> {
     /// and the export has the rows and columns of FlowJo's.
     ///
     /// A column FlowGo cannot compute does not stop the rest: it is listed
-    /// in [`TableImport::left_out`] with the reason. That is every formula
-    /// column for now, and a statistic FlowGo has no name for.
+    /// in [`TableImport::left_out`] with the reason. That is a statistic
+    /// FlowGo has no name for.
     pub fn definition(&self) -> TableImport {
         let mut import = TableImport {
             definition: TableDefinition::new(self.name()),
@@ -76,9 +76,20 @@ impl TableColumn<'_> {
     /// read by a guess: its `valueType` is `keyword`, and the keyword is
     /// its `keyword` attribute or else its `name`.
     pub fn definition(&self) -> Result<ColumnDefinition, String> {
-        let value = if !self.formula().is_empty() {
-            return Err("FlowGo does not compute formula columns yet".into());
-        } else if self.value_type().eq_ignore_ascii_case("keyword") {
+        if !self.formula().is_empty() {
+            // A formula column's header is its rename, or else its name
+            // (FlowGo's reading: no FlowJo file on hand has a formula).
+            let rename = [self.rename(), self.name()]
+                .into_iter()
+                .find(|name| !name.is_empty())
+                .map(str::to_owned);
+            return Ok(ColumnDefinition {
+                value: ColumnValue::Formula(self.formula().to_owned()),
+                rename,
+                hidden: self.hidden(),
+            });
+        }
+        let value = if self.value_type().eq_ignore_ascii_case("keyword") {
             let keyword = [self.keyword(), self.name()]
                 .into_iter()
                 .find(|keyword| !keyword.is_empty())
@@ -245,6 +256,29 @@ pub fn new_column(column: &ColumnDefinition, label: Option<&str>, first: &str) -
     let rename = column.rename.as_deref().unwrap_or_default();
     let hidden = if column.hidden { "1" } else { "0" };
     match &column.value {
+        // FlowGo's guess at FlowJo's attributes: no FlowJo file on hand has
+        // a formula column.
+        ColumnValue::Formula(formula) => {
+            let name = column.label();
+            XmlNode::new(
+                "TColumn",
+                &[
+                    ("analysisPath", ""),
+                    ("name", &name),
+                    ("identifier", &name),
+                    ("statistic", ""),
+                    ("parameterName", ""),
+                    ("rename", rename),
+                    ("formula", formula),
+                    ("iscontrolvalue", "0"),
+                    ("ishiddencolumn", hidden),
+                    ("shownumbers", "1"),
+                    ("valueType", "formula"),
+                    ("discriminator", ""),
+                    ("originalSample", first),
+                ],
+            )
+        }
         ColumnValue::Keyword(keyword) => XmlNode::new(
             "TColumn",
             &[

@@ -48,15 +48,28 @@ test("a table is made, previewed and undone", async ({ page }) => {
   await dialog.getByRole("button", { name: "Add column" }).click();
   await expect(columns.getByRole("row")).toHaveCount(3);
 
+  // A formula over the count, its reference inserted from the list.
+  await dialog.getByLabel("Column kind").selectOption("formula");
+  await dialog.getByLabel("Formula header").fill("Twice");
+  await dialog.getByLabel("Insert reference").selectOption("Count");
+  await dialog.getByLabel("Formula", { exact: true }).pressSequentially("*2");
+  await expect(dialog.getByLabel("Formula", { exact: true })).toHaveValue('<Cell column="Count"/>*2');
+  await dialog.getByRole("button", { name: "Add column" }).click();
+  await expect(columns.getByRole("row")).toHaveCount(4);
+
   const preview = dialog.getByRole("table", { name: "Preview" });
   await expect(preview.getByRole("columnheader", { name: "Count" })).toBeVisible();
   await expect(preview.getByRole("row", { name: /fortessa/ })).toBeVisible();
   await expect(preview.getByRole("row", { name: /^Mean/ })).toBeVisible();
+  await expect(preview.getByRole("columnheader", { name: "Twice" })).toBeVisible();
+  const row = preview.getByRole("row", { name: /fortessa/ });
+  const count = Number((await row.getByRole("cell").nth(0).innerText()).trim());
+  await expect(row.getByRole("cell").nth(2)).toHaveText(String(count * 2));
 
-  // Undo takes the keyword column back.
+  // Undo takes the formula column back.
   await page.keyboard.press("Escape");
   await page.keyboard.press("Control+z");
   await page.getByRole("button", { name: "Tables test" }).click();
   await page.getByRole("menuitem", { name: "Tables…" }).click();
-  await expect(dialog.getByRole("table", { name: "Columns" }).getByRole("row")).toHaveCount(2);
+  await expect(dialog.getByRole("table", { name: "Columns" }).getByRole("row")).toHaveCount(3);
 });

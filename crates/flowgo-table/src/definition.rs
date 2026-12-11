@@ -67,6 +67,9 @@ pub enum ColumnValue {
     },
     /// The value of one of the sample's keywords.
     Keyword(String),
+    /// A FlowJo formula over the table's other columns, such as
+    /// `<Cell column="Live | Count"/>*2`: see [`crate::formula`].
+    Formula(String),
 }
 
 /// A statistic a column can show. These are the gating engine's statistics,
@@ -231,6 +234,17 @@ impl ColumnDefinition {
         }
     }
 
+    /// A column that computes a FlowJo formula over the table's other
+    /// columns. Without a rename its header is the formula itself (FlowGo's
+    /// choice).
+    pub fn formula(text: impl Into<String>) -> ColumnDefinition {
+        ColumnDefinition {
+            value: ColumnValue::Formula(text.into()),
+            rename: None,
+            hidden: false,
+        }
+    }
+
     /// The same column under a header of the caller's choosing.
     #[must_use]
     pub fn renamed(mut self, header: impl Into<String>) -> ColumnDefinition {
@@ -252,7 +266,7 @@ impl ColumnDefinition {
             return rename.to_owned();
         }
         match &self.value {
-            ColumnValue::Keyword(name) => name.clone(),
+            ColumnValue::Keyword(name) | ColumnValue::Formula(name) => name.clone(),
             ColumnValue::Statistic {
                 population,
                 statistic,

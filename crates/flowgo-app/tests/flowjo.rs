@@ -1618,7 +1618,7 @@ fn layouts_made_in_flowgo_are_written_whole() {
 
 /// A workspace with one FlowJo table, "Stats": a frequency column
 /// renamed "Low cells", a median of the first parameter, and a formula
-/// column FlowGo does not import, in that order.
+/// column "Twice" of the first, in that order.
 fn table_plate(name: &str) -> (PathBuf, PathBuf) {
     let dir = scratch(name);
     let data = dir.join("fcs");
@@ -1658,7 +1658,8 @@ fn table_plate(name: &str) -> (PathBuf, PathBuf) {
             ("analysisPath", "Cells"),
             ("statistic", "Count"),
             ("parameterName", ""),
-            ("formula", "a+b"),
+            ("name", "Twice"),
+            ("formula", "<Cell column=\"Low cells\"/>*2"),
             ("valueType", "statistic"),
         ]),
     ];
@@ -1687,23 +1688,18 @@ fn tables_come_in_with_a_flowjo_workspace() {
         json!({ "path": wsp, "target": dir.join("w.flowgo") }),
     );
     assert_eq!(report["tables"], 1);
-    assert!(
-        report["left_out"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|line| line.as_str().unwrap().starts_with("Table Stats: column")),
-        "{report}"
-    );
+    assert_eq!(report["left_out"], json!([]), "{report}");
     let tables = call(&s, "tables.list", json!({}));
     let id = tables[0]["id"].as_u64().unwrap();
     assert_eq!(tables[0]["name"], "Stats");
     assert_eq!(
         tables[0]["columns"].as_array().unwrap().len(),
-        2,
-        "formula column left out"
+        3,
+        "the formula column comes in"
     );
     assert_eq!(tables[0]["headers"][0], "Low cells");
+    assert_eq!(tables[0]["columns"][2]["kind"], "formula");
+    assert_eq!(tables[0]["headers"][2], "Twice");
 
     let preview = call(&s, "tables.preview", json!({ "id": id, "summary_rows": false }));
     // The first file has the parameter; the second does not, and says so.
@@ -1713,6 +1709,17 @@ fn tables_come_in_with_a_flowjo_workspace() {
         "{preview}"
     );
     assert!(rows[1]["cells"][0].as_str().unwrap().ends_with('%'));
+    // The formula doubles the frequency on each row.
+    for row in rows {
+        let percent: f64 = row["cells"][0]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(" %")
+            .parse()
+            .unwrap();
+        let twice: f64 = row["cells"][2].as_str().unwrap().parse().unwrap();
+        assert!((twice - 2.0 * percent).abs() < 1.0, "{row}");
+    }
     assert_eq!(rows[1]["cells"][1], "");
     assert_eq!(preview["problems"].as_array().unwrap().len(), 1, "{preview}");
 
@@ -1762,7 +1769,10 @@ fn tables_go_back_out_on_save_for_flowjo() {
     call(
         &s,
         "tables.create",
-        json!({ "name": "Mine", "columns": [{ "kind": "statistic", "path": ["Cells"], "stat": "count" }] }),
+        json!({ "name": "Mine", "columns": [
+            { "kind": "statistic", "path": ["Cells"], "stat": "count" },
+            { "kind": "formula", "formula": "<Cell column=\"Cells | Count\"/>/2", "rename": "Half" },
+        ] }),
     );
     let saved = call(&s, "flowjo.save", json!({ "path": dir.join("edited.wsp") }));
     assert_eq!(saved["notes"], json!([]), "{saved}");
@@ -1778,7 +1788,7 @@ fn tables_go_back_out_on_save_for_flowjo() {
     assert_eq!(columns[1].attr("ishiddencolumn"), Some("1"));
     assert_eq!(
         columns[2].attr("formula"),
-        Some("a+b"),
+        Some("<Cell column=\"Low cells\"/>*2"),
         "the formula column stays where it was"
     );
     assert_eq!(columns[3].attr("valueType"), Some("keyword"));
@@ -1786,6 +1796,11 @@ fn tables_go_back_out_on_save_for_flowjo() {
     let mine = columns_of(editor, "Mine");
     assert_eq!(mine[0].attr("statistic"), Some("Count"));
     assert_eq!(mine[0].attr("analysisPath"), Some("Cells"));
+    assert_eq!(
+        mine[1].attr("formula"),
+        Some("<Cell column=\"Cells | Count\"/>/2")
+    );
+    assert_eq!(mine[1].attr("rename"), Some("Half"));
     let table = back
         .tables()
         .into_iter()
