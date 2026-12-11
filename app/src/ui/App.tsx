@@ -3,6 +3,7 @@ import { compStore, useCompState } from "../state/comp";
 import { heatmapStore, useHeatmapState } from "../state/heatmap";
 import { layoutStore, useLayoutState } from "../state/layouts";
 import { useAppState, useStore } from "../state/store";
+import { CellCycle } from "./cellcycle/CellCycle";
 import { CellImages } from "./cells/CellImages";
 import { CompScreen } from "./comp/CompScreen";
 import { DerivedParameters } from "./derived/DerivedParameters";
@@ -77,6 +78,7 @@ export function App() {
       <StatusBar />
       <FlowJoImport />
       {workspace.open && <CellImages />}
+      {workspace.open && <CellCycle />}
       {workspace.open && <DerivedParameters />}
       <Toasts />
       <SaveOnClose />
