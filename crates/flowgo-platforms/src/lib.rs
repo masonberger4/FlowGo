@@ -8,14 +8,17 @@
 //!   a dye that halves with each division, with FlowJo's generation model
 //!   and statistics (division, proliferation, expansion and replication
 //!   indices, percent divided).
+//! * [`kinetics`]: a statistic of a parameter against acquisition time, with
+//!   FlowJo's thresholds, smoothing and time range statistics.
 //!
-//! A platform works on a [`Histogram`] of binned counts and never on events,
+//! The histogram platforms work on a [`Histogram`] of binned counts and never on events,
 //! so a fit takes the same memory for a thousand events or a hundred million.
 //! Nothing here panics on bad input: an empty or flat histogram is an error.
 
 pub mod cell_cycle;
 mod fit;
 mod histogram;
+pub mod kinetics;
 pub mod proliferation;
 
 pub use histogram::Histogram;

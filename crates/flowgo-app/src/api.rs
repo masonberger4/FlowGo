@@ -67,6 +67,8 @@
 //! | `embed.status`, `embed.cancel` | none | [`EmbedStatus`](crate::embed::EmbedStatus) |
 //! | `plugins.list` | none | [`PluginList`](crate::embed::PluginList) |
 //! | `platforms.cellcycle` | [`CellCycleArgs`](crate::cellcycle::CellCycleArgs) | [`CellCycleResult`](crate::cellcycle::CellCycleResult) |
+//! | `platforms.proliferation` | [`ProliferationArgs`](crate::proliferation::ProliferationArgs) | [`ProliferationResult`](crate::proliferation::ProliferationResult) |
+//! | `platforms.kinetics` | [`KineticsArgs`](crate::kinetics::KineticsArgs) | [`KineticsResult`](crate::kinetics::KineticsResult) |
 //! | `plate.heatmap` | [`HeatmapArgs`](crate::plate::HeatmapArgs) | [`HeatmapReply`](crate::plate::HeatmapReply) |
 //! | `images.list` | [`ImageListArgs`](crate::images::ImageListArgs) | [`ImageList`](crate::images::ImageList) |
 //! | `images.read` | [`ImageReadArgs`](crate::images::ImageReadArgs) | [`Frame`] of one cell's channels |
@@ -232,6 +234,8 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "embed.cancel" => json(session.embed_cancel()),
         "plugins.list" => json(session.plugins()),
         "platforms.cellcycle" => json(session.cell_cycle(&args(arguments)?)?),
+        "platforms.proliferation" => json(session.proliferation(&args(arguments)?)?),
+        "platforms.kinetics" => json(session.kinetics(&args(arguments)?)?),
         "plate.heatmap" => json(session.plate_heatmap(&args(arguments)?)?),
         "events.export" => json(session.export_events(&args(arguments)?)?),
         "images.list" => json(session.image_list(&args(arguments)?)?),
