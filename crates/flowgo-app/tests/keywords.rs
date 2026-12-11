@@ -209,3 +209,88 @@ fn an_edited_file_keyword_reverts_to_the_file_value() {
     );
     assert_eq!(nothing["done"], false);
 }
+
+/// The keywords a saved `.wsp` holds for each sample, by sample name.
+fn saved_keywords(path: &Path) -> Vec<(String, Vec<(String, String)>)> {
+    let workspace = flowgo_wsp::read_file(path).unwrap();
+    let mut file = fs::File::open(path).unwrap();
+    workspace
+        .samples
+        .iter()
+        .map(|sample| {
+            let mut found = Vec::new();
+            flowgo_wsp::read_keywords(&mut file, sample, |name, value| {
+                found.push((name.to_owned(), value.to_owned()));
+            })
+            .unwrap();
+            (sample.name.clone(), found)
+        })
+        .collect()
+}
+
+fn value<'a>(keywords: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    keywords
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+#[test]
+fn edits_on_samples_from_a_flowjo_workspace_are_saved_for_flowjo() {
+    let (session, _, _) = workspace("flowjo");
+    let dir = scratch("flowjo-files");
+    // A workspace saved for FlowJo, then opened as one.
+    let made = dir.join("made.wsp");
+    call(&session, "flowjo.save", json!({ "path": made }));
+    let before = saved_keywords(&made);
+    let opened = Session::new(SessionConfig::under(dir.join("app")));
+    let report = call(
+        &opened,
+        "flowjo.import",
+        json!({ "path": made, "target": dir.join("opened.flowgo") }),
+    );
+    let ids: Vec<u64> = report["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_u64().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 2);
+
+    call(
+        &opened,
+        "keywords.set",
+        json!({ "samples": [ids[0]], "name": "Treatment", "value": "drug <A> & \"B\"" }),
+    );
+    // A keyword the file has, named in another case.
+    assert!(value(&before[0].1, "$CYT").is_some(), "the file has $CYT");
+    call(
+        &opened,
+        "keywords.set",
+        json!({ "samples": [ids[0]], "name": "$cyt", "value": "Edited" }),
+    );
+
+    let again = dir.join("again.wsp");
+    let saved = call(&opened, "flowjo.save", json!({ "path": again }));
+    assert!(
+        !saved["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap().contains("eyword")),
+        "{saved}"
+    );
+    let after = saved_keywords(&again);
+    assert_eq!(after.len(), 2);
+    let edited = after.iter().find(|(name, _)| *name == before[0].0).unwrap();
+    let other = after.iter().find(|(name, _)| *name == before[1].0).unwrap();
+    assert_eq!(value(&edited.1, "Treatment"), Some("drug <A> & \"B\""));
+    assert_eq!(value(&edited.1, "$CYT"), Some("Edited"));
+    // Edited in place: the keyword keeps its place and its name's case,
+    // and only the new one is added.
+    assert_eq!(edited.1.len(), before[0].1.len() + 1);
+    let at = |list: &[(String, String)]| list.iter().position(|(key, _)| key == "$CYT");
+    assert_eq!(at(&edited.1), at(&before[0].1));
+    // The other sample's keywords are as they were.
+    assert_eq!(other.1, before[1].1);
+}
