@@ -1003,6 +1003,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowgo-dimred"
+version = "0.1.0"
+
+[[package]]
 name = "flowgo-fcs"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,13 @@
+[package]
+name = "flowgo-dimred"
+description = "Dimensionality reduction for FlowGo: Barnes-Hut t-SNE with opt-SNE stopping, the way FlowJo's tSNE platform runs it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
