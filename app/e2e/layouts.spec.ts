@@ -260,6 +260,15 @@ test("a text box is added, filled, resized and coloured as FlowJo draws one, and
   expect(png.subarray(1, 4).toString("latin1")).toBe("PNG");
   // A letter page at 150 dots per inch.
   expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([1275, 1650]);
+
+  // As PDF: shapes, so the resolution is not asked for.
+  await page.getByLabel("Export format").selectOption("pdf");
+  await expect(page.getByLabel("Export resolution")).toBeDisabled();
+  page.once("dialog", (dialog) => void dialog.accept(join(folder, "Figure 1.pdf")));
+  await page.getByRole("button", { name: "Export PDF" }).click();
+  await expect(page.locator(".toast", { hasText: "Exported Figure 1 as PDF: 612 by 792 points." })).toBeVisible();
+  expect(readFileSync(join(folder, "Figure 1.pdf")).subarray(0, 5).toString("latin1")).toBe("%PDF-");
+  await page.getByLabel("Export format").selectOption("png");
 });
 
 test("a layout is repeated over a group, page by page, and exported as a batch", async ({ page }) => {
@@ -295,6 +304,15 @@ test("a layout is repeated over a group, page by page, and exported as a batch",
   await page.getByRole("button", { name: "Export batch" }).click();
   await expect(page.locator(".toast", { hasText: "Exported Figure 1 for 2 samples of Pair: 1 image at 72 dpi." })).toBeVisible();
   expect(existsSync(join(folder, "Grid.png"))).toBe(true);
+
+  // To PDF: one file, a page per sample.
+  await page.getByLabel("Batch arrangement").selectOption("pages");
+  await page.getByLabel("Export format").selectOption("pdf");
+  page.once("dialog", (dialog) => void dialog.accept(join(folder, "Batch.pdf")));
+  await page.getByRole("button", { name: "Export batch" }).click();
+  await expect(page.locator(".toast", { hasText: "Exported Figure 1 for 2 samples of Pair: a PDF of 2 pages." })).toBeVisible();
+  expect(readFileSync(join(folder, "Batch.pdf")).toString("latin1")).toContain("/Count 2");
+  await page.getByLabel("Export format").selectOption("png");
 
   // Back to the layout as it is stored.
   await page.getByLabel("Group to repeat over").selectOption({ label: "No group" });

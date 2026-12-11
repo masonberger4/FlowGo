@@ -8,7 +8,7 @@
 
 use std::io::Write;
 
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
+use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 use crate::model::{TEXT_ASCENT, TEXT_BORDER, TEXT_BOX_PADDING, TEXT_LINE_HEIGHT, YMode};
 use crate::scene::{AxisScene, Body, LayerScene, PlotScene, Scene, SceneItem, TextScene};
@@ -118,7 +118,31 @@ struct Band<'a> {
     bottom: f32,
 }
 
-impl Band<'_> {
+/// What the drawing of a page needs from its target: a band of pixels, or
+/// a vector file. Every position is in page points, from the top left.
+pub(crate) trait Painter {
+    /// The font text is drawn with, `None` to draw no text.
+    fn font(&self) -> Option<&Font>;
+    /// Whether the part of the page from `top` to `bottom` is left out of
+    /// this drawing, so that its items can be skipped.
+    fn misses(&self, _top: f32, _bottom: f32) -> bool {
+        false
+    }
+    fn rect(&mut self, x: f32, y: f32, width: f32, height: f32, color: [u8; 3], alpha: u8);
+    fn line(&mut self, from: (f32, f32), to: (f32, f32), width: f32, color: [u8; 3]);
+    /// Fills a closed path, with the non-zero winding rule.
+    fn fill(&mut self, path: &Path, color: [u8; 3], alpha: u8);
+    /// Strokes a path with round joins.
+    fn stroke(&mut self, path: &Path, width: f32, color: [u8; 3]);
+    /// Draws the cells of a density plot in the plot's box.
+    fn density(&mut self, plot: &PlotScene, layer: &LayerScene, bins: usize);
+}
+
+impl Painter for Band<'_> {
+    fn font(&self) -> Option<&Font> {
+        self.font
+    }
+
     fn misses(&self, top: f32, bottom: f32) -> bool {
         bottom < self.top || top > self.bottom
     }
@@ -144,51 +168,80 @@ impl Band<'_> {
         }
     }
 
-    /// Draws one line of text. `anchor` is 0 to start at `x`, 0.5 to centre
-    /// on it and 1 to end at it; `y` is the baseline. `turned` draws the
-    /// text upwards, for the title of a y axis.
-    // Every argument is a plain number of one drawing call.
-    #[allow(clippy::too_many_arguments)]
-    fn text(&mut self, text: &str, x: f32, y: f32, size: f32, anchor: f32, turned: bool, color: [u8; 3]) {
-        let Some(font) = self.font else { return };
-        let Some(path) = font.outline(text, size) else {
-            return;
-        };
-        let shift = -font.width(text, size) * anchor;
-        let place = if turned {
-            Transform::from_translate(shift, 0.0)
-                .post_rotate(-90.0)
-                .post_translate(x, y)
-        } else {
-            Transform::from_translate(x + shift, y)
-        };
+    fn fill(&mut self, path: &Path, color: [u8; 3], alpha: u8) {
         self.pixels.fill_path(
-            &path,
-            &paint(color, 255),
+            path,
+            &paint(color, alpha),
             FillRule::Winding,
-            place.post_concat(self.to_pixels),
+            self.to_pixels,
             None,
         );
     }
 
-    /// Text cut short with "..." so that it fits in `room`.
-    fn fitted(&self, text: &str, size: f32, room: f32) -> String {
-        let Some(font) = self.font else {
-            return text.to_owned();
+    fn stroke(&mut self, path: &Path, width: f32, color: [u8; 3]) {
+        let stroke = Stroke {
+            width,
+            line_join: tiny_skia::LineJoin::Round,
+            ..Stroke::default()
         };
-        if font.width(text, size) <= room {
-            return text.to_owned();
-        }
-        let mut kept: Vec<char> = text.chars().collect();
-        while !kept.is_empty() {
-            kept.pop();
-            let candidate: String = kept.iter().collect::<String>() + "...";
-            if font.width(&candidate, size) <= room {
-                return candidate;
-            }
-        }
-        String::new()
+        self.pixels
+            .stroke_path(path, &paint(color, 255), &stroke, self.to_pixels, None);
     }
+
+    fn density(&mut self, plot: &PlotScene, layer: &LayerScene, bins: usize) {
+        draw_density(self, plot, layer, bins);
+    }
+}
+
+/// Draws one line of text. `anchor` is 0 to start at `x`, 0.5 to centre
+/// on it and 1 to end at it; `y` is the baseline. `turned` draws the
+/// text upwards, for the title of a y axis.
+// Every argument is a plain number of one drawing call.
+#[allow(clippy::too_many_arguments)]
+fn text<P: Painter + ?Sized>(
+    painter: &mut P,
+    text: &str,
+    x: f32,
+    y: f32,
+    size: f32,
+    anchor: f32,
+    turned: bool,
+    color: [u8; 3],
+) {
+    let Some(font) = painter.font() else { return };
+    let Some(path) = font.outline(text, size) else {
+        return;
+    };
+    let shift = -font.width(text, size) * anchor;
+    let place = if turned {
+        Transform::from_translate(shift, 0.0)
+            .post_rotate(-90.0)
+            .post_translate(x, y)
+    } else {
+        Transform::from_translate(x + shift, y)
+    };
+    if let Some(path) = path.transform(place) {
+        painter.fill(&path, color, 255);
+    }
+}
+
+/// Text cut short with "..." so that it fits in `room`.
+fn fitted<P: Painter + ?Sized>(painter: &P, text: &str, size: f32, room: f32) -> String {
+    let Some(font) = painter.font() else {
+        return text.to_owned();
+    };
+    if font.width(text, size) <= room {
+        return text.to_owned();
+    }
+    let mut kept: Vec<char> = text.chars().collect();
+    while !kept.is_empty() {
+        kept.pop();
+        let candidate: String = kept.iter().collect::<String>() + "...";
+        if font.width(&candidate, size) <= room {
+            return candidate;
+        }
+    }
+    String::new()
 }
 
 /// Smooths the counts of a histogram a little, as FlowJo's histograms are:
@@ -261,6 +314,32 @@ fn heat(level: f32) -> [u8; 3] {
     color
 }
 
+/// The cells of a density plot as an image of `bins` by `bins` RGB pixels,
+/// the top row first, white where a cell is empty. `None` when the layer has
+/// no events or its counts are not `bins` squared.
+pub(crate) fn density_image(layer: &LayerScene, bins: usize) -> Option<Vec<u8>> {
+    if bins == 0 || layer.counts.len() != bins * bins {
+        return None;
+    }
+    let peak = layer.counts.iter().copied().max().unwrap_or(0);
+    if peak == 0 {
+        return None;
+    }
+    let scale = (peak as f32 + 1.0).ln();
+    let mut image = Vec::with_capacity(bins * bins * 3);
+    for row in (0..bins).rev() {
+        for &count in &layer.counts[row * bins..(row + 1) * bins] {
+            let color = if count == 0 {
+                [255, 255, 255]
+            } else {
+                heat((count as f32 + 1.0).ln() / scale)
+            };
+            image.extend_from_slice(&color);
+        }
+    }
+    Some(image)
+}
+
 fn legend_height(plot: &PlotScene) -> f32 {
     if plot.legend {
         6.0 + LEGEND_ROW * plot.layers().len() as f32
@@ -274,7 +353,12 @@ pub fn below_box(plot: &PlotScene) -> f64 {
     f64::from(30.0 + legend_height(plot))
 }
 
-fn draw_histograms(band: &mut Band<'_>, plot: &PlotScene, layers: &[LayerScene], mode: YMode) -> AxisScene {
+fn draw_histograms<P: Painter + ?Sized>(
+    band: &mut P,
+    plot: &PlotScene,
+    layers: &[LayerScene],
+    mode: YMode,
+) -> AxisScene {
     let (x, y, width, height) = (
         plot.x as f32,
         plot.y as f32,
@@ -322,22 +406,10 @@ fn draw_histograms(band: &mut Band<'_>, plot: &PlotScene, layers: &[LayerScene],
         area.line_to(x + width, y + height);
         area.close();
         if let Some(area) = area.finish() {
-            band.pixels.fill_path(
-                &area,
-                &paint(layer.color, 102),
-                FillRule::Winding,
-                band.to_pixels,
-                None,
-            );
+            band.fill(&area, layer.color, 102);
         }
         if let Some(line) = line.finish() {
-            let stroke = Stroke {
-                width: 1.0,
-                line_join: tiny_skia::LineJoin::Round,
-                ..Stroke::default()
-            };
-            band.pixels
-                .stroke_path(&line, &paint(layer.color, 255), &stroke, band.to_pixels, None);
+            band.stroke(&line, 1.0, layer.color);
         }
     }
     let mut ticks = Vec::new();
@@ -401,7 +473,7 @@ fn draw_density(band: &mut Band<'_>, plot: &PlotScene, layer: &LayerScene, bins:
     }
 }
 
-fn draw_plot(band: &mut Band<'_>, plot: &PlotScene) {
+pub(crate) fn draw_plot<P: Painter + ?Sized>(band: &mut P, plot: &PlotScene) {
     let (x, y, width, height) = (
         plot.x as f32,
         plot.y as f32,
@@ -415,13 +487,14 @@ fn draw_plot(band: &mut Band<'_>, plot: &PlotScene) {
     let y_axis = match &plot.body {
         Body::Histograms { layers, mode } => draw_histograms(band, plot, layers, *mode),
         Body::Density { layer, bins, y } => {
-            draw_density(band, plot, layer, *bins);
+            band.density(plot, layer, *bins);
             y.clone()
         }
     };
     if let Some(note) = &plot.note {
-        let note = band.fitted(note, TITLE_TEXT, width - 8.0);
-        band.text(
+        let note = fitted(band, note, TITLE_TEXT, width - 8.0);
+        text(
+            band,
             &note,
             x + width / 2.0,
             y + height / 2.0,
@@ -443,17 +516,27 @@ fn draw_plot(band: &mut Band<'_>, plot: &PlotScene) {
         band.line(from, to, 0.75, BLACK);
     }
 
-    let ascent = band.font.map_or(TICK_TEXT * 0.7, |font| font.ascent(TICK_TEXT));
+    let ascent = band.font().map_or(TICK_TEXT * 0.7, |font| font.ascent(TICK_TEXT));
     for tick in &plot.x_axis.ticks {
         let at = x + tick.at.clamp(0.0, 1.0) as f32 * width;
         let reach = if tick.label.is_some() { 4.0 } else { 2.0 };
         band.line((at, bottom), (at, bottom + reach), 0.5, BLACK);
         if let Some(label) = &tick.label {
-            band.text(label, at, bottom + 6.0 + ascent, TICK_TEXT, 0.5, false, BLACK);
+            text(
+                band,
+                label,
+                at,
+                bottom + 6.0 + ascent,
+                TICK_TEXT,
+                0.5,
+                false,
+                BLACK,
+            );
         }
     }
-    let title = band.fitted(&plot.x_axis.title, TITLE_TEXT, width + 40.0);
-    band.text(
+    let title = fitted(band, &plot.x_axis.title, TITLE_TEXT, width + 40.0);
+    text(
+        band,
         &title,
         x + width / 2.0,
         bottom + 25.0,
@@ -469,12 +552,22 @@ fn draw_plot(band: &mut Band<'_>, plot: &PlotScene) {
         let reach = if tick.label.is_some() { 4.0 } else { 2.0 };
         band.line((x - reach, at), (x, at), 0.5, BLACK);
         if let Some(label) = &tick.label {
-            band.text(label, x - 6.0, at + ascent / 2.0, TICK_TEXT, 1.0, false, BLACK);
-            widest = widest.max(band.font.map_or(0.0, |font| font.width(label, TICK_TEXT)));
+            text(
+                band,
+                label,
+                x - 6.0,
+                at + ascent / 2.0,
+                TICK_TEXT,
+                1.0,
+                false,
+                BLACK,
+            );
+            widest = widest.max(band.font().map_or(0.0, |font| font.width(label, TICK_TEXT)));
         }
     }
-    let title = band.fitted(&y_axis.title, TITLE_TEXT, height + 40.0);
-    band.text(
+    let title = fitted(band, &y_axis.title, TITLE_TEXT, height + 40.0);
+    text(
+        band,
         &title,
         x - 10.0 - widest,
         y + height / 2.0,
@@ -497,10 +590,10 @@ fn draw_plot(band: &mut Band<'_>, plot: &PlotScene) {
                 band.line(from, to, 0.75, layer.color);
             }
             let count = layer.events.to_string();
-            let count_width = band.font.map_or(0.0, |font| font.width(&count, TICK_TEXT));
-            let label = band.fitted(&layer.label, TICK_TEXT, width - 12.0 - count_width - 6.0);
-            band.text(&label, x + 12.0, row + 7.0, TICK_TEXT, 0.0, false, BLACK);
-            band.text(&count, right, row + 7.0, TICK_TEXT, 1.0, false, BLACK);
+            let count_width = band.font().map_or(0.0, |font| font.width(&count, TICK_TEXT));
+            let label = fitted(band, &layer.label, TICK_TEXT, width - 12.0 - count_width - 6.0);
+            text(band, &label, x + 12.0, row + 7.0, TICK_TEXT, 0.0, false, BLACK);
+            text(band, &count, right, row + 7.0, TICK_TEXT, 1.0, false, BLACK);
             row += LEGEND_ROW;
         }
     }
@@ -530,7 +623,7 @@ pub fn text_box_size(text: &str, size: f64, width: Option<f64>, height: Option<f
     ]
 }
 
-fn draw_text(band: &mut Band<'_>, item: &TextScene) {
+pub(crate) fn draw_text<P: Painter + ?Sized>(band: &mut P, item: &TextScene) {
     let size = item.size as f32;
     let (x, y) = (item.x as f32, item.y as f32);
     let [width, height] =
@@ -555,7 +648,8 @@ fn draw_text(band: &mut Band<'_>, item: &TextScene) {
     let padding = TEXT_BOX_PADDING as f32;
     for (index, line) in item.text.lines().enumerate() {
         let baseline = (TEXT_ASCENT as f32 + index as f32 * TEXT_LINE_HEIGHT as f32) * size;
-        band.text(
+        text(
+            band,
             line,
             x + padding,
             y + padding + baseline,
