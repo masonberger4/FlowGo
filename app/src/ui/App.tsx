@@ -3,6 +3,7 @@ import { compStore, useCompState } from "../state/comp";
 import { heatmapStore, useHeatmapState } from "../state/heatmap";
 import { layoutStore, useLayoutState } from "../state/layouts";
 import { useAppState, useStore } from "../state/store";
+import { CellImages } from "./cells/CellImages";
 import { CompScreen } from "./comp/CompScreen";
 import { FlowJoImport } from "./flowjo/FlowJoImport";
 import { GateTreePanel } from "./GateTreePanel";
@@ -74,6 +75,7 @@ export function App() {
       )}
       <StatusBar />
       <FlowJoImport />
+      {workspace.open && <CellImages />}
       <Toasts />
       <SaveOnClose />
       {dropping && (

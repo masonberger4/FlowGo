@@ -272,7 +272,7 @@ impl Session {
 
     /// The membership of a population of a sample, or `None` for every
     /// event, and the sample's event count.
-    fn population_mask(
+    pub(crate) fn population_mask(
         &self,
         sample: &Sampled,
         population: Option<u64>,

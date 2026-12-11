@@ -45,6 +45,7 @@ pub mod fit;
 pub mod flowjo;
 pub mod gating;
 pub mod groups;
+pub mod images;
 pub mod layout;
 pub mod plate;
 pub mod plot;

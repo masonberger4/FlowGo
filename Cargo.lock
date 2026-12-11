@@ -954,6 +954,7 @@ dependencies = [
  "flowgo-comp",
  "flowgo-fcs",
  "flowgo-gate",
+ "flowgo-image",
  "flowgo-journal",
  "flowgo-layout",
  "flowgo-wsp",
