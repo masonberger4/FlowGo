@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+import { decodeCell, sharedRanges, toRgba, type CellImage } from "../src/ui/cells/cellPixels";
+
+function encode(header: unknown, data: Uint8Array): ArrayBuffer {
+  const json = new TextEncoder().encode(JSON.stringify(header));
+  const start = Math.ceil((8 + json.length) / 8) * 8;
+  const bytes = new Uint8Array(start + data.length);
+  bytes.set([0x46, 0x47, 0x46, 0x31], 0); // "FGF1"
+  new DataView(bytes.buffer).setUint32(4, json.length, true);
+  bytes.set(json, 8);
+  bytes.set(data, start);
+  return bytes.buffer;
+}
+
+const image = (min: number, max: number): CellImage => ({
+  width: 1,
+  height: 2,
+  channels: [{ name: "A", min, max }],
+  pixels: [new Float32Array([min, max])],
+});
+
+describe("cell images", () => {
+  it("decodes each channel of the frame", () => {
+    const values = new Float32Array([1, 2, 3, 4, -1, -2, -3, -4]);
+    const header = {
+      kind: "cell",
+      width: 2,
+      height: 2,
+      channels: [
+        { name: "FSC", min: 1, max: 4 },
+        { name: "SSC", min: -4, max: -1 },
+      ],
+    };
+    const cell = decodeCell(encode(header, new Uint8Array(values.buffer)));
+    expect(cell.channels.map((c) => c.name)).toEqual(["FSC", "SSC"]);
+    expect([...(cell.pixels[1] ?? [])]).toEqual([-1, -2, -3, -4]);
+  });
+
+  it("refuses a frame that ends early", () => {
+    const header = { kind: "cell", width: 2, height: 2, channels: [{ name: "FSC", min: 0, max: 1 }] };
+    expect(() => decodeCell(encode(header, new Uint8Array(8)))).toThrow();
+  });
+
+  it("spreads a range over the grays", () => {
+    const rgba = toRgba(new Float32Array([0, 0.5, 1, 2, -1, Number.NaN]), { low: 0, high: 1 });
+    expect([0, 1, 2, 3, 4, 5].map((i) => rgba[i * 4])).toEqual([0, 128, 255, 255, 0, 0]);
+    expect(rgba[3]).toBe(255);
+    // Twice the gain makes the middle white.
+    expect(toRgba(new Float32Array([0.5]), { low: 0, high: 1 }, 2)[0]).toBe(255);
+    // No range: black.
+    expect(toRgba(new Float32Array([0.5]), null)[0]).toBe(0);
+  });
+
+  it("covers every cell of a page with one range per channel", () => {
+    expect(sharedRanges([image(0, 1), image(-0.5, 0.25)])).toEqual([{ low: -0.5, high: 1 }]);
+    expect(sharedRanges([])).toEqual([]);
+  });
+});

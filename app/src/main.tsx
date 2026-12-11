@@ -7,6 +7,7 @@ import { App } from "./ui/App";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/flowjo.css";
+import "./styles/cells.css";
 
 const store = new Store(currentHost());
 installStore(store);
