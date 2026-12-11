@@ -29,6 +29,8 @@
 //! * [`flowjo`]: opening a FlowJo workspace and saving one for FlowJo.
 //! * [`comp`]: a compensation or unmixing matrix from control samples.
 //! * [`cellcycle`]: cell cycle analysis of a population (`platforms.cellcycle`).
+//! * [`proliferation`]: dye dilution analysis of a population (`platforms.proliferation`).
+//! * [`kinetics`]: a statistic of a population against time (`platforms.kinetics`).
 //!
 //! # Adding a feature
 //!
@@ -51,9 +53,11 @@ pub mod gating;
 pub mod groups;
 pub mod images;
 pub mod keywords;
+pub mod kinetics;
 pub mod layout;
 pub mod plate;
 pub mod plot;
+pub mod proliferation;
 pub mod sample;
 mod session;
 pub mod tables;

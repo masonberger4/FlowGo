@@ -4,6 +4,8 @@ import { heatmapStore, useHeatmapState } from "../state/heatmap";
 import { layoutStore, useLayoutState } from "../state/layouts";
 import { useAppState, useStore } from "../state/store";
 import { CellCycle } from "./cellcycle/CellCycle";
+import { Kinetics } from "./platforms/Kinetics";
+import { Proliferation } from "./platforms/Proliferation";
 import { Embed } from "./embed/Embed";
 import { CellImages } from "./cells/CellImages";
 import { CompScreen } from "./comp/CompScreen";
@@ -82,6 +84,8 @@ export function App() {
       <FlowJoImport />
       {workspace.open && <CellImages />}
       {workspace.open && <CellCycle />}
+      {workspace.open && <Proliferation />}
+      {workspace.open && <Kinetics />}
       {workspace.open && <Embed />}
       {workspace.open && <DerivedParameters />}
       {workspace.open && <KeywordEditor />}
