@@ -28,6 +28,7 @@
 //! * [`plate`]: plate heat maps, one statistic of one population per well.
 //! * [`flowjo`]: opening a FlowJo workspace and saving one for FlowJo.
 //! * [`comp`]: a compensation or unmixing matrix from control samples.
+//! * [`cellcycle`]: cell cycle analysis of a population (`platforms.cellcycle`).
 //!
 //! # Adding a feature
 //!
@@ -38,8 +39,10 @@
 pub mod analysis;
 pub mod api;
 pub mod auto;
+pub mod cellcycle;
 pub mod comp;
 pub mod derived;
+pub mod embed;
 mod error;
 pub mod export;
 pub mod fit;

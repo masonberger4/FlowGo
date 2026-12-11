@@ -951,12 +951,15 @@ version = "0.1.0"
 dependencies = [
  "flowgo-analysis",
  "flowgo-cache",
+ "flowgo-cluster",
  "flowgo-comp",
+ "flowgo-dimred",
  "flowgo-fcs",
  "flowgo-gate",
  "flowgo-image",
  "flowgo-journal",
  "flowgo-layout",
+ "flowgo-platforms",
  "flowgo-wsp",
  "serde",
  "serde_json",
@@ -981,6 +984,10 @@ dependencies = [
  "memmap2",
  "sha2 0.10.9",
 ]
+
+[[package]]
+name = "flowgo-cluster"
+version = "0.1.0"
 
 [[package]]
 name = "flowgo-comp"

@@ -1,0 +1,13 @@
+[package]
+name = "flowgo-cluster"
+description = "FlowSOM clustering for FlowGo: a self-organizing map of the events, its minimal spanning tree and consensus metaclustering"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
