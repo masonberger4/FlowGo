@@ -183,4 +183,4 @@ pub use read::{ReadOptions, read, read_file, read_keywords, read_with};
 pub use relink::{FileIdentity, Link, link, relink};
 pub use rewrite::{Edit, copy, rewrite};
 pub use save::{Audit, Difference, SaveReport, audit, edits, save, write_new};
-pub use table::{LeftOutColumn, TableImport};
+pub use table::{LeftOutColumn, TableImport, new_column, new_table, new_table_editor};

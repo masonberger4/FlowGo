@@ -1616,9 +1616,11 @@ fn layouts_made_in_flowgo_are_written_whole() {
     assert_eq!(texts[0].attr("z"), Some("1"));
 }
 
-#[test]
-fn tables_come_in_with_a_flowjo_workspace() {
-    let dir = scratch("tables");
+/// A workspace with one FlowJo table, "Stats": a frequency column
+/// renamed "Low cells", a median of the first parameter, and a formula
+/// column FlowGo does not import, in that order.
+fn table_plate(name: &str) -> (PathBuf, PathBuf) {
+    let dir = scratch(name);
     let data = dir.join("fcs");
     fs::create_dir_all(&data).unwrap();
     let mut workspace = Workspace::default();
@@ -1672,6 +1674,12 @@ fn tables_come_in_with_a_flowjo_workspace() {
     write_new(&workspace, |sample| keywords[&sample.id].clone(), &mut out).unwrap();
     fs::write(&wsp, out).unwrap();
 
+    (dir, wsp)
+}
+
+#[test]
+fn tables_come_in_with_a_flowjo_workspace() {
+    let (dir, wsp) = table_plate("tables");
     let s = session(&dir);
     let report = call(
         &s,
@@ -1711,4 +1719,190 @@ fn tables_come_in_with_a_flowjo_workspace() {
     // A second import of the same file does not make the table again.
     let again = call(&s, "flowjo.import", json!({ "path": wsp }));
     assert_eq!(again["tables"], 0);
+}
+
+fn table_section(workspace: &Workspace) -> &XmlNode {
+    workspace.section("TableEditor").unwrap().node.as_ref().unwrap()
+}
+
+fn columns_of<'a>(editor: &'a XmlNode, table: &str) -> Vec<&'a XmlNode> {
+    editor
+        .children_named("Table")
+        .find(|node| node.attr("name") == Some(table))
+        .unwrap()
+        .children_named("TColumn")
+        .collect()
+}
+
+#[test]
+fn tables_go_back_out_on_save_for_flowjo() {
+    let (dir, wsp) = table_plate("tables-out");
+    let s = session(&dir);
+    call(
+        &s,
+        "flowjo.import",
+        json!({ "path": wsp, "target": dir.join("w.flowgo") }),
+    );
+
+    // Untouched, the table goes back as FlowJo wrote it.
+    call(&s, "flowjo.save", json!({ "path": dir.join("same.wsp") }));
+    assert_eq!(fs::read(dir.join("same.wsp")).unwrap(), fs::read(&wsp).unwrap());
+
+    let tables = call(&s, "tables.list", json!({}));
+    let id = tables[0]["id"].as_u64().unwrap();
+    let mut table = json!({ "name": tables[0]["name"], "columns": tables[0]["columns"] });
+    table["name"] = json!("Stats 2");
+    table["columns"][0]["rename"] = json!("Low");
+    table["columns"][1]["hidden"] = json!(true);
+    table["columns"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "kind": "keyword", "name": "$FIL" }));
+    call(&s, "tables.update", json!({ "id": id, "table": table }));
+    call(
+        &s,
+        "tables.create",
+        json!({ "name": "Mine", "columns": [{ "kind": "statistic", "path": ["Cells"], "stat": "count" }] }),
+    );
+    let saved = call(&s, "flowjo.save", json!({ "path": dir.join("edited.wsp") }));
+    assert_eq!(saved["notes"], json!([]), "{saved}");
+
+    let back = read_file(dir.join("edited.wsp")).unwrap();
+    let editor = table_section(&back);
+    let names: Vec<&str> = back.tables().iter().map(|t| t.name()).collect();
+    assert_eq!(names, ["Stats 2", "Mine"]);
+    assert_eq!(editor.attr("current"), Some("Stats 2"));
+    let columns = columns_of(editor, "Stats 2");
+    assert_eq!(columns.len(), 4);
+    assert_eq!(columns[0].attr("rename"), Some("Low"));
+    assert_eq!(columns[1].attr("ishiddencolumn"), Some("1"));
+    assert_eq!(
+        columns[2].attr("formula"),
+        Some("a+b"),
+        "the formula column stays where it was"
+    );
+    assert_eq!(columns[3].attr("valueType"), Some("keyword"));
+    assert_eq!(columns[3].attr("keyword"), Some("$FIL"));
+    let mine = columns_of(editor, "Mine");
+    assert_eq!(mine[0].attr("statistic"), Some("Count"));
+    assert_eq!(mine[0].attr("analysisPath"), Some("Cells"));
+    let table = back
+        .tables()
+        .into_iter()
+        .find(|t| t.name() == "Mine")
+        .unwrap()
+        .node()
+        .clone();
+    let iteration = table.child("Iteration").unwrap();
+    assert_eq!(iteration.attr("groupName"), Some("All Samples"));
+
+    // FlowGo reads back what it wrote.
+    let other = scratch("tables-out-back");
+    let again = session(&other);
+    call(
+        &again,
+        "flowjo.import",
+        json!({ "path": dir.join("edited.wsp"), "target": other.join("w.flowgo") }),
+    );
+    let read = call(&again, "tables.list", json!({}));
+    let by_name = |name: &str| {
+        read.as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let stats = by_name("Stats 2");
+    let mut want = table_columns(&call(&s, "tables.list", json!({})), "Stats 2");
+    assert_eq!(stats["columns"], want.take());
+    assert_eq!(by_name("Mine")["columns"][0]["stat"], "count");
+
+    // A table removed in FlowGo is removed from the file.
+    call(&s, "tables.remove", json!({ "id": id }));
+    call(&s, "flowjo.save", json!({ "path": dir.join("removed.wsp") }));
+    let back = read_file(dir.join("removed.wsp")).unwrap();
+    let names: Vec<&str> = back.tables().iter().map(|t| t.name()).collect();
+    assert_eq!(names, ["Mine"]);
+    assert_eq!(table_section(&back).attr("current"), Some("Mine"));
+}
+
+fn table_columns(tables: &Value, name: &str) -> Value {
+    tables
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == name)
+        .unwrap()["columns"]
+        .clone()
+}
+
+#[test]
+fn tables_made_in_flowgo_are_written_whole() {
+    let (dir, _wsp) = plate("tables-whole");
+    let s = session(&dir);
+    call(&s, "workspace.create", json!({ "path": dir.join("w.flowgo") }));
+    call(
+        &s,
+        "samples.add",
+        json!({ "paths": [dir.join("fcs").join(FIRST)] }),
+    );
+    let parameter = FcsFile::open(dir.join("fcs").join(FIRST)).unwrap().parameters()[0]
+        .name
+        .clone();
+    let columns = json!([
+        { "kind": "statistic", "path": [], "stat": "count", "rename": "Events" },
+        { "kind": "statistic", "path": [], "stat": "geometric_mean", "parameter": parameter },
+        { "kind": "statistic", "path": [], "stat": "percentile", "parameter": parameter, "percentile": 25.0 },
+        { "kind": "statistic", "path": [], "stat": "mad_percent", "parameter": parameter, "hidden": true },
+    ]);
+    call(
+        &s,
+        "tables.create",
+        json!({ "name": "Summary", "columns": columns }),
+    );
+    call(&s, "layouts.create", json!({ "name": "Page" }));
+    let saved = call(&s, "flowjo.save", json!({ "path": dir.join("whole.wsp") }));
+    assert_eq!(saved["notes"], json!([]), "{saved}");
+
+    let back = read_file(dir.join("whole.wsp")).unwrap();
+    let order: Vec<&str> = back.sections.iter().map(|s| s.name.as_str()).collect();
+    let tables = order.iter().position(|n| *n == "TableEditor").unwrap();
+    let layouts = order.iter().position(|n| *n == "LayoutEditor").unwrap();
+    assert!(tables < layouts, "{order:?}");
+    let editor = table_section(&back);
+    assert_eq!(editor.attr("title"), Some("FlowJo Tables: whole.wsp"));
+    assert_eq!(editor.attr("current"), Some("Summary"));
+    let written = columns_of(editor, "Summary");
+    assert_eq!(written[1].attr("statistic"), Some("Geometric Mean"));
+    assert_eq!(
+        written[1].attr("parameterName").unwrap().split(" :: ").next(),
+        Some(parameter.as_str())
+    );
+    assert_eq!(
+        written[1].attr("originalSample"),
+        Some(back.samples[0].id.as_str())
+    );
+
+    // FlowGo reads back the same table.
+    let other = scratch("tables-whole-back");
+    let again = session(&other);
+    call(
+        &again,
+        "flowjo.import",
+        json!({ "path": dir.join("whole.wsp"), "target": other.join("w.flowgo") }),
+    );
+    let read = call(&again, "tables.list", json!({}));
+    assert_eq!(read[0]["columns"], columns_with_defaults(&columns));
+}
+
+/// The columns as `tables.list` gives them back, with `hidden` filled in.
+fn columns_with_defaults(columns: &Value) -> Value {
+    let mut columns = columns.clone();
+    for column in columns.as_array_mut().unwrap() {
+        if column.get("hidden").is_none() {
+            column["hidden"] = json!(false);
+        }
+    }
+    columns
 }

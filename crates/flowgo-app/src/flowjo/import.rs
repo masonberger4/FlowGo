@@ -301,7 +301,8 @@ struct ImportWorkspace {
     samples: Vec<ImportSample>,
     groups: Vec<ImportGroup>,
     layouts: Vec<ImportLayout>,
-    tables: Vec<TableRecord>,
+    /// Each new table, with its link to FlowJo's table.
+    tables: Vec<(TableRecord, super::tables::TableLink)>,
 }
 
 impl Command for ImportWorkspace {
@@ -366,9 +367,18 @@ impl Command for ImportWorkspace {
         }
         put_groups(edit, origin, &self.groups, &sample_of)?;
         put_layouts(edit, origin, &self.layouts, &sample_of, &populations)?;
-        for table in &self.tables {
+        for (table, link) in &self.tables {
             let id = edit.new_id();
             crate::tables::put(edit, id, table)?;
+            let link = super::tables::TableLink {
+                origin,
+                ..link.clone()
+            };
+            edit.put(
+                super::tables::TABLE_LINK_KIND,
+                &id.to_string(),
+                &serde_json::to_vec(&link)?,
+            )?;
         }
         Ok(())
     }
@@ -765,7 +775,9 @@ impl Session {
             .map(|table| table.name)
             .collect();
         let mut tables = Vec::new();
+        let mut links = super::tables::links_of(0, workspace).into_iter();
         for table in workspace.tables() {
+            let link = links.next();
             let import = table.definition();
             for column in &import.left_out {
                 report.left_out_total += 1;
@@ -777,7 +789,9 @@ impl Session {
                 }
             }
             if table_names.insert(import.definition.name.clone()) {
-                tables.push(TableRecord::from_definition(&import.definition));
+                if let Some(link) = link {
+                    tables.push((TableRecord::from_definition(&import.definition), link));
+                }
             }
         }
         let command = ImportWorkspace {

@@ -23,9 +23,12 @@
 //! * [`LAYOUT_LINK_KIND`], one per imported layout under the layout's id:
 //!   which layout of that workspace it is, the layout as it was imported,
 //!   and where its plots and layers are in the file.
+//! * [`TABLE_LINK_KIND`], one per imported table under the table's id:
+//!   which table of that workspace it is, the table as it was imported,
+//!   and which of FlowJo's columns each of its columns is.
 //!
 //! With them a save can start from the file FlowJo wrote and replace only
-//! what was changed in FlowGo, so tables, untouched groups and layouts,
+//! what was changed in FlowGo, so untouched tables, groups and layouts,
 //! plot settings and the samples whose FCS files were not found go back to
 //! FlowJo exactly as it wrote them. Without them (a workspace made in FlowGo, or one whose
 //! FlowJo file is gone) the workspace is written whole.
@@ -38,6 +41,7 @@ mod groups;
 mod import;
 mod layouts;
 mod locate;
+mod tables;
 
 use std::path::Path;
 
@@ -52,6 +56,7 @@ pub use import::{
     ImportArgs, ImportReport, InspectArgs, WspGroupRow, WspPopulationRow, WspPreview, WspSampleRow,
 };
 pub use layouts::{LAYOUT_LINK_KIND, LayoutLink, PlotLink};
+pub use tables::{TABLE_LINK_KIND, TableLink};
 
 /// The journal kind of a FlowJo workspace that was imported. The id is a
 /// decimal number of the workspace's own.

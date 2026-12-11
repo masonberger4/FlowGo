@@ -723,6 +723,11 @@ pub struct Table<'a> {
 }
 
 impl<'a> Table<'a> {
+    /// A view over a `Table` element.
+    pub fn from_node(node: &'a XmlNode) -> Table<'a> {
+        Table { node }
+    }
+
     /// The table's name.
     pub fn name(&self) -> &'a str {
         self.node.attr("name").unwrap_or_default()

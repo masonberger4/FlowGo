@@ -3,7 +3,7 @@
 use flowgo_table::{ColumnDefinition, ColumnValue, StatisticKind, TableDefinition};
 
 use crate::bind::statistic_key;
-use crate::model::{Table, TableColumn};
+use crate::model::{Table, TableColumn, XmlNode};
 
 /// A table of a FlowJo workspace as a FlowGo table, from
 /// [`Table::definition`].
@@ -144,4 +144,174 @@ fn statistic(name: &str, ancestor: &str, percent: Option<f64>) -> Result<Statist
     };
     StatisticKind::from_flowjo(spelled, Some(ancestor), percent)
         .ok_or_else(|| format!("FlowGo has no statistic \"{name}\""))
+}
+
+/// A new `TableEditor` element without tables, for a workspace that has
+/// none. `file` is the workspace's file name, which FlowJo shows in the
+/// editor's title, as it does for layouts.
+pub fn new_table_editor(file: &str) -> XmlNode {
+    XmlNode::new(
+        "TableEditor",
+        &[("title", &format!("FlowJo Tables: {file}")), ("current", "")],
+    )
+}
+
+/// A new `Table` element, which lists one row for each sample of `group`,
+/// with these `TColumn` elements (from [`new_column`]).
+///
+/// `first` is the `sampleID` of the group's first sample, which FlowJo
+/// keeps as the iteration's value; empty when the group has none. The
+/// attributes are those of the tables FlowJo 10.10.1 wrote in the sample
+/// workspaces. FlowJo's own page header and footer are left out, which
+/// FlowJo has not been seen to read back.
+pub fn new_table(name: &str, group: &str, first: &str, columns: Vec<XmlNode>) -> XmlNode {
+    let mut children = vec![
+        XmlNode::new(
+            "PrintLayout",
+            &[
+                ("flipPattern0", "0"),
+                ("rows", "1"),
+                ("columns", "1"),
+                ("padding", "36"),
+                ("header", ""),
+                ("footer", ""),
+                ("headerActive", "0"),
+                ("footerActive", "0"),
+                ("scalingMode", "fj.print.scale.none"),
+                ("scaling", "1"),
+                ("orientation", "1"),
+                ("width", "612"),
+                ("height", "792"),
+                ("imageableX", "72"),
+                ("imageableY", "72"),
+                ("imageableWidth", "468"),
+                ("imageableHeight", "648"),
+            ],
+        ),
+        XmlNode::new(
+            "Iteration",
+            &[
+                ("iterationType", "SAMPLE"),
+                ("iterationValue", first),
+                ("iterationKeyword", ""),
+                ("discriminator", ""),
+                ("panelSize", "1"),
+                ("groupName", group),
+            ],
+        ),
+    ];
+    children.extend(columns);
+    XmlNode::new(
+        "Table",
+        &[
+            ("name", name),
+            ("outputFile", ""),
+            ("color", "#00ffffff"),
+            ("isBatch", "0"),
+            ("quickclose", "0"),
+            ("destination", "toDisplay"),
+            ("outputFormat", "fj.document.type.table"),
+        ],
+    )
+    .with(children)
+}
+
+/// The name FlowJo writes in a column's `statistic` attribute: the
+/// frequencies as `fj.stat.` names, as FlowJo 10.10.1 writes them, and the
+/// rest by their display names. [`TableColumn::definition`] reads every
+/// one of them back.
+fn statistic_attribute(statistic: &StatisticKind) -> String {
+    match statistic {
+        StatisticKind::FreqOfParent => "fj.stat.freqofparent".into(),
+        StatisticKind::FreqOfGrandparent => "fj.stat.freqofgrandparent".into(),
+        StatisticKind::FreqOfTotal => "fj.stat.freqoftotal".into(),
+        StatisticKind::FreqOf(_) => "fj.stat.freqof".into(),
+        StatisticKind::Percentile(_) => "Percentile".into(),
+        StatisticKind::MedianAbsDevPercent => "fj.stat.medianabsdevpercent".into(),
+        other => other.flowjo_name(),
+    }
+}
+
+/// A new `TColumn` element for a column of a FlowGo table.
+///
+/// `label` is the parameter's stain label, when the column is about a
+/// parameter and the samples give one; FlowJo writes the parameter as
+/// `$PnN :: label`, and as `$PnN :: $PnN` when there is no label.
+/// `first` is the `sampleID` FlowJo keeps as the column's
+/// `originalSample`. Statistic columns follow the columns FlowJo 10.10.1
+/// wrote; keyword, ancestor and percentile columns follow FlowJo's
+/// attribute names, but no FlowJo file on hand has one filled in.
+pub fn new_column(column: &ColumnDefinition, label: Option<&str>, first: &str) -> XmlNode {
+    let rename = column.rename.as_deref().unwrap_or_default();
+    let hidden = if column.hidden { "1" } else { "0" };
+    match &column.value {
+        ColumnValue::Keyword(keyword) => XmlNode::new(
+            "TColumn",
+            &[
+                ("analysisPath", ""),
+                ("name", keyword),
+                ("identifier", keyword),
+                ("statistic", ""),
+                ("parameterName", ""),
+                ("rename", rename),
+                ("formula", ""),
+                ("iscontrolvalue", "0"),
+                ("ishiddencolumn", hidden),
+                ("shownumbers", "1"),
+                ("valueType", "keyword"),
+                ("keyword", keyword),
+                ("discriminator", ""),
+                ("originalSample", first),
+            ],
+        ),
+        ColumnValue::Statistic {
+            population,
+            statistic,
+            parameter,
+        } => {
+            let path = population.trim_matches('/');
+            let parameter = parameter
+                .as_deref()
+                .filter(|p| !p.is_empty() && statistic.needs_parameter());
+            let stain = parameter.map(|p| label.filter(|l| !l.is_empty()).unwrap_or(p));
+            let name = match stain {
+                Some(stain) => format!("{} : {stain}", statistic.flowjo_name()),
+                None if path.is_empty() => statistic.flowjo_name(),
+                None => path.rsplit('/').next().unwrap_or(path).to_owned(),
+            };
+            let parameter_name = match (parameter, stain) {
+                (Some(p), Some(stain)) => format!("{p} :: {stain}"),
+                _ => String::new(),
+            };
+            let statistic_name = statistic_attribute(statistic);
+            let mut attributes: Vec<(&str, &str)> = vec![
+                ("analysisPath", path),
+                ("name", &name),
+                ("identifier", &name),
+                ("statistic", &statistic_name),
+                ("parameterName", &parameter_name),
+                ("rename", rename),
+                ("formula", ""),
+                ("iscontrolvalue", "0"),
+                ("ishiddencolumn", hidden),
+                ("shownumbers", "1"),
+            ];
+            if let Some(stain) = stain {
+                attributes.push(("stain", stain));
+            }
+            attributes.push(("valueType", "statistic"));
+            let percent;
+            match statistic {
+                StatisticKind::FreqOf(ancestor) => attributes.push(("ancestor", ancestor)),
+                StatisticKind::Percentile(p) => {
+                    percent = p.to_string();
+                    attributes.push(("percentile", &percent));
+                }
+                _ => {}
+            }
+            attributes.push(("discriminator", ""));
+            attributes.push(("originalSample", first));
+            XmlNode::new("TColumn", &attributes)
+        }
+    }
 }

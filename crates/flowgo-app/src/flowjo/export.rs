@@ -18,7 +18,9 @@
 //! * Groups: made, changed and removed in FlowGo, with their own gates
 //!   (see the `groups` module beside this one).
 //! * Layouts: made, changed and removed in FlowGo (see the `layouts`
-//!   module beside this one). Text on a layout is not written yet.
+//!   module beside this one).
+//! * Tables: made, changed and removed in FlowGo (see the `tables` module
+//!   beside this one). A formula column of FlowJo's stays as it was.
 //! * Not yet: statistics added in FlowGo (the workspace file does not hold
 //!   any).
 //!
@@ -47,6 +49,7 @@ use super::groups::{GROUP_LINK_KIND, GroupLink, GroupsNow};
 use super::import::bound;
 use super::layouts::{LAYOUT_LINK_KIND, LayoutLink, LayoutsNow};
 use super::locate::path_uri;
+use super::tables::{TABLE_LINK_KIND, TableLink, TablesNow};
 use super::{LINK_KIND, ORIGIN_KIND, OriginRecord, SampleLink, unreadable};
 use crate::error::{AppError, file_name};
 use crate::gating::ScaleSpec;
@@ -55,6 +58,7 @@ use crate::keywords::with_edits;
 use crate::layout::stored as stored_layouts;
 use crate::sample::{PanelRecord, SampleRecord};
 use crate::session::{Open, Session};
+use crate::tables::{TableRecord, stored as stored_tables};
 
 /// The arguments of `flowjo.save`.
 #[derive(Debug, Clone, Deserialize)]
@@ -99,6 +103,8 @@ struct Snapshot {
     group_trees: BTreeMap<u64, TreeDef>,
     layouts: BTreeMap<u64, LayoutRecord>,
     layout_links: BTreeMap<u64, LayoutLink>,
+    tables: BTreeMap<u64, TableRecord>,
+    table_links: BTreeMap<u64, TableLink>,
 }
 
 impl Snapshot {
@@ -146,7 +152,16 @@ impl Snapshot {
                 layout_links.insert(id, link);
             }
         })?;
+        let tables = stored_tables(open)?;
+        let mut table_links = BTreeMap::new();
+        open.file.for_each(TABLE_LINK_KIND, |id, bytes| {
+            if let (Ok(id), Ok(link)) = (id.parse::<u64>(), serde_json::from_slice::<TableLink>(bytes)) {
+                table_links.insert(id, link);
+            }
+        })?;
         Ok(Snapshot {
+            tables,
+            table_links,
             layouts,
             layout_links,
             groups,
@@ -785,9 +800,9 @@ impl Session {
         if base.is_none() {
             if let Some(origin) = snapshot.origins.values().next() {
                 writer.notes.push(format!(
-                    "{}.wsp is no longer the file that was imported, so this workspace was written whole. The \
-                     tables of the FlowJo workspace, and what FlowGo did not import of its groups and \
-                     layouts, are not in it.",
+                    "{}.wsp is no longer the file that was imported, so this workspace was written whole. What \
+                     FlowGo did not import of its groups, layouts and tables, such as formula columns, is \
+                     not in it.",
                     origin.name
                 ));
             }
@@ -868,6 +883,11 @@ impl Session {
                         &mut writer.binder,
                         &mut writer.notes,
                     );
+                    TablesNow {
+                        tables: &snapshot.tables,
+                        links: &snapshot.table_links,
+                    }
+                    .carry(origin_id, &written_name, &mut edited);
                     LayoutsNow {
                         layouts: &snapshot.layouts,
                         links: &snapshot.layout_links,
@@ -907,6 +927,11 @@ impl Session {
                         wsp_of: &wsp_of,
                     }
                     .all(&mut writer.notes);
+                    TablesNow {
+                        tables: &snapshot.tables,
+                        links: &snapshot.table_links,
+                    }
+                    .all(&written_name, &mut workspace);
                     LayoutsNow {
                         layouts: &snapshot.layouts,
                         links: &snapshot.layout_links,

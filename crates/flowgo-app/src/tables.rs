@@ -203,7 +203,7 @@ impl ColumnSpec {
 impl ColumnRecord {
     /// The column as the table engine needs it, for its header and the way
     /// its numbers are written.
-    fn definition(&self) -> ColumnDefinition {
+    pub(crate) fn definition(&self) -> ColumnDefinition {
         let value = match &self.value {
             ColumnSpec::Keyword { name } => ColumnValue::Keyword(name.clone()),
             ColumnSpec::Statistic {
