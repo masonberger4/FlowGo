@@ -1007,6 +1007,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowgo-dimred"
+version = "0.1.0"
+
+[[package]]
 name = "flowgo-fcs"
 version = "0.1.0"
 dependencies = [
@@ -1042,6 +1046,10 @@ dependencies = [
  "tiny-skia",
  "ttf-parser",
 ]
+
+[[package]]
+name = "flowgo-platforms"
+version = "0.1.0"
 
 [[package]]
 name = "flowgo-table"
