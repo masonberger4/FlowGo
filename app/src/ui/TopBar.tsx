@@ -1,6 +1,7 @@
 import { useFlowJo } from "../state/flowjo";
 import { derivedStore } from "../state/derived";
 import { keywordsStore } from "../state/keywords";
+import { tablesStore } from "../state/tables";
 import { exportGatingMl, importGatingMl } from "../state/gatingml";
 import { newFromTemplate, saveTemplate } from "../state/templates";
 import { useAppState, useStore } from "../state/store";
@@ -41,6 +42,11 @@ export function TopBar() {
             label: "Keywords…",
             disabled: !workspace.open || working || focus === null,
             run: () => keywordsStore(store).show(),
+          },
+          {
+            label: "Tables…",
+            disabled: !workspace.open || working,
+            run: () => tablesStore(store).show(),
           },
           {
             label: "Import Gating-ML gates…",

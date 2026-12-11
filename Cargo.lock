@@ -960,6 +960,7 @@ dependencies = [
  "flowgo-journal",
  "flowgo-layout",
  "flowgo-platforms",
+ "flowgo-table",
  "flowgo-wsp",
  "serde",
  "serde_json",

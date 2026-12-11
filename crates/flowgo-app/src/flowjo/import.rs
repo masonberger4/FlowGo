@@ -24,6 +24,7 @@ use crate::groups::GROUP_KIND;
 use crate::layout::LAYOUT_KIND;
 use crate::sample::{Inspected, PANEL_KIND, SAMPLE_KIND, SampleRecord, inspect};
 use crate::session::{Session, Skipped, WorkspaceState, run};
+use crate::tables::{TABLE_KIND, TableRecord};
 
 /// The most notes about left-out populations a report carries. A plate of
 /// samples with the same unreadable gate would otherwise repeat one line
@@ -176,6 +177,8 @@ pub struct ImportReport {
     pub groups: usize,
     /// The layouts that were imported.
     pub layouts: usize,
+    /// The tables of the table editor that were imported.
+    pub tables: usize,
     /// What was left out, one line each, up to a limit: the populations
     /// FlowGo cannot evaluate yet, and what of the groups and layouts
     /// could not come in.
@@ -298,6 +301,7 @@ struct ImportWorkspace {
     samples: Vec<ImportSample>,
     groups: Vec<ImportGroup>,
     layouts: Vec<ImportLayout>,
+    tables: Vec<TableRecord>,
 }
 
 impl Command for ImportWorkspace {
@@ -362,6 +366,10 @@ impl Command for ImportWorkspace {
         }
         put_groups(edit, origin, &self.groups, &sample_of)?;
         put_layouts(edit, origin, &self.layouts, &sample_of, &populations)?;
+        for table in &self.tables {
+            let id = edit.new_id();
+            crate::tables::put(edit, id, table)?;
+        }
         Ok(())
     }
 }
@@ -703,6 +711,7 @@ impl Session {
             matrices: 0,
             groups: 0,
             layouts: 0,
+            tables: 0,
             left_out,
             left_out_total,
             state: open.state()?,
@@ -749,6 +758,28 @@ impl Session {
                 report.left_out.push(note);
             }
         }
+        // FlowJo's tables, by name; a table of the same name already in the
+        // workspace, as from an earlier import of this file, is kept.
+        let mut table_names: HashSet<String> = crate::tables::stored(open)?
+            .into_values()
+            .map(|table| table.name)
+            .collect();
+        let mut tables = Vec::new();
+        for table in workspace.tables() {
+            let import = table.definition();
+            for column in &import.left_out {
+                report.left_out_total += 1;
+                if report.left_out.len() < NOTE_LIMIT {
+                    report.left_out.push(format!(
+                        "Table {}: column {} ({}).",
+                        import.definition.name, column.name, column.why
+                    ));
+                }
+            }
+            if table_names.insert(import.definition.name.clone()) {
+                tables.push(TableRecord::from_definition(&import.definition));
+            }
+        }
         let command = ImportWorkspace {
             origin: OriginRecord {
                 v: 1,
@@ -760,6 +791,7 @@ impl Session {
             samples,
             groups,
             layouts,
+            tables,
         };
         if let Some(step) = run(open, |file| file.execute(&command))? {
             for change in step.changes.iter().filter(|c| c.effect == Effect::Created) {
@@ -770,6 +802,7 @@ impl Session {
                     MATRIX_KIND => report.matrices += 1,
                     GROUP_KIND => report.groups += 1,
                     LAYOUT_KIND => report.layouts += 1,
+                    TABLE_KIND => report.tables += 1,
                     _ => {}
                 }
             }
