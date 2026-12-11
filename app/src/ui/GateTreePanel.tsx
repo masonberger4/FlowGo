@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "../styles/panels.css";
 import type { PopulationRow } from "../engine/types";
+import { cellCycleStore } from "../state/cellCycle";
 import { cellImagesStore } from "../state/cellImages";
 import { exportEvents } from "../state/exportEvents";
 import { useAppState, useStore } from "../state/store";
@@ -196,6 +197,7 @@ export function GateTreePanel() {
         { label: "Export events as FCS…", divided: true, run: () => void exportEvents(store, { ...base, format: "fcs" }) },
         { label: "Export events as CSV…", run: () => void exportEvents(store, { ...base, format: "csv" }) },
         { label: "Show cell images…", divided: true, run: () => void cellImagesStore(store).show(base) },
+        { label: "Cell cycle…", run: () => void cellCycleStore(store).show(base) },
       );
       // The sets the gates can be applied to, with this sample back in them.
       const sets: Record<ApplyTarget["key"], (target: ApplyTarget) => string> = {

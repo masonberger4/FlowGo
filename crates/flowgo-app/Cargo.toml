@@ -16,6 +16,7 @@ flowgo-gate = { path = "../flowgo-gate" }
 flowgo-image = { path = "../flowgo-image" }
 flowgo-journal = { path = "../flowgo-journal" }
 flowgo-layout = { path = "../flowgo-layout" }
+flowgo-platforms = { path = "../flowgo-platforms" }
 flowgo-wsp = { path = "../flowgo-wsp" }
 # The interface and the engine talk in JSON, and workspace objects owned by
 # this crate are stored as JSON.
