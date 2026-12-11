@@ -12,7 +12,7 @@ import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
 
 interface Draft {
-  kind: "statistic" | "keyword";
+  kind: "statistic" | "keyword" | "formula";
   /** The population's path joined by "/", or "" for all events. */
   path: string;
   stat: string;
@@ -20,12 +20,27 @@ interface Draft {
   percentile: string;
   of: string;
   keyword: string;
+  /** FlowJo's formula, over other columns named by header. */
+  formula: string;
+  /** The formula column's header. */
+  header: string;
 }
 
-const BLANK: Draft = { kind: "statistic", path: "", stat: "count", parameter: "", percentile: "50", of: "", keyword: "" };
+const BLANK: Draft = { kind: "statistic", path: "", stat: "count", parameter: "", percentile: "50", of: "", keyword: "", formula: "", header: "" };
+
+/** FlowJo's reference to a column of the table, by header. */
+function cellReference(header: string): string {
+  return `<Cell column="${header}"/>`;
+}
 
 /** The column the form describes, or null when something is missing. */
 function columnOf(draft: Draft): ColumnRecord | null {
+  if (draft.kind === "formula") {
+    const formula = draft.formula.trim();
+    if (formula === "") return null;
+    const header = draft.header.trim();
+    return header === "" ? { kind: "formula", formula } : { kind: "formula", formula, rename: header };
+  }
   if (draft.kind === "keyword") {
     const name = draft.keyword.trim();
     return name === "" ? null : { kind: "keyword", name };
@@ -122,7 +137,7 @@ export function TableEditor() {
                 className="derived-form"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (column !== null) void tables.addColumn(column).then(() => setDraft({ ...draft, keyword: "" }));
+                  if (column !== null) void tables.addColumn(column).then(() => setDraft({ ...draft, keyword: "", formula: "", header: "" }));
                 }}
               >
                 <h3>Add a column</h3>
@@ -135,9 +150,50 @@ export function TableEditor() {
                   >
                     <option value="statistic">A statistic</option>
                     <option value="keyword">A keyword</option>
+                    <option value="formula">A formula</option>
                   </select>
                 </label>
-                {draft.kind === "keyword" ? (
+                {draft.kind === "formula" ? (
+                  <>
+                    <label>
+                      Header
+                      <input
+                        aria-label="Formula header"
+                        value={draft.header}
+                        placeholder="Twice the count"
+                        onChange={(event) => setDraft({ ...draft, header: event.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Insert reference
+                      <select
+                        aria-label="Insert reference"
+                        value=""
+                        onChange={(event) => {
+                          if (event.target.value !== "")
+                            setDraft({ ...draft, formula: draft.formula + cellReference(event.target.value) });
+                        }}
+                      >
+                        <option value="">Choose a column…</option>
+                        {table.headers.map((header, at) => (
+                          <option key={`${at}-${header}`} value={header}>
+                            {header}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Formula
+                      <textarea
+                        aria-label="Formula"
+                        value={draft.formula}
+                        rows={3}
+                        placeholder={`${cellReference("Header")}*2`}
+                        onChange={(event) => setDraft({ ...draft, formula: event.target.value })}
+                      />
+                    </label>
+                  </>
+                ) : draft.kind === "keyword" ? (
                   <label>
                     Keyword
                     <input

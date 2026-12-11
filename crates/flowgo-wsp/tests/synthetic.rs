@@ -451,6 +451,8 @@ fn every_kind_of_table_column_is_read_or_left_out_with_a_reason() {
             ColumnDefinition::statistic_of("Cells", StatisticKind::MedianAbsDevPercent, "FSC-A"),
             ColumnDefinition::keyword("$CYT").renamed("Cytometer"),
             ColumnDefinition::keyword("$DATE"),
+            // A formula comes in as written, under its rename.
+            ColumnDefinition::formula("<Low> / 2").renamed("Half"),
         ]
     );
     let left_out: Vec<(usize, &str, &str)> = import
@@ -461,7 +463,6 @@ fn every_kind_of_table_column_is_read_or_left_out_with_a_reason() {
     assert_eq!(
         left_out,
         [
-            (9, "Half", "FlowGo does not compute formula columns yet"),
             (10, "Wobble : FSC-A", "FlowGo has no statistic \"Wobble\""),
             (
                 11,

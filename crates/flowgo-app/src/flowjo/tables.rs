@@ -6,8 +6,8 @@
 //! untouched table as FlowJo wrote it. A changed one keeps FlowJo's
 //! element and replaces only what changed: its name, and its columns,
 //! where a column that is still there keeps FlowJo's own element (its
-//! header and hidden state updated) and a formula column FlowGo could not
-//! import stays where it was. A table removed in FlowGo is removed, and a
+//! header and hidden state updated) and a column FlowGo could not import
+//! stays where it was. A table removed in FlowGo is removed, and a
 //! table made in FlowGo is added at the end, over FlowJo's "All Samples"
 //! group, since a FlowGo table chooses its rows when it is run.
 

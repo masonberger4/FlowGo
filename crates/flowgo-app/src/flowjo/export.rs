@@ -20,7 +20,7 @@
 //! * Layouts: made, changed and removed in FlowGo (see the `layouts`
 //!   module beside this one).
 //! * Tables: made, changed and removed in FlowGo (see the `tables` module
-//!   beside this one). A formula column of FlowJo's stays as it was.
+//!   beside this one). A column of FlowJo's that FlowGo could not import stays as it was.
 //! * Not yet: statistics added in FlowGo (the workspace file does not hold
 //!   any).
 //!
@@ -801,7 +801,7 @@ impl Session {
             if let Some(origin) = snapshot.origins.values().next() {
                 writer.notes.push(format!(
                     "{}.wsp is no longer the file that was imported, so this workspace was written whole. What \
-                     FlowGo did not import of its groups, layouts and tables, such as formula columns, is \
+                     FlowGo did not import of its groups, layouts and tables, such as a statistic FlowGo has no name for, is \
                      not in it.",
                     origin.name
                 ));

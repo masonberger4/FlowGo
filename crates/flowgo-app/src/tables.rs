@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 
 use flowgo_fcs::FcsFile;
 use flowgo_journal::{CommandError, Edit, Effect, Step};
+use flowgo_table::formula;
 use flowgo_table::{
     Cell, ColumnDefinition, ColumnValue, CsvFile, MemoryTable, StatisticKind, TableDefinition, TableError,
     TableOptions, TableRun, TableSink, Value, XlsxFile,
@@ -43,6 +44,8 @@ pub const TABLE_KIND: &str = "table";
 const MAX_COLUMNS: usize = 500;
 /// The longest table name, header or keyword name, in characters.
 const MAX_NAME_CHARS: usize = 200;
+/// The longest formula a column takes.
+const MAX_FORMULA_CHARS: usize = 4000;
 /// The most problems a reply lists; the rest are counted.
 const MAX_PROBLEMS: usize = 50;
 /// The most sample rows a preview shows.
@@ -123,6 +126,12 @@ pub enum ColumnSpec {
         /// The keyword's name, in any case.
         name: String,
     },
+    /// A FlowJo formula over the table's other columns, which it names by
+    /// header: `<Cell column="Live | Count"/>*2` (flowgo_table::formula).
+    Formula {
+        /// The formula's text.
+        formula: String,
+    },
 }
 
 impl ColumnSpec {
@@ -161,6 +170,9 @@ impl ColumnSpec {
     fn from_definition(value: &ColumnValue) -> ColumnSpec {
         match value {
             ColumnValue::Keyword(name) => ColumnSpec::Keyword { name: name.clone() },
+            ColumnValue::Formula(formula) => ColumnSpec::Formula {
+                formula: formula.clone(),
+            },
             ColumnValue::Statistic {
                 population,
                 statistic,
@@ -206,6 +218,7 @@ impl ColumnRecord {
     pub(crate) fn definition(&self) -> ColumnDefinition {
         let value = match &self.value {
             ColumnSpec::Keyword { name } => ColumnValue::Keyword(name.clone()),
+            ColumnSpec::Formula { formula } => ColumnValue::Formula(formula.clone()),
             ColumnSpec::Statistic {
                 path,
                 stat,
@@ -263,6 +276,21 @@ impl TableRecord {
     }
 }
 
+/// Lists why formula columns cannot be computed, and says whether the
+/// table has a formula, which may read hidden columns.
+fn formula_problems(definition: &TableDefinition, problems: &mut Problems) -> bool {
+    let mut any = false;
+    for (column, problem) in definition.columns.iter().zip(formula::check(definition)) {
+        if matches!(column.value, ColumnValue::Formula(_)) {
+            any = true;
+            if let Some(problem) = problem {
+                problems.add(format!("The formula column {}: {problem}.", column.label()));
+            }
+        }
+    }
+    any
+}
+
 fn too_long(text: &str) -> bool {
     text.chars().count() > MAX_NAME_CHARS
 }
@@ -298,6 +326,19 @@ fn checked(mut record: TableRecord) -> Result<TableRecord, AppError> {
                     return Err(AppError::invalid(
                         "A keyword column needs a keyword name of 1 to 200 characters.",
                     ));
+                }
+            }
+            ColumnSpec::Formula { formula } => {
+                *formula = formula.trim().to_owned();
+                if formula.chars().count() > MAX_FORMULA_CHARS {
+                    return Err(AppError::invalid(format!(
+                        "A formula is at most {MAX_FORMULA_CHARS} characters."
+                    )));
+                }
+                // A formula that cannot be read is kept, as FlowJo's own may
+                // be: the preview and the export say why its cells are empty.
+                if formula.is_empty() {
+                    return Err(AppError::invalid("A formula column needs a formula."));
                 }
             }
             ColumnSpec::Statistic {
@@ -716,8 +757,16 @@ impl Session {
         Ok((table, samples))
     }
 
-    /// One sample's row: its name and one value per visible column.
-    fn table_row(&self, id: u64, columns: &[&ColumnRecord], problems: &mut Problems) -> (String, Vec<Value>) {
+    /// One sample's row: its name and one value per column given. Formula
+    /// columns are left empty for the table engine to compute, and so are
+    /// hidden columns unless `hidden` says a formula may read them.
+    fn table_row(
+        &self,
+        id: u64,
+        columns: &[&ColumnRecord],
+        hidden: bool,
+        problems: &mut Problems,
+    ) -> (String, Vec<Value>) {
         let mut values = vec![Value::Missing; columns.len()];
         let sample = match self.sampled(id) {
             Ok(sample) => sample,
@@ -731,7 +780,11 @@ impl Session {
         let mut places = Vec::new();
         let mut file = None;
         for (at, column) in columns.iter().enumerate() {
+            if column.hidden && !hidden {
+                continue;
+            }
             match &column.value {
+                ColumnSpec::Formula { .. } => {}
                 ColumnSpec::Keyword { name: keyword } => {
                     if let Some(value) = keyword_of(&sample, keyword, &mut file) {
                         values[at] = Value::Text(value);
@@ -814,13 +867,14 @@ impl Session {
             summary_rows: arguments.summary_rows.unwrap_or(true),
             ..TableOptions::default()
         };
-        let columns: Vec<&ColumnRecord> = table.columns.iter().filter(|c| !c.hidden).collect();
+        let columns: Vec<&ColumnRecord> = table.columns.iter().collect();
         let mut problems = Problems::default();
+        let hidden = formula_problems(&definition, &mut problems);
         let mut run = TableRun::start(&definition, options, MemoryTable::default()).map_err(table_error)?;
         let shown = samples.len().min(PREVIEW_ROWS);
         for &id in &samples[..shown] {
-            let (name, values) = self.table_row(id, &columns, &mut problems);
-            run.add_row(&name, &values).map_err(table_error)?;
+            let (name, values) = self.table_row(id, &columns, hidden, &mut problems);
+            run.add_full_row(&name, values).map_err(table_error)?;
         }
         let memory = run.finish().map_err(table_error)?;
         let text = |cell: &Cell| match cell {
@@ -858,8 +912,9 @@ impl Session {
             .ok_or_else(|| AppError::invalid("An export needs a path to write to."))?;
         let format = format_of(&path)?;
         let (table, samples) = self.table_and_samples(arguments)?;
-        let columns: Vec<&ColumnRecord> = table.columns.iter().filter(|c| !c.hidden).collect();
-        if columns.is_empty() {
+        let columns: Vec<&ColumnRecord> = table.columns.iter().collect();
+        let visible = columns.iter().filter(|c| !c.hidden).count();
+        if visible == 0 {
             return Err(AppError::invalid(format!(
                 "The table {} has no columns to export.",
                 table.name
@@ -884,7 +939,7 @@ impl Session {
         Ok(TableExported {
             path,
             rows,
-            columns: columns.len(),
+            columns: visible,
             problems: problems.finish(),
         })
     }
@@ -898,10 +953,11 @@ impl Session {
         columns: &[&ColumnRecord],
         problems: &mut Problems,
     ) -> Result<u64, AppError> {
+        let hidden = formula_problems(definition, problems);
         let mut run = TableRun::start(definition, options, sink).map_err(table_error)?;
         for &id in samples {
-            let (name, values) = self.table_row(id, columns, problems);
-            run.add_row(&name, &values).map_err(table_error)?;
+            let (name, values) = self.table_row(id, columns, hidden, problems);
+            run.add_full_row(&name, values).map_err(table_error)?;
         }
         let rows = run.rows();
         run.finish().map_err(table_error)?;
