@@ -1068,6 +1068,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowgo-qfacs"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "flowgo-table"
 version = "0.1.0"
 dependencies = [
