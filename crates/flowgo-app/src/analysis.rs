@@ -21,6 +21,7 @@ use flowgo_journal::{Command, Step};
 use serde::{Deserialize, Serialize};
 
 use crate::derived::{self, SampleDerived};
+use crate::embed::{self, OutputRecord, SampleEmbedding};
 use crate::error::AppError;
 use crate::gating::{
     GateReport, GateSpec, PopulationRow, ScaleRow, ScaleSpec, StatSpec, TreeReply, reshaped, rule_kind,
@@ -194,6 +195,9 @@ pub(crate) struct Sampled {
     /// The workspace's derived parameters this sample has, in the order
     /// of their names after the results of the matrix.
     formulas: Vec<SampleDerived>,
+    /// The sample's t-SNE, UMAP and FlowSOM runs, whose results follow the
+    /// derived parameters.
+    pub(crate) embeddings: Vec<SampleEmbedding>,
     /// What stands behind each result of the matrix, in the order of the
     /// names that follow the file's own.
     derived: Vec<Derived>,
@@ -266,6 +270,8 @@ impl Sampled {
         let matrix_end = names.len();
         let formulas = derived::for_sample(&derived::stored(open)?, &mut names);
         debug_assert_eq!(names.len(), matrix_end + formulas.len());
+        // Results of t-SNE, UMAP and FlowSOM runs come after them all.
+        let embeddings = embed::for_sample(&embed::stored(open)?, sample, &mut names);
         Ok(Sampled {
             id: sample,
             def: open.model.tree(&key).cloned(),
@@ -277,6 +283,7 @@ impl Sampled {
             names,
             unmixer,
             formulas,
+            embeddings,
             derived,
             matrix_problem,
             rescale,
@@ -305,12 +312,24 @@ impl Sampled {
             .and_then(|at| self.formulas.get(at))
     }
 
+    /// The output of a t-SNE, UMAP or FlowSOM run at `position`, when it
+    /// is one.
+    fn output_at(&self, position: usize) -> Option<&OutputRecord> {
+        self.embeddings
+            .iter()
+            .find(|e| e.outputs().contains(&position))
+            .and_then(|e| e.record.outputs.get(position - e.start))
+    }
+
     pub(crate) fn described(&self, position: usize) -> (Option<&str>, f64) {
         match self.panel.parameters.get(position) {
             Some(parameter) => (parameter.label.as_deref(), parameter.range),
             None => match self.derived.get(position - self.panel.parameters.len()) {
                 Some(derived) => (derived.label.as_deref(), derived.range),
-                None => (None, self.formula_at(position).map_or(f64::NAN, |f| f.max)),
+                None => match self.formula_at(position) {
+                    Some(formula) => (None, formula.max),
+                    None => (None, self.output_at(position).map_or(f64::NAN, |o| o.max)),
+                },
             },
         }
     }
@@ -339,6 +358,12 @@ impl Sampled {
             return ScaleSpec::Linear {
                 min: formula.min,
                 max: formula.max,
+            };
+        }
+        if let Some(output) = self.output_at(position) {
+            return ScaleSpec::Linear {
+                min: output.min,
+                max: output.max,
             };
         }
         // A result of the matrix is shown like the detector it is named
@@ -539,6 +564,16 @@ impl Session {
                 *slot = true;
             }
         }
+        // A run's inputs come before it, and may be results of an earlier
+        // run or derived parameters: marked from the last run back, then
+        // the derived parameters from the last back.
+        for embedding in sample.embeddings.iter().rev() {
+            if embedding.outputs().any(|p| needed[p]) {
+                for input in &embedding.inputs {
+                    needed[*input] = true;
+                }
+            }
+        }
         for (at, formula) in sample.formulas.iter().enumerate().rev() {
             if needed[end + at] {
                 for input in formula.formula.inputs() {
@@ -558,6 +593,11 @@ impl Session {
         for (at, formula) in sample.formulas.iter().enumerate() {
             if needed[end + at] {
                 source.add_derived(&cache, end + at, &formula.formula)?;
+            }
+        }
+        for embedding in &sample.embeddings {
+            if embedding.outputs().any(|p| needed[p]) {
+                self.add_embedding(&cache, &mut source, sample, embedding)?;
             }
         }
         if let Some(beyond) = wanted.iter().find(|p| **p >= sample.names.len()) {

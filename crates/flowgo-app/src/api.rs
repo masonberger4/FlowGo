@@ -50,6 +50,10 @@
 //! | `scales.fit` | [`FitArgs`](crate::fit::FitArgs) | [`ScaleSpec`](crate::ScaleSpec) |
 //! | `plot.frame` | [`PlotArgs`](crate::analysis::PlotArgs) | [`Frame`] |
 //! | `stats.compute` | [`StatArgs`](crate::analysis::StatArgs) | [`StatReply`](crate::analysis::StatReply) |
+//! | `embed.run` | [`RunArgs`](crate::embed::RunArgs) | [`RunReport`](crate::embed::RunReport) |
+//! | `embed.list` | [`ListArgs`](crate::embed::ListArgs) | list of [`EmbedRow`](crate::embed::EmbedRow) |
+//! | `embed.remove` | [`EmbedArgs`](crate::embed::EmbedArgs) | [`GateReport`](crate::GateReport) |
+//! | `embed.status`, `embed.cancel` | none | [`EmbedStatus`](crate::embed::EmbedStatus) |
 //! | `platforms.cellcycle` | [`CellCycleArgs`](crate::cellcycle::CellCycleArgs) | [`CellCycleResult`](crate::cellcycle::CellCycleResult) |
 //! | `plate.heatmap` | [`HeatmapArgs`](crate::plate::HeatmapArgs) | [`HeatmapReply`](crate::plate::HeatmapReply) |
 //! | `images.list` | [`ImageListArgs`](crate::images::ImageListArgs) | [`ImageList`](crate::images::ImageList) |
@@ -198,6 +202,11 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "scales.fit" => json(session.fit_scale(&args(arguments)?)?),
         "plot.frame" => Ok(Reply::Frame(session.plot_frame(&args(arguments)?)?)),
         "stats.compute" => json(session.statistics(&args(arguments)?)?),
+        "embed.run" => json(session.run_embedding(args(arguments)?)?),
+        "embed.list" => json(session.embeddings(&args(arguments)?)?),
+        "embed.remove" => json(session.remove_embedding(&args(arguments)?)?),
+        "embed.status" => json(session.embed_status()),
+        "embed.cancel" => json(session.embed_cancel()),
         "platforms.cellcycle" => json(session.cell_cycle(&args(arguments)?)?),
         "plate.heatmap" => json(session.plate_heatmap(&args(arguments)?)?),
         "events.export" => json(session.export_events(&args(arguments)?)?),

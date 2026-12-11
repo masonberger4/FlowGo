@@ -2,6 +2,7 @@ import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState }
 import "../styles/panels.css";
 import type { PopulationRow } from "../engine/types";
 import { cellCycleStore } from "../state/cellCycle";
+import { embedStore } from "../state/embed";
 import { cellImagesStore } from "../state/cellImages";
 import { exportEvents } from "../state/exportEvents";
 import { useAppState, useStore } from "../state/store";
@@ -198,6 +199,9 @@ export function GateTreePanel() {
         { label: "Export events as CSV…", run: () => void exportEvents(store, { ...base, format: "csv" }) },
         { label: "Show cell images…", divided: true, run: () => void cellImagesStore(store).show(base) },
         { label: "Cell cycle…", run: () => void cellCycleStore(store).show(base) },
+        { label: "t-SNE…", divided: true, run: () => void embedStore(store).show({ ...base, method: "tsne" }) },
+        { label: "UMAP…", run: () => void embedStore(store).show({ ...base, method: "umap" }) },
+        { label: "FlowSOM…", run: () => void embedStore(store).show({ ...base, method: "flowsom" }) },
       );
       // The sets the gates can be applied to, with this sample back in them.
       const sets: Record<ApplyTarget["key"], (target: ApplyTarget) => string> = {
