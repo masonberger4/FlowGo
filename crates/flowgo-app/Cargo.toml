@@ -10,11 +10,15 @@ repository.workspace = true
 [dependencies]
 flowgo-analysis = { path = "../flowgo-analysis" }
 flowgo-cache = { path = "../flowgo-cache" }
+flowgo-cluster = { path = "../flowgo-cluster" }
 flowgo-comp = { path = "../flowgo-comp" }
+flowgo-dimred = { path = "../flowgo-dimred" }
 flowgo-fcs = { path = "../flowgo-fcs" }
 flowgo-gate = { path = "../flowgo-gate" }
+flowgo-image = { path = "../flowgo-image" }
 flowgo-journal = { path = "../flowgo-journal" }
 flowgo-layout = { path = "../flowgo-layout" }
+flowgo-platforms = { path = "../flowgo-platforms" }
 flowgo-wsp = { path = "../flowgo-wsp" }
 # The interface and the engine talk in JSON, and workspace objects owned by
 # this crate are stored as JSON.

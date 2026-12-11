@@ -951,11 +951,15 @@ version = "0.1.0"
 dependencies = [
  "flowgo-analysis",
  "flowgo-cache",
+ "flowgo-cluster",
  "flowgo-comp",
+ "flowgo-dimred",
  "flowgo-fcs",
  "flowgo-gate",
+ "flowgo-image",
  "flowgo-journal",
  "flowgo-layout",
+ "flowgo-platforms",
  "flowgo-wsp",
  "serde",
  "serde_json",
@@ -982,6 +986,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowgo-cluster"
+version = "0.1.0"
+
+[[package]]
 name = "flowgo-comp"
 version = "0.1.0"
 dependencies = [
@@ -1000,6 +1008,10 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
 ]
+
+[[package]]
+name = "flowgo-dimred"
+version = "0.1.0"
 
 [[package]]
 name = "flowgo-fcs"
@@ -1038,6 +1050,10 @@ dependencies = [
  "tiny-skia",
  "ttf-parser",
 ]
+
+[[package]]
+name = "flowgo-platforms"
+version = "0.1.0"
 
 [[package]]
 name = "flowgo-table"

@@ -1,0 +1,115 @@
+/* The cell image gallery (src/ui/cells/CellImages.tsx). It borrows the
+   FlowJo sheet's veil, head and foot from flowjo.css. */
+
+.cells-sheet {
+  width: min(1180px, 100%);
+  height: min(860px, 100%);
+  display: flex;
+  flex-direction: column;
+}
+
+.cells-of {
+  color: var(--text-soft);
+  font-weight: 400;
+}
+
+.cells-bar,
+.cells-channels {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.cells-bar label,
+.cells-foot label,
+.fj-foot label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cells-folder {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.cells-channel-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+}
+
+.cells-note {
+  margin: 0;
+  padding: 8px 20px;
+}
+
+.cells-grid {
+  flex: 1;
+  overflow: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 10px;
+  padding: 14px 20px;
+  background: var(--panel-soft);
+}
+
+.cells-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 24px auto;
+  color: var(--text-soft);
+}
+
+.cell-card {
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.cell-card figcaption {
+  margin-bottom: 4px;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cell-strip {
+  display: flex;
+  gap: 2px;
+  min-height: 40px;
+  align-items: center;
+}
+
+.cell-channel {
+  display: block;
+  image-rendering: pixelated;
+  background: #000;
+}
+
+.cells-problem {
+  color: var(--danger);
+  font-size: 11px;
+}
+
+.cells-count {
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.cells-spacer {
+  flex: 1;
+}

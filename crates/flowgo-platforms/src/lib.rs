@@ -1,0 +1,21 @@
+//! FlowGo's analysis platforms: models fitted to a population's histogram, as
+//! FlowJo's platforms fit them.
+//!
+//! * [`cell_cycle`]: the share of a population in G0/G1, S and G2/M, from a
+//!   histogram of DNA content, with FlowJo's two models, Watson (pragmatic)
+//!   and Dean-Jett-Fox.
+//! * [`proliferation`]: how far a population has divided, from a histogram of
+//!   a dye that halves with each division, with FlowJo's generation model
+//!   and statistics (division, proliferation, expansion and replication
+//!   indices, percent divided).
+//!
+//! A platform works on a [`Histogram`] of binned counts and never on events,
+//! so a fit takes the same memory for a thousand events or a hundred million.
+//! Nothing here panics on bad input: an empty or flat histogram is an error.
+
+pub mod cell_cycle;
+mod fit;
+mod histogram;
+pub mod proliferation;
+
+pub use histogram::Histogram;

@@ -272,7 +272,7 @@ impl Session {
 
     /// The membership of a population of a sample, or `None` for every
     /// event, and the sample's event count.
-    fn population_mask(
+    pub(crate) fn population_mask(
         &self,
         sample: &Sampled,
         population: Option<u64>,
@@ -465,7 +465,7 @@ impl Session {
         let compensated = parts.iter().any(|part| {
             part.positions
                 .iter()
-                .any(|at| *at >= part.sample.file_parameters())
+                .any(|at| (part.sample.file_parameters()..part.sample.matrix_end()).contains(at))
         });
         let mut keywords = Vec::with_capacity(file.keywords().len() + 4);
         for keyword in file.keywords().iter() {

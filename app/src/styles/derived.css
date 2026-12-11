@@ -1,0 +1,167 @@
+/* The derived parameters dialog (src/ui/derived). It sits on the FlowJo
+   screen's veil and sheet (flowjo.css). */
+
+.derived-sheet {
+  width: min(900px, 100%);
+  height: min(560px, 100%);
+}
+
+.derived-body {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 18px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 20px 18px;
+}
+
+.derived-list {
+  min-height: 0;
+  overflow: auto;
+}
+
+.derived-none {
+  color: var(--text-soft);
+}
+
+.derived-formula {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.derived-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.fj-table tr.picked td {
+  background: var(--accent-soft);
+}
+
+.derived-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.derived-form h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.derived-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.derived-form textarea {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  resize: vertical;
+}
+
+.derived-hint,
+.derived-reads {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.derived-reads {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  word-break: break-all;
+}
+
+.derived-problem {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.derived-range {
+  display: flex;
+  gap: 10px;
+}
+
+.derived-range label {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.derived-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.derived-form input,
+.derived-form textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+}
+
+/* The keywords dialog (src/ui/keywords) shares the derived dialog's layout. */
+
+.keywords-sheet {
+  width: min(960px, 100%);
+  height: min(620px, 100%);
+}
+
+.keywords-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.keywords-filter {
+  padding: 4px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.keywords-list tbody tr {
+  cursor: pointer;
+}
+
+.keywords-list tr.keywords-locked td {
+  color: var(--text-soft);
+  cursor: default;
+}
+
+.keywords-name {
+  white-space: nowrap;
+}
+
+.keywords-value {
+  word-break: break-all;
+}
+
+.keywords-was {
+  color: var(--text-soft);
+}
+
+.derived-form label.keywords-scope {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.derived-form label.keywords-scope input {
+  width: auto;
+}
