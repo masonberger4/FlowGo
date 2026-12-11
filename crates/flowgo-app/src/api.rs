@@ -50,6 +50,7 @@
 //! | `scales.fit` | [`FitArgs`](crate::fit::FitArgs) | [`ScaleSpec`](crate::ScaleSpec) |
 //! | `plot.frame` | [`PlotArgs`](crate::analysis::PlotArgs) | [`Frame`] |
 //! | `stats.compute` | [`StatArgs`](crate::analysis::StatArgs) | [`StatReply`](crate::analysis::StatReply) |
+//! | `platforms.cellcycle` | [`CellCycleArgs`](crate::cellcycle::CellCycleArgs) | [`CellCycleResult`](crate::cellcycle::CellCycleResult) |
 //! | `plate.heatmap` | [`HeatmapArgs`](crate::plate::HeatmapArgs) | [`HeatmapReply`](crate::plate::HeatmapReply) |
 //! | `images.list` | [`ImageListArgs`](crate::images::ImageListArgs) | [`ImageList`](crate::images::ImageList) |
 //! | `images.read` | [`ImageReadArgs`](crate::images::ImageReadArgs) | [`Frame`] of one cell's channels |
@@ -181,6 +182,10 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "groups.remove_samples" => json(session.remove_from_group(&args(arguments)?)?),
         "groups.by_keyword" => json(session.groups_by_keyword(&args(arguments)?)?),
         "groups.apply" => json(session.apply_group(&args(arguments)?)?),
+        "derived.list" => json(session.derived()?),
+        "derived.check" => json(session.check_formula(&args(arguments)?)?),
+        "derived.put" => json(session.put_derived(args(arguments)?)?),
+        "derived.remove" => json(session.remove_derived(&args(arguments)?)?),
         "layouts.list" => json(session.layouts()?),
         "layouts.create" => json(session.create_layout(args(arguments)?)?),
         "layouts.update" => json(session.update_layout(args(arguments)?)?),
@@ -193,6 +198,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "scales.fit" => json(session.fit_scale(&args(arguments)?)?),
         "plot.frame" => Ok(Reply::Frame(session.plot_frame(&args(arguments)?)?)),
         "stats.compute" => json(session.statistics(&args(arguments)?)?),
+        "platforms.cellcycle" => json(session.cell_cycle(&args(arguments)?)?),
         "plate.heatmap" => json(session.plate_heatmap(&args(arguments)?)?),
         "events.export" => json(session.export_events(&args(arguments)?)?),
         "images.list" => json(session.image_list(&args(arguments)?)?),

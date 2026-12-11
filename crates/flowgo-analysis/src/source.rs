@@ -2,13 +2,18 @@
 
 use std::fmt;
 
-use flowgo_cache::{Column, ColumnKey, EventCache, SourceId, Values};
+use flowgo_cache::{Column, ColumnKey, EventCache, SourceId, ValueType, Values};
 use flowgo_comp::Unmixer;
 use flowgo_fcs::scale::flowjo_value;
 use flowgo_fcs::{FcsFile, ReadAt};
 use flowgo_gate::{EventSource, GatingTree, ParameterId, Rule, SourceError};
 
 use crate::error::AnalysisError;
+use crate::formula::BoundFormula;
+
+/// Events of each input read at a time while a derived parameter is
+/// computed.
+pub const DERIVED_BLOCK: u64 = 1 << 16;
 
 /// The parameters of one sample as the gating engine reads them, backed by
 /// columns of the [`EventCache`].
@@ -90,6 +95,80 @@ impl CacheSource {
         self.slots.get(parameter).is_some_and(Option::is_some)
     }
 
+    /// Gives the parameter at `parameter` the values of a derived
+    /// parameter: `formula` computed from parameters this source holds
+    /// already.
+    ///
+    /// The result is a cache column filed under a hash of the formula's
+    /// arithmetic and of the fingerprints of its inputs, so it is computed
+    /// once and found again until an input or the formula changes. The
+    /// values are computed from the inputs as the gating engine reads them,
+    /// after the FlowJo rescale, and stored as 32-bit floats. About
+    /// [`DERIVED_BLOCK`] events of each input are in memory at a time,
+    /// charged to the cache's budget.
+    ///
+    /// # Errors
+    ///
+    /// When the source does not hold an input, or the cache cannot read
+    /// an input or store the result.
+    pub fn add_derived(
+        &mut self,
+        cache: &EventCache,
+        parameter: ParameterId,
+        formula: &BoundFormula,
+    ) -> Result<(), AnalysisError> {
+        if let Some(missing) = formula.inputs().iter().find(|input| !self.has(**input)) {
+            return Err(AnalysisError::Invalid(format!(
+                "the parameter at position {missing} is needed for a derived parameter and is not loaded"
+            )));
+        }
+        let key = ColumnKey::Derived(derived_key(formula, |input| self.fingerprint(input)));
+        let column = match cache.lookup(self.source, key)? {
+            Some(column) => column,
+            None => self.build_derived(cache, key, formula)?,
+        };
+        self.set(parameter, column, 1.0)
+    }
+
+    fn build_derived(
+        &mut self,
+        cache: &EventCache,
+        key: ColumnKey,
+        formula: &BoundFormula,
+    ) -> Result<Column, AnalysisError> {
+        let inputs = formula.inputs().len();
+        // Per event of a block: each input, the formula's working values
+        // (a few columns deep), the result and its narrowed copy.
+        let per_event = 8 * (inputs as u64 + 4) + 8 + 4;
+        let scratch = DERIVED_BLOCK.saturating_mul(per_event);
+        let mut builder =
+            cache.builder_with_scratch(self.source, self.events, &[(key, ValueType::F32)], scratch)?;
+        let block = usize::try_from(DERIVED_BLOCK).unwrap_or(usize::MAX);
+        let mut columns: Vec<Vec<f64>> = vec![Vec::new(); inputs];
+        let mut out = Vec::new();
+        let mut narrow: Vec<f32> = Vec::new();
+        let mut first = 0_u64;
+        while first < self.events {
+            let n = usize::try_from((self.events - first).min(DERIVED_BLOCK)).unwrap_or(block);
+            for (column, input) in columns.iter_mut().zip(formula.inputs()) {
+                column.resize(n, 0.0);
+                self.read(*input, first, column)
+                    .map_err(|e| AnalysisError::Invalid(e.to_string()))?;
+            }
+            let views: Vec<&[f64]> = columns.iter().map(Vec::as_slice).collect();
+            out.resize(n, 0.0);
+            formula.evaluate(&views, &mut out);
+            narrow.clear();
+            narrow.extend(out.iter().map(|v| *v as f32));
+            builder.push_f32(0, &narrow)?;
+            first += n as u64;
+        }
+        let mut built = builder.finish()?;
+        built
+            .pop()
+            .ok_or_else(|| AnalysisError::Invalid("the cache built no column".into()))
+    }
+
     /// The source for the parameters `wanted` of a sample.
     ///
     /// Positions below the file's parameter count are the file's own
@@ -165,6 +244,26 @@ pub fn gate_parameters(tree: &GatingTree) -> Vec<ParameterId> {
     parameters.sort_unstable();
     parameters.dedup();
     parameters
+}
+
+/// The cache key of a derived parameter: a 128-bit FNV-1a hash of the
+/// formula's arithmetic and of its inputs' fingerprints, in order.
+fn derived_key(formula: &BoundFormula, fingerprint: impl Fn(ParameterId) -> u128) -> u128 {
+    let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes {
+            hash = (hash ^ u128::from(*byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+        }
+    };
+    // Change the domain when the way values are computed changes in a way
+    // the formula does not show, so that old columns are not reused.
+    feed(b"flowgo derived parameter v1 f32\0");
+    feed(formula.canonical().as_bytes());
+    feed(&[0]);
+    for input in formula.inputs() {
+        feed(&fingerprint(*input).to_le_bytes());
+    }
+    hash
 }
 
 /// A number that changes whenever the values of a column can: with the data

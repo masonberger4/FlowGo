@@ -1,0 +1,13 @@
+[package]
+name = "flowgo-platforms"
+description = "FlowGo's analysis platforms: cell cycle models fitted to DNA content histograms"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
