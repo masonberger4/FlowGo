@@ -230,6 +230,25 @@ keeps neighbours apart for people who see colours differently
 (`--comp-series-1` to `-8` in `comp.css`, for both themes). A ninth stain
 and autofluorescence are grey and told apart by the legend and by hovering.
 
+## qFACS
+
+The qFACS screen (`src/ui/qfacs/`, state in `src/state/qfacs.ts`, styles in
+`src/styles/qfacs.css`) turns PE fluorescence into antigens per cell with
+Quantibrite PE beads (`crates/flowgo-qfacs`). `qfacs.import` reads the qFACS
+setup workbook (Experiment, Beads, Reagents, Cell_Lines, Plates, Layout) and
+stores it in the workspace under the journal kind `qfacs.setup`, beside each
+plate's samples and each bead run's bead sample and four bead gates; that and
+every `qfacs.set` are one step of undo. `qfacs.run` measures through FlowGo's
+own gates, as `stats.compute` does: the live gate's count and the PE
+parameter's geometric mean in every layout well (placed by `$WELLID` or by the
+well the file name starts with), and the PE geometric mean in each bead gate.
+A gate is named by its name, or by its path (`Cells/Live`) where the name is
+not unique. A plate with no samples chosen takes the samples whose plate
+keyword is its ID or, with one plate, every sample but the beads. The screen
+shows the inputs, the plate map, the bead curve, both antigens-per-cell tables
+with their flags and the binding curves; `qfacs.export` writes the results
+workbook. The commands' rules are in `crates/flowgo-app/src/qfacs.rs`.
+
 ## Design
 
 FlowGo's look is its own. Colours, type and radii are tokens in

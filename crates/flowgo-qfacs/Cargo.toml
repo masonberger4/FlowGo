@@ -8,6 +8,10 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+# Reads the setup workbook.
+calamine = "0.40"
+# Writes the results workbook.
+rust_xlsxwriter = "0.96"
 serde = { version = "1", features = ["derive"] }
 
 [lints]

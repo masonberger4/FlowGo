@@ -7,19 +7,24 @@
 //! binding with a non-specific term, and antigens per cell = Bmax × valency.
 //!
 //! The measurements come from the caller: FlowGo takes the gMFIs and counts from its own gates.
-//! Nothing here reads files or panics on bad input; problems become [`Issue`]s and flags.
+//! [`read_setup`] reads the setup workbook and [`write_results`] writes the results workbook;
+//! the analysis itself reads no files. Nothing here panics on bad input; problems become [`Issue`]s and flags.
 
 mod analysis;
 mod calc;
 mod num;
+mod report;
 mod setup;
+mod workbook;
 
 pub use analysis::{
     CROSS_TOL, DEFAULT_BEAD_R2_MIN, DEFAULT_MIN_EVENTS, DEFAULT_SATURATION_K, FP_ASSUMED, FitRow, ISO_FP,
     ISO_MISSING, Measurements, NO_ISO, NS_SHARE_MAX, Results, Settings, WellResult, WellStat, analyze,
 };
 pub use calc::{BEAD_LABELS, BeadCurve, FitResult, Model, fit_beads, ns_fit, one_site_fit};
+pub use report::{ReportInfo, fit_curve, sig3, write_results};
 pub use setup::{
     BeadRun, CellLine, Experiment, Issue, LayoutLine, Level, NCOLS, Plate, ROWS, Reagent, Role, Setup, Well,
     expand_wells, isotype_mismatch, validate, well_name,
 };
+pub use workbook::{parse_cols, read_setup};

@@ -24,6 +24,8 @@ pub struct Experiment {
     pub bead_r2_min: Option<f64>,
     /// Saturated when the top concentration is at least k × Kd (default 5).
     pub saturation_k: Option<f64>,
+    /// Cells fixed after staining (noted on the results' Summary).
+    pub fixed_after_staining: bool,
 }
 
 /// One Quantibrite PE bead tube.
@@ -61,6 +63,12 @@ pub struct Reagent {
     pub mw_kda: Option<f64>,
     /// Name of the isotype subtracted from this antibody (blank = the only isotype on the cell line).
     pub matched_isotype: Option<String>,
+    /// Clone, shown in the results only.
+    pub clone: String,
+    /// Catalog number, shown in the results only.
+    pub catalog: String,
+    /// Lot number, shown in the results only.
+    pub lot: String,
 }
 
 /// A cell line.

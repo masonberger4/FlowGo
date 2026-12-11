@@ -91,7 +91,7 @@ pub fn well_position(well: &str) -> Option<(u32, u32)> {
 }
 
 /// The well a file name starts with, as in `A01-Sample_001.fcs`.
-fn well_of_name(name: &str) -> Option<&str> {
+pub(crate) fn well_of_name(name: &str) -> Option<&str> {
     let end = name
         .char_indices()
         .find(|(_, c)| !c.is_ascii_alphanumeric())

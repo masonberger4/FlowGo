@@ -961,6 +961,7 @@ dependencies = [
  "flowgo-layout",
  "flowgo-platforms",
  "flowgo-plugin",
+ "flowgo-qfacs",
  "flowgo-table",
  "flowgo-wsp",
  "serde",
@@ -1071,6 +1072,8 @@ dependencies = [
 name = "flowgo-qfacs"
 version = "0.1.0"
 dependencies = [
+ "calamine",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
 ]

@@ -7,6 +7,7 @@ import { exportGatingMl, importGatingMl } from "../state/gatingml";
 import { newFromTemplate, saveTemplate } from "../state/templates";
 import { useAppState, useStore } from "../state/store";
 import { CompButton } from "./comp/CompButton";
+import { QfacsButton } from "./qfacs/QfacsButton";
 import { FileIcon, FolderIcon, Mark, PlusIcon, RedoIcon, UndoIcon } from "./icons";
 import { HeatmapButton } from "./heatmap/HeatmapButton";
 import { LayoutsButton } from "./layouts/LayoutsButton";
@@ -86,6 +87,7 @@ export function TopBar() {
       <div className="topbar-space" />
       <AssistantButton />
       <CompButton />
+      <QfacsButton />
       <HeatmapButton />
       <LayoutsButton />
       {workspace.open && (
