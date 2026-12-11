@@ -176,3 +176,10 @@
 .em-problem {
   margin: 10px 0 0;
 }
+
+.em-folder {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}

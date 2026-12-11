@@ -1,4 +1,4 @@
-// The t-SNE, UMAP and FlowSOM window: which population it runs on, the
+// The t-SNE, UMAP, FlowSOM and plugin window: which population it runs on, the
 // parameters and settings, the run in progress, and the runs a sample has
 // (`embed.*`, crates/flowgo-app/src/embed.rs). A store of its own, made from
 // the main store. A run adds parameters to the sample, so the main store
@@ -9,13 +9,43 @@ import { errorMessage, type ScaleRow, type WorkspaceState } from "../engine/type
 
 import type { Store } from "./store";
 
-export type EmbedMethod = "tsne" | "umap" | "flowsom";
+export type EmbedMethod = "tsne" | "umap" | "flowsom" | "plugin";
 
 export const METHOD_TITLES: Record<EmbedMethod, string> = {
   tsne: "t-SNE",
   umap: "UMAP",
   flowsom: "FlowSOM",
+  plugin: "Plugin",
 };
+
+/** One setting a plugin declares. */
+export interface PluginOption {
+  name: string;
+  label?: string | null;
+  default: string;
+  choices: string[];
+}
+
+/** An installed plugin, as `plugins.list` lists it (crates/flowgo-plugin). */
+export interface PluginRow {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  runtime: "python" | "r" | "command";
+  values: "linear" | "scaled";
+  outputs: { name: string; kind: "continuous" | "cluster" }[];
+  options: PluginOption[];
+  min_inputs: number;
+  max_inputs: number;
+  default_events: number | null;
+}
+
+export interface PluginList {
+  folder: string;
+  plugins: PluginRow[];
+  broken: { id: string; problem: string }[];
+}
 
 export interface EmbedSettings {
   method: EmbedMethod;
@@ -30,6 +60,10 @@ export interface EmbedSettings {
   xdim: number;
   ydim: number;
   metaclusters: number;
+  /** The plugin's id, for a plugin run. */
+  plugin: string | null;
+  /** The plugin's settings, by name. */
+  pluginOptions: Record<string, string>;
 }
 
 export interface EmbedOutput {
@@ -42,7 +76,7 @@ export interface EmbedOutput {
 export interface EmbedRow {
   id: number;
   sample: number;
-  spec: { method: EmbedMethod; population: number | null; inputs: string[]; events: number | null; seed: number };
+  spec: { method: EmbedMethod; plugin?: string; population: number | null; inputs: string[]; events: number | null; seed: number };
   outputs: EmbedOutput[];
   used: number;
   summary: string;
@@ -72,6 +106,8 @@ export interface EmbedState extends EmbedSettings {
   /** The positions of the parameters chosen to run on. */
   chosen: number[];
   runs: EmbedRow[];
+  /** The installed plugins, where they live, and any that failed to load. */
+  plugins: PluginList | null;
   running: boolean;
   status: EmbedStatus | null;
   done: string | null;
@@ -90,6 +126,8 @@ export const DEFAULTS: EmbedSettings = {
   xdim: 10,
   ydim: 10,
   metaclusters: 10,
+  plugin: null,
+  pluginOptions: {},
 };
 
 const START: EmbedState = {
@@ -102,6 +140,7 @@ const START: EmbedState = {
   parameters: [],
   chosen: [],
   runs: [],
+  plugins: null,
   running: false,
   status: null,
   done: null,
@@ -150,7 +189,21 @@ export function runArguments(state: EmbedState): Record<string, unknown> | null 
       return { ...common, neighbors: state.neighbors, min_dist: state.minDist };
     case "flowsom":
       return { ...common, xdim: state.xdim, ydim: state.ydim, metaclusters: state.metaclusters };
+    case "plugin":
+      if (state.plugin === null) return null;
+      return { ...common, plugin: state.plugin, options: state.pluginOptions };
   }
+}
+
+/** The chosen plugin, when it is installed. */
+export function chosenPlugin(state: EmbedState): PluginRow | null {
+  return state.plugins?.plugins.find((plugin) => plugin.id === state.plugin) ?? null;
+}
+
+/** What a run is called: its tool, or its plugin's name. */
+export function runTitle(state: EmbedState, run: EmbedRow): string {
+  if (run.spec.method !== "plugin") return METHOD_TITLES[run.spec.method];
+  return state.plugins?.plugins.find((plugin) => plugin.id === run.spec.plugin)?.name ?? run.spec.plugin ?? "Plugin";
 }
 
 /** How far a run is, as a share from 0 to 1, or null when unknown. */
@@ -191,6 +244,28 @@ export class EmbedStore {
     this.set({ ...START, ...keep, ...what, open: true, running, status: this.state.status });
     await this.load();
     if (this.state.problem === null) this.set({ chosen: pickInputs(this.state.parameters) });
+    if (this.state.method === "plugin") this.pickPlugin(this.state.plugin);
+  };
+
+  /** Chooses a plugin, with its default settings; none: the first installed. */
+  pickPlugin = (id: string | null): void => {
+    const plugins = this.state.plugins?.plugins ?? [];
+    const plugin = plugins.find((p) => p.id === id) ?? plugins[0] ?? null;
+    const keep = plugin !== null && plugin.id === this.state.plugin ? this.state.pluginOptions : {};
+    const pluginOptions: Record<string, string> = {};
+    for (const option of plugin?.options ?? []) pluginOptions[option.name] = keep[option.name] ?? option.default;
+    this.set({ plugin: plugin?.id ?? null, pluginOptions, done: null });
+  };
+
+  /** Looks in the plugins folder again. */
+  rescan = async (): Promise<void> => {
+    try {
+      const plugins = await this.main.host.call<PluginList>("plugins.list");
+      this.set({ plugins });
+      this.pickPlugin(this.state.plugin);
+    } catch (error) {
+      this.set({ problem: errorMessage(error) });
+    }
   };
 
   hide = (): void => {
@@ -224,12 +299,13 @@ export class EmbedStore {
     if (sample === null) return;
     const asked = ++this.asked;
     try {
-      const [parameters, runs] = await Promise.all([
+      const [parameters, runs, plugins] = await Promise.all([
         this.main.host.call<ScaleRow[]>("scales.list", { sample }),
         this.main.host.call<EmbedRow[]>("embed.list", { sample }),
+        this.main.host.call<PluginList>("plugins.list"),
       ]);
       if (asked !== this.asked) return;
-      this.set({ parameters, runs, problem: null });
+      this.set({ parameters, runs, plugins, problem: null });
     } catch (error) {
       if (asked !== this.asked) return;
       this.set({ problem: errorMessage(error) });
@@ -257,7 +333,7 @@ export class EmbedStore {
   run = async (): Promise<void> => {
     const args = runArguments(this.state);
     if (args === null || this.state.running) return;
-    const title = METHOD_TITLES[this.state.method];
+    const title = this.state.method === "plugin" ? (chosenPlugin(this.state)?.name ?? "The plugin") : METHOD_TITLES[this.state.method];
     this.set({ running: true, done: null, problem: null, status: null });
     this.startPolling();
     try {

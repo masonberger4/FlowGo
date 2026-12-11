@@ -65,6 +65,7 @@
 //! | `embed.list` | [`ListArgs`](crate::embed::ListArgs) | list of [`EmbedRow`](crate::embed::EmbedRow) |
 //! | `embed.remove` | [`EmbedArgs`](crate::embed::EmbedArgs) | [`GateReport`](crate::GateReport) |
 //! | `embed.status`, `embed.cancel` | none | [`EmbedStatus`](crate::embed::EmbedStatus) |
+//! | `plugins.list` | none | [`PluginList`](crate::embed::PluginList) |
 //! | `platforms.cellcycle` | [`CellCycleArgs`](crate::cellcycle::CellCycleArgs) | [`CellCycleResult`](crate::cellcycle::CellCycleResult) |
 //! | `platforms.proliferation` | [`ProliferationArgs`](crate::proliferation::ProliferationArgs) | [`ProliferationResult`](crate::proliferation::ProliferationResult) |
 //! | `platforms.kinetics` | [`KineticsArgs`](crate::kinetics::KineticsArgs) | [`KineticsResult`](crate::kinetics::KineticsResult) |
@@ -231,6 +232,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "embed.remove" => json(session.remove_embedding(&args(arguments)?)?),
         "embed.status" => json(session.embed_status()),
         "embed.cancel" => json(session.embed_cancel()),
+        "plugins.list" => json(session.plugins()),
         "platforms.cellcycle" => json(session.cell_cycle(&args(arguments)?)?),
         "platforms.proliferation" => json(session.proliferation(&args(arguments)?)?),
         "platforms.kinetics" => json(session.kinetics(&args(arguments)?)?),

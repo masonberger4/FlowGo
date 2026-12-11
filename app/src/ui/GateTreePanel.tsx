@@ -206,6 +206,7 @@ export function GateTreePanel() {
         { label: "t-SNE…", divided: true, run: () => void embedStore(store).show({ ...base, method: "tsne" }) },
         { label: "UMAP…", run: () => void embedStore(store).show({ ...base, method: "umap" }) },
         { label: "FlowSOM…", run: () => void embedStore(store).show({ ...base, method: "flowsom" }) },
+        { label: "Plugins…", run: () => void embedStore(store).show({ ...base, method: "plugin" }) },
       );
       // The sets the gates can be applied to, with this sample back in them.
       const sets: Record<ApplyTarget["key"], (target: ApplyTarget) => string> = {

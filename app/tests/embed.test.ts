@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ScaleRow } from "../src/engine/types";
-import { DEFAULTS, pickInputs, progressShare, runArguments, type EmbedState } from "../src/state/embed";
+import { DEFAULTS, pickInputs, progressShare, runArguments, runTitle, type EmbedState, type PluginList } from "../src/state/embed";
 
 const row = (index: number, name: string): ScaleRow =>
   ({ index, name, scale: { type: "linear" }, stored: false }) as unknown as ScaleRow;
@@ -15,6 +15,7 @@ const state = (patch: Partial<EmbedState>): EmbedState => ({
   parameters: [],
   chosen: [3, 1],
   runs: [],
+  plugins: null,
   running: false,
   status: null,
   done: null,
@@ -74,5 +75,49 @@ describe("progressShare", () => {
     expect(progressShare(null)).toBeNull();
     expect(progressShare({ running: true, method: "t-SNE", phase: "Reading", step: 0, of: 0 })).toBeNull();
     expect(progressShare({ running: true, method: "t-SNE", phase: "Mapping", step: 250, of: 1000 })).toBe(0.25);
+  });
+});
+
+describe("plugins", () => {
+  const plugins: PluginList = {
+    folder: "/data/plugins",
+    plugins: [
+      {
+        id: "kmeans",
+        name: "K-means",
+        version: "1.0",
+        description: "",
+        runtime: "python",
+        values: "linear",
+        outputs: [{ name: "Cluster", kind: "cluster" }],
+        options: [{ name: "k", default: "5", choices: [] }],
+        min_inputs: 1,
+        max_inputs: 200,
+        default_events: null,
+      },
+    ],
+    broken: [],
+  };
+
+  it("sends the plugin and its options", () => {
+    const args = runArguments(state({ method: "plugin", plugin: "kmeans", pluginOptions: { k: "7" }, plugins }));
+    expect(args).toMatchObject({ method: "plugin", plugin: "kmeans", options: { k: "7" }, parameters: [1, 3] });
+  });
+
+  it("runs nothing without a plugin", () => {
+    expect(runArguments(state({ method: "plugin", plugin: null }))).toBeNull();
+  });
+
+  it("names a run by its plugin", () => {
+    const run = {
+      id: 1,
+      sample: 4,
+      spec: { method: "plugin" as const, plugin: "kmeans", population: null, inputs: [], events: null, seed: 1 },
+      outputs: [],
+      used: 10,
+      summary: "",
+    };
+    expect(runTitle(state({ plugins }), run)).toBe("K-means");
+    expect(runTitle(state({ plugins: null }), run)).toBe("kmeans");
   });
 });

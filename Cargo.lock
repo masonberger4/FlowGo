@@ -960,6 +960,7 @@ dependencies = [
  "flowgo-journal",
  "flowgo-layout",
  "flowgo-platforms",
+ "flowgo-plugin",
  "flowgo-table",
  "flowgo-wsp",
  "serde",
@@ -1056,6 +1057,14 @@ dependencies = [
 [[package]]
 name = "flowgo-platforms"
 version = "0.1.0"
+
+[[package]]
+name = "flowgo-plugin"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "flowgo-table"

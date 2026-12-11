@@ -359,7 +359,7 @@ fn now_unix_ms() -> u64 {
 /// The session owns the memory budget, so everything that loads event data
 /// goes through it and FlowGo's memory use stays under one limit.
 pub struct Session {
-    config: SessionConfig,
+    pub(crate) config: SessionConfig,
     budget: MemoryBudget,
     open: Mutex<Option<Open>>,
     cache: Mutex<Option<EventCache>>,

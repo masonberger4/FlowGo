@@ -21,6 +21,13 @@
 //! editing a gate above the run's population does not run it again; a run
 //! of the same settings with the gates as they now are does.
 //!
+//! A plugin (`flowgo_plugin`) runs the same way, as `"method": "plugin"`:
+//! FlowGo hands the population's events to the plugin's own process and
+//! files what it gives back as the parameters its manifest declares. A
+//! plugin that crashes, hangs or writes bad results fails its run and
+//! nothing else. Plugins live one per folder in the plugins folder
+//! (`plugins.list` names it).
+//!
 //! One run goes at a time. `embed.status` tells the interface how far it
 //! is, and `embed.cancel` stops it.
 
@@ -102,6 +109,14 @@ pub enum Method {
         #[serde(default = "default_grid")]
         passes: usize,
     },
+    /// A plugin (`flowgo_plugin`), run in its own process.
+    Plugin {
+        /// The plugin's id: its folder's name in the plugins folder.
+        plugin: String,
+        /// Its settings, by name. Left out: the plugin's defaults.
+        #[serde(default)]
+        options: BTreeMap<String, String>,
+    },
 }
 
 fn default_iterations() -> usize {
@@ -131,11 +146,12 @@ fn default_metaclusters() -> usize {
 
 impl Method {
     /// The tool's name, as messages and the undo list show it.
-    fn title(&self) -> &'static str {
+    fn title(&self) -> String {
         match self {
-            Method::Tsne { .. } => "t-SNE",
-            Method::Umap { .. } => "UMAP",
-            Method::Flowsom { .. } => "FlowSOM",
+            Method::Tsne { .. } => "t-SNE".into(),
+            Method::Umap { .. } => "UMAP".into(),
+            Method::Flowsom { .. } => "FlowSOM".into(),
+            Method::Plugin { plugin, .. } => format!("plugin {plugin}"),
         }
     }
 
@@ -145,12 +161,13 @@ impl Method {
             Method::Tsne { .. } => vec![flowgo_dimred::TSNE_X.into(), flowgo_dimred::TSNE_Y.into()],
             Method::Umap { components, .. } => (0..*components).map(flowgo_dimred::umap_name).collect(),
             Method::Flowsom { .. } => vec!["FlowSOM_metacluster".into(), "FlowSOM_node".into()],
+            Method::Plugin { .. } => Vec::new(),
         }
     }
 
     /// Whether it maps a downsample by default rather than every event.
     fn downsamples(&self) -> bool {
-        !matches!(self, Method::Flowsom { .. })
+        !matches!(self, Method::Flowsom { .. } | Method::Plugin { .. })
     }
 
     fn check(&self) -> Result<(), AppError> {
@@ -186,6 +203,9 @@ impl Method {
                     && (2..=100).contains(ydim)
                     && (2..=xdim * ydim).contains(metaclusters)
                     && (1..=1000).contains(passes)
+            }
+            Method::Plugin { plugin, options } => {
+                !plugin.is_empty() && plugin.len() <= 128 && options.len() <= flowgo_plugin::MAX_OPTIONS
             }
         };
         if fine {
@@ -300,6 +320,27 @@ pub struct RunReport {
     pub record: EmbeddingRecord,
     /// The workspace after it.
     pub report: GateReport,
+}
+
+/// One installed plugin, for the interface.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PluginRow {
+    /// Its id, as `embed.run` takes it.
+    pub id: String,
+    /// Its manifest.
+    #[serde(flatten)]
+    pub manifest: flowgo_plugin::Manifest,
+}
+
+/// The answer of `plugins.list`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PluginList {
+    /// The folder plugins are installed in.
+    pub folder: String,
+    /// The plugins that loaded.
+    pub plugins: Vec<PluginRow>,
+    /// The ones that did not, and why.
+    pub broken: Vec<flowgo_plugin::Broken>,
 }
 
 /// How far the run in progress is.
@@ -503,7 +544,7 @@ fn gather(
     source: &mut CacheSource,
     mask: Option<&EventMask>,
     inputs: &[ParameterId],
-    scales: &[Scale],
+    scales: Option<&[Scale]>,
     target: Option<u64>,
     seed: u64,
     jobs: &Jobs,
@@ -552,6 +593,12 @@ fn gather(
             ordinal += 1;
             if take {
                 gathered.events.push(first + place as u64);
+                let Some(scales) = scales else {
+                    gathered
+                        .values
+                        .extend(blocks.iter().map(|block| block[place] as f32));
+                    return;
+                };
                 for (block, scale) in blocks.iter().zip(scales) {
                     let at = scale.position(block[place]);
                     gathered.values.push(if at.is_finite() {
@@ -577,11 +624,20 @@ struct Made {
     summary: String,
 }
 
+/// A plugin ready to run: where it is, where it works, and its inputs'
+/// names.
+struct PluginRun<'a> {
+    installed: flowgo_plugin::Installed,
+    work: std::path::PathBuf,
+    names: &'a [String],
+}
+
 fn run_method(
     method: &Method,
     gathered: &Gathered,
     dims: usize,
     seed: u64,
+    plugin: Option<&PluginRun<'_>>,
     jobs: &Jobs,
 ) -> Result<Made, AppError> {
     let n = gathered.events.len();
@@ -684,12 +740,44 @@ fn run_method(
                 ),
             })
         }
+        Method::Plugin { options, .. } => {
+            let plugin = plugin.ok_or_else(|| AppError::internal("A plugin run lost its plugin."))?;
+            jobs.set("Running the plugin", 0, 0);
+            let progress = |step: u64, of: u64| jobs.set("Running the plugin", step, of);
+            let control = flowgo_plugin::Control {
+                cancel: &jobs.cancel,
+                progress: &progress,
+            };
+            let input = flowgo_plugin::Input {
+                names: plugin.names,
+                values: &gathered.values,
+            };
+            let results = flowgo_plugin::run(&plugin.installed, input, options, seed, &plugin.work, &control)
+                .map_err(|e| match e {
+                    flowgo_plugin::PluginError::Cancelled => cancelled(),
+                    e => failed(&e),
+                })?;
+            let manifest = &plugin.installed.manifest;
+            Ok(Made {
+                outputs: results.outputs,
+                summary: format!(
+                    "{n} events, {}{} in {:.1} s",
+                    manifest.name,
+                    if manifest.version.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", manifest.version)
+                    },
+                    results.elapsed.as_secs_f64()
+                ),
+            })
+        }
     }
 }
 
 /// The default axis of an output: its values' range with a margin, or the
 /// cluster numbers with half a step either side.
-fn axis_of(method: &Method, values: &[f32]) -> (f64, f64) {
+fn axis_of(clusters: bool, values: &[f32]) -> (f64, f64) {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for v in values.iter().filter(|v| v.is_finite()) {
         lo = lo.min(f64::from(*v));
@@ -698,7 +786,7 @@ fn axis_of(method: &Method, values: &[f32]) -> (f64, f64) {
     if !(lo.is_finite() && hi.is_finite()) {
         return (0.0, 1.0);
     }
-    if matches!(method, Method::Flowsom { .. }) {
+    if clusters {
         return (0.0, hi + 1.0);
     }
     let margin = ((hi - lo) * 0.05).max(1e-3);
@@ -748,11 +836,22 @@ impl Session {
             })?),
             _ => None,
         };
+        let plugin = match &spec.method {
+            Method::Plugin { plugin, .. } => Some(PluginRun {
+                installed: self.plugin(plugin)?,
+                work: self.config.cache_dir.join("plugin-runs"),
+                names: &spec.inputs,
+            }),
+            _ => None,
+        };
+        let linear = plugin
+            .as_ref()
+            .is_some_and(|p| p.installed.manifest.values == flowgo_plugin::Values::Linear);
         let gathered = gather(
             &mut source,
             mask,
             &embedding.inputs,
-            &scales,
+            (!linear).then_some(scales.as_slice()),
             spec.events,
             spec.seed,
             &self.jobs,
@@ -765,8 +864,17 @@ impl Session {
             &gathered,
             embedding.inputs.len(),
             spec.seed,
+            plugin.as_ref(),
             &self.jobs,
         )?;
+        if made.outputs.len() != embedding.record.outputs.len() {
+            return Err(AppError::invalid(format!(
+                "The {} now makes {} parameters where this run made {}. Run it again.",
+                spec.method.title(),
+                made.outputs.len(),
+                embedding.record.outputs.len()
+            )));
+        }
         jobs_saving(&self.jobs);
         let keys = output_keys(spec, made.outputs.len(), &source, &embedding.inputs, &scales)?;
         let total = source.event_count();
@@ -815,7 +923,7 @@ impl Session {
             }
         }
         if found.len() != keys.len() {
-            let _running = self.start_job(embedding.record.spec.method.title(), false)?;
+            let _running = self.start_job(&embedding.record.spec.method.title(), false)?;
             found = self.compute(cache, sample, embedding)?.0;
         }
         for (position, column) in embedding.outputs().zip(found) {
@@ -855,6 +963,24 @@ impl Session {
     /// the sample as new parameters, as one step of undo.
     pub fn run_embedding(&self, arguments: RunArgs) -> Result<RunReport, AppError> {
         arguments.method.check()?;
+        let manifest = match &arguments.method {
+            Method::Plugin { plugin, options } => {
+                let installed = self.plugin(plugin)?;
+                installed
+                    .manifest
+                    .resolve_options(options)
+                    .map_err(|e| AppError::invalid(e.to_string()))?;
+                let count = arguments.parameters.len();
+                if count < installed.manifest.min_inputs || count > installed.manifest.max_inputs {
+                    return Err(AppError::invalid(format!(
+                        "{} takes {} to {} parameters.",
+                        installed.manifest.name, installed.manifest.min_inputs, installed.manifest.max_inputs
+                    )));
+                }
+                Some(installed.manifest)
+            }
+            _ => None,
+        };
         let sample = self.sampled(arguments.sample)?;
         if arguments.parameters.is_empty() || arguments.parameters.len() > MAX_INPUTS {
             return Err(AppError::invalid(format!(
@@ -883,11 +1009,22 @@ impl Session {
             }
             Some(n) => Some(n),
             None if arguments.method.downsamples() => Some(DEFAULT_EVENTS),
-            None => None,
+            None => manifest.as_ref().and_then(|m| m.default_events),
         };
         // Names that do not clash with the sample's: "TSNE_X", then
         // "TSNE_X_2" for a second run.
-        let base = arguments.method.output_names();
+        let base = match &manifest {
+            Some(manifest) => manifest.outputs.iter().map(|o| o.name.clone()).collect(),
+            None => arguments.method.output_names(),
+        };
+        let clusters: Vec<bool> = match &manifest {
+            Some(manifest) => manifest
+                .outputs
+                .iter()
+                .map(|o| o.kind == flowgo_plugin::OutputKind::Cluster)
+                .collect(),
+            None => vec![matches!(arguments.method, Method::Flowsom { .. }); base.len()],
+        };
         let mut suffix = 1;
         let names = loop {
             let names: Vec<String> = base
@@ -933,12 +1070,12 @@ impl Session {
             start: sample.names.len(),
         };
         let made = {
-            let _running = self.start_job(record.spec.method.title(), true)?;
+            let _running = self.start_job(&record.spec.method.title(), true)?;
             let cache = self.cache()?;
             self.compute(&cache, &sample, &embedding)?.1
         };
-        for (output, values) in record.outputs.iter_mut().zip(&made.outputs) {
-            (output.min, output.max) = axis_of(&record.spec.method, values);
+        for ((output, values), clusters) in record.outputs.iter_mut().zip(&made.outputs).zip(&clusters) {
+            (output.min, output.max) = axis_of(*clusters, values);
         }
         record.used = made.outputs.first().map_or(0, |v| v.len() as u64);
         record.summary = made.summary;
@@ -1003,6 +1140,36 @@ impl Session {
             })
         })?;
         report(open, step)
+    }
+
+    /// The folder FlowGo looks in for plugins, one per subfolder.
+    pub fn plugins_folder(&self) -> std::path::PathBuf {
+        self.config.data_dir.join("plugins")
+    }
+
+    /// One installed plugin, by id.
+    fn plugin(&self, id: &str) -> Result<flowgo_plugin::Installed, AppError> {
+        flowgo_plugin::find(&self.plugins_folder(), id).map_err(|e| AppError::not_found(e.to_string()))
+    }
+
+    /// The installed plugins, and the folders that hold a plugin that
+    /// cannot be loaded. The folder is made when missing, so the person
+    /// can open it.
+    pub fn plugins(&self) -> PluginList {
+        let folder = self.plugins_folder();
+        let _ = std::fs::create_dir_all(&folder);
+        let (installed, broken) = flowgo_plugin::discover(&folder);
+        PluginList {
+            folder: folder.display().to_string(),
+            plugins: installed
+                .into_iter()
+                .map(|p| PluginRow {
+                    id: p.id,
+                    manifest: p.manifest,
+                })
+                .collect(),
+            broken,
+        }
     }
 
     /// How far the run in progress is.
