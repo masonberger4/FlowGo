@@ -50,7 +50,9 @@ pub struct SaveReport {
 ///
 /// `source` is the workspace file `original` was read from, and `keywords`
 /// gives the FCS keywords of a sample that is new, as FlowJo copies them
-/// into the workspace. With nothing edited the copy is identical.
+/// into the workspace. A sample's [`keyword_edits`](Sample::keyword_edits)
+/// are written over the keywords the file holds for it. With nothing
+/// edited the copy is identical.
 ///
 /// # How an edit is recognised
 ///
@@ -86,7 +88,8 @@ pub fn save<R: Read + Seek, W: Write>(
     keywords: impl FnMut(&Sample) -> Vec<(String, String)>,
     out: &mut W,
 ) -> Result<SaveReport, WspError> {
-    let (mut edits, notes) = edits(original, edited, keywords);
+    let (mut edits, mut notes) = edits(original, edited, keywords);
+    edits.extend(keyword_edits(source, original, edited, &mut notes)?);
     for edit in &mut edits {
         if edit.replacement.is_empty() && !edit.span.is_empty() {
             edit.span.start = line_start(source, edit.span.start)?;
@@ -118,6 +121,72 @@ pub fn edits(
     };
     differ.workspace(original, edited, keywords);
     (differ.edits, differ.notes)
+}
+
+/// The edits that write the [keyword edits](Sample::keyword_edits) of each
+/// sample still in the file over its copied keywords, read from `source`.
+fn keyword_edits<R: Read + Seek>(
+    source: &mut R,
+    original: &Workspace,
+    edited: &Workspace,
+    notes: &mut Vec<String>,
+) -> Result<Vec<Edit>, WspError> {
+    let known = by_span(&original.samples, |s| s.span);
+    let mut done = HashSet::new();
+    let mut out = Vec::new();
+    for sample in &edited.samples {
+        if sample.keyword_edits.is_empty() {
+            continue;
+        }
+        let Some(&index) = known.get(&sample.span) else {
+            continue;
+        };
+        if !done.insert(index) {
+            continue;
+        }
+        let before = &original.samples[index];
+        let Some(span) = before.keywords_span else {
+            notes.push(format!(
+                "sample {}: the file has no Keywords for it, so its edited keywords were left out",
+                sample.id
+            ));
+            continue;
+        };
+        let mut keywords: Vec<(String, String)> = Vec::with_capacity(before.keyword_count);
+        crate::read::read_keywords(source, before, |name, value| {
+            keywords.push((name.to_owned(), value.to_owned()));
+        })?;
+        for (name, value) in &sample.keyword_edits {
+            match keywords
+                .iter_mut()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            {
+                Some(found) => found.1.clone_from(value),
+                None => keywords.push((name.clone(), value.clone())),
+            }
+        }
+        let mut element = String::new();
+        keywords_element(&mut element, ITEM + 1, &keywords);
+        out.push(Edit {
+            span,
+            replacement: in_place(element),
+        });
+    }
+    Ok(out)
+}
+
+/// A `Keywords` element at `depth`, on its own line.
+fn keywords_element(out: &mut String, depth: usize, keywords: &[(String, String)]) {
+    line(out, depth);
+    write::tag::<&str, &str>(out, "Keywords", &[], keywords.is_empty());
+    if !keywords.is_empty() {
+        for (name, value) in keywords {
+            line(out, depth + 1);
+            write::tag(out, "Keyword", &[("name", name), ("value", value)], true);
+        }
+        line(out, depth);
+        write::end(out, "Keywords");
+    }
 }
 
 /// Where the white space before `at` begins, back to and including the
@@ -859,16 +928,7 @@ fn new_sample(
         line(out, inner);
         write::end(out, "Transformations");
     }
-    line(out, inner);
-    write::tag::<&str, &str>(out, "Keywords", &[], keywords.is_empty());
-    if !keywords.is_empty() {
-        for (name, value) in &keywords {
-            line(out, inner + 1);
-            write::tag(out, "Keyword", &[("name", name), ("value", value)], true);
-        }
-        line(out, inner);
-        write::end(out, "Keywords");
-    }
+    keywords_element(out, inner, &keywords);
     let mut tree = Tree::new(&sample.populations, ids, |_| false);
     tree.root_axes = root_axes(sample);
     line(out, inner);

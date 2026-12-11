@@ -818,6 +818,13 @@ impl Session {
                                 samples, matrices, ..
                             } = &mut edited;
                             writer.update(&original, before, &mut samples[at], matrices, *id, link);
+                            if let Some(record) = snapshot.samples.get(id) {
+                                samples[at].keyword_edits = record
+                                    .edited
+                                    .iter()
+                                    .map(|(name, value)| (name.clone(), value.clone()))
+                                    .collect();
+                            }
                         } else {
                             removed.push(before.id.clone());
                         }
@@ -880,14 +887,6 @@ impl Session {
                     let report = save(&mut source, &original, &edited, keywords, &mut out)
                         .map_err(|e| not_written(&path, &e))?;
                     writer.notes.extend(report.notes);
-                    let fresh_edited = files.values().filter(|(_, edits)| !edits.is_empty()).count();
-                    let all_edited = snapshot.samples.values().filter(|r| !r.edited.is_empty()).count();
-                    if all_edited > fresh_edited {
-                        writer.notes.push(format!(
-                            "Keyword edits on {} samples that came from the FlowJo workspace are kept in FlowGo but not written to the .wsp yet.",
-                            all_edited - fresh_edited
-                        ));
-                    }
                     Ok((edited, report.edits))
                 }
                 None => {
