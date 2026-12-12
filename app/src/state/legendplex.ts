@@ -13,6 +13,37 @@ export interface Analyte {
   bead_id: number;
   top_concentration: number;
   units: string;
+  /** This analyte's curve form in place of the plate's; null follows the plate. */
+  model?: ModelChoice | null;
+}
+
+/** A well left out: of one analyte, or of all with `analyte` null. */
+export interface Exclusion {
+  well: string;
+  analyte: string | null;
+}
+
+/** A preloaded BioLegend panel (`flowgo_legendplex::KITS`). */
+export interface Kit {
+  name: string;
+  catalog: string;
+  source: string;
+  analytes: [string, string][];
+}
+
+/** Top standard loaded with a panel until the user enters the lot's value. */
+export const KIT_DEFAULT_TOP = 10000;
+
+/** A panel's analytes, as the engine's `Kit::analytes` loads them. */
+export function kitAnalytes(kit: Kit): Analyte[] {
+  return kit.analytes.map(([name, id]) => ({
+    name,
+    set: id[0] as BeadSet,
+    bead_id: Number(id.slice(1)),
+    top_concentration: KIT_DEFAULT_TOP,
+    units: "pg/mL",
+    model: null,
+  }));
 }
 
 export interface StandardWell {
@@ -34,6 +65,8 @@ export interface Settings {
   max_cv: number;
   recovery: [number, number];
   lod_sd: number;
+  loq_sd: number;
+  show_below_lod: boolean;
 }
 
 export interface Setup {
@@ -42,6 +75,7 @@ export interface Setup {
   top_level: number;
   standards: StandardWell[];
   samples: SampleWell[];
+  excluded: Exclusion[];
   settings: Settings;
 }
 
@@ -82,7 +116,8 @@ export type Flag =
   | "aboveTopStandard"
   | "aboveCurve"
   | "highCv"
-  | "poorRecovery";
+  | "poorRecovery"
+  | "excluded";
 
 /** The engine's own labels (`Flag::label`), so the screen and the workbook agree. */
 export const FLAG_LABELS: Record<Flag, string> = {
@@ -95,6 +130,7 @@ export const FLAG_LABELS: Record<Flag, string> = {
   aboveCurve: ">curve",
   highCv: "high CV",
   poorRecovery: "poor recovery",
+  excluded: "excluded",
 };
 
 export interface Curve {
@@ -127,6 +163,8 @@ export interface AnalyteResult {
   standards: StandardPoint[];
   lod_mfi: number | null;
   lod: number | null;
+  loq_mfi: number | null;
+  loq: number | null;
   lowest_standard: number;
   top_standard: number;
 }
@@ -199,7 +237,16 @@ export const EMPTY_SETUP: Setup = {
   top_level: 7,
   standards: [],
   samples: [],
-  settings: { model: "auto", min_beads: 100, max_cv: 30, recovery: [70, 130], lod_sd: 2 },
+  excluded: [],
+  settings: {
+    model: "auto",
+    min_beads: 100,
+    max_cv: 30,
+    recovery: [70, 130],
+    lod_sd: 2,
+    loq_sd: 10,
+    show_below_lod: false,
+  },
 };
 
 export interface LegendplexState {
@@ -208,9 +255,10 @@ export interface LegendplexState {
   run: RunReply | null;
   running: boolean;
   problem: string | null;
+  kits: Kit[];
 }
 
-const START: LegendplexState = { open: false, view: null, run: null, running: false, problem: null };
+const START: LegendplexState = { open: false, view: null, run: null, running: false, problem: null, kits: [] };
 
 export class LegendplexStore {
   private state: LegendplexState = START;
@@ -246,6 +294,11 @@ export class LegendplexStore {
     try {
       const view = await this.main.host.call<LegendplexView>("legendplex.get");
       if (asked !== this.asked) return;
+      if (this.state.kits.length === 0) {
+        const kits = await this.main.host.call<Kit[]>("legendplex.kits");
+        if (asked !== this.asked) return;
+        this.set({ kits });
+      }
       const before = this.state.view === null ? null : JSON.stringify(this.state.view.config);
       this.set({ view, problem: null });
       // An undo or redo changed the setup: the results follow it.

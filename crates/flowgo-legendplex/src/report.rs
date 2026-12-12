@@ -162,6 +162,8 @@ pub fn write_results(setup: &Setup, res: &Results, path: &Path) -> Result<(), Xl
             "Points",
             "LOD MFI",
             "LOD",
+            "LOQ MFI",
+            "LOQ",
             "Lowest standard",
             "Top standard",
         ],
@@ -182,8 +184,10 @@ pub fn write_results(setup: &Setup, res: &Results, path: &Path) -> Result<(), Xl
         }
         num(ws, r, 11, a.lod_mfi)?;
         num(ws, r, 12, a.lod)?;
-        num(ws, r, 13, Some(a.lowest_standard))?;
-        num(ws, r, 14, Some(a.top_standard))?;
+        num(ws, r, 13, a.loq_mfi)?;
+        num(ws, r, 14, a.loq)?;
+        num(ws, r, 15, Some(a.lowest_standard))?;
+        num(ws, r, 16, Some(a.top_standard))?;
     }
 
     // Issues.
@@ -214,12 +218,60 @@ pub fn write_results(setup: &Setup, res: &Results, path: &Path) -> Result<(), Xl
                 crate::curve::ModelChoice::FivePl => "5PL",
             }
         ),
-        format!("Limit of detection: blank mean MFI + {} sd, read off the curve.", s.lod_sd),
+        format!(
+            "Limit of detection: blank mean MFI + {} sd, read off the curve.",
+            s.lod_sd
+        ),
+        format!(
+            "Limit of quantification: blank mean MFI + {} sd, read off the curve.",
+            s.loq_sd
+        ),
+        {
+            let own: Vec<String> = setup
+                .analytes
+                .iter()
+                .filter_map(|a| {
+                    a.model.map(|m| {
+                        let m = match m {
+                            crate::curve::ModelChoice::Auto => "Auto",
+                            crate::curve::ModelChoice::FourPl => "4PL",
+                            crate::curve::ModelChoice::FivePl => "5PL",
+                        };
+                        format!("{} {m}", a.name)
+                    })
+                })
+                .collect();
+            if own.is_empty() {
+                "Every analyte uses the plate's curve form.".to_string()
+            } else {
+                format!("Curve form set per analyte: {}.", own.join(", "))
+            }
+        },
+        if setup.excluded.is_empty() {
+            "No wells excluded.".to_string()
+        } else {
+            format!(
+                "Excluded (not fitted or averaged): {}.",
+                setup
+                    .excluded
+                    .iter()
+                    .map(|e| match &e.analyte {
+                        Some(a) => format!("{} ({a})", e.well),
+                        None => e.well.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        },
         format!(
             "Flags: fewer than {} beads; replicate CV above {}%; standard recovery outside {}-{}%.",
             s.min_beads, s.max_cv, s.recovery.0, s.recovery.1
         ),
-        "Concentrations below the LOD are shown as <LOD x dilution and are not averaged; values outside the standards are extrapolated and flagged.".to_string(),
+        if s.show_below_lod {
+            "Concentrations below the LOD are shown and averaged, flagged <LOD; values outside the standards are extrapolated and flagged.".to_string()
+        } else {
+            "Concentrations below the LOD are shown as <LOD x dilution and are not averaged; values outside the standards are extrapolated and flagged.".to_string()
+        },
     ];
     for (i, l) in lines.iter().enumerate() {
         ws.write_string(i as u32, 0, l)?;

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use calamine::{Reader, Xlsx, open_workbook};
 use flowgo_legendplex::{
-    Analyte, BeadEvents, BeadSet, Curve, Flag, Measurements, Model, SampleWell, Setup, StandardWell, analyze,
-    bead_stat, identify_beads, standard_concentration, write_results,
+    Analyte, BeadEvents, BeadSet, Curve, Exclusion, Flag, KITS, Measurements, Model, ModelChoice, SampleWell,
+    Setup, StandardWell, analyze, bead_stat, identify_beads, kit, standard_concentration, write_results,
 };
 
 struct Rng(u64);
@@ -40,6 +40,7 @@ fn panel() -> Vec<Truth> {
             bead_id: id,
             top_concentration: top,
             units: "pg/mL".into(),
+            model: None,
         },
         cls,
         curve: Curve {
@@ -227,4 +228,80 @@ fn analyses_a_synthetic_plate() {
     let summary = wb.worksheet_range("Summary").unwrap();
     assert_eq!(summary.height(), 5);
     assert_eq!(summary.width(), truth.len() + 2);
+
+    // LOQ sits above the LOD.
+    for a in &res.analytes {
+        assert!(
+            a.loq.zip(a.lod).is_some_and(|(q, d)| q > d),
+            "{}: LOQ {:?}",
+            a.name,
+            a.loq
+        );
+    }
+
+    // Curve editing: exclude a C7 well for TNF-a and an S1 replicate everywhere; 4PL for IL-1b.
+    let mut edited = setup.clone();
+    edited.excluded = vec![
+        Exclusion {
+            well: "H1".into(),
+            analyte: Some("TNF-a".into()),
+        },
+        Exclusion {
+            well: "A3".into(),
+            analyte: None,
+        },
+    ];
+    edited
+        .analytes
+        .iter_mut()
+        .find(|a| a.name == "IL-1b")
+        .unwrap()
+        .model = Some(ModelChoice::FourPl);
+    let res2 = analyze(&edited, &data);
+    let tnf = res2.analytes.iter().find(|a| a.name == "TNF-a").unwrap();
+    let top = tnf.standards.iter().find(|p| p.level == 7).unwrap();
+    assert_eq!(top.replicates, 1);
+    assert_eq!(tnf.curve.as_ref().unwrap().n, 13);
+    let h1 = res2
+        .wells
+        .iter()
+        .find(|w| w.well == "H1" && w.analyte == "TNF-a")
+        .unwrap();
+    assert_eq!(h1.flags, [Flag::Excluded]);
+    assert!(
+        res2.wells
+            .iter()
+            .any(|w| w.well == "H1" && w.analyte == "IL-1b" && w.flags.is_empty())
+    );
+    let il1b = res2.analytes.iter().find(|a| a.name == "IL-1b").unwrap();
+    assert_eq!(il1b.curve.as_ref().unwrap().model, Model::FourPl);
+    let s1 = res2
+        .samples
+        .iter()
+        .find(|r| r.sample == "S1" && r.analyte == "TNF-a")
+        .unwrap();
+    assert!(s1.flags.contains(&Flag::Excluded) && s1.cv.is_none() && s1.mean.is_some());
+
+    // Showing values below the LOD averages them.
+    let mut shown = setup.clone();
+    shown.settings.show_below_lod = true;
+    let res3 = analyze(&shown, &data);
+    let s4 = res3
+        .samples
+        .iter()
+        .find(|r| r.sample == "S4" && r.analyte == "TNF-a")
+        .unwrap();
+    assert!(s4.flags.contains(&Flag::BelowLod));
+}
+
+#[test]
+fn kit_panels_load() {
+    let k = kit("Human Inflammation Panel 1 (13-plex)").unwrap();
+    let a = k.analytes();
+    assert_eq!(a.len(), 13);
+    assert_eq!(
+        (a[5].name.as_str(), a[5].set, a[5].bead_id),
+        ("IL-6", BeadSet::A, 10)
+    );
+    assert!(KITS.len() >= 10);
 }

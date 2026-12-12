@@ -4,8 +4,10 @@ import {
   type AnalyteResult,
   type BeadSet,
   curveMfi,
+  type Exclusion,
   type Flag,
   FLAG_LABELS,
+  kitAnalytes,
   type LegendplexConfig,
   type LegendplexState,
   type LegendplexStore,
@@ -13,6 +15,7 @@ import {
   type ModelChoice,
   type SampleWell,
   type Setup,
+  standardConcentration,
   useLegendplexState,
 } from "../../state/legendplex";
 import { useAppState, useStore } from "../../state/store";
@@ -70,7 +73,7 @@ export function LegendplexScreen() {
       ) : (
         <div className="qfacs-body">
           <Inputs lp={lp} state={state} />
-          <Outputs state={state} />
+          <Outputs lp={lp} state={state} />
         </div>
       )}
     </main>
@@ -175,6 +178,28 @@ function Inputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState }) 
       <div className="qfacs-side-scroll">
         <div className="qfacs-block">
           <h3>Kit panel</h3>
+          <label className="qfacs-field">
+            <span>Load a BioLegend panel</span>
+            <select
+              aria-label="Load a BioLegend panel"
+              value=""
+              onChange={(e) => {
+                const kit = state.kits.find((k) => k.name === e.target.value);
+                if (kit) setSetup({ analytes: kitAnalytes(kit) }, `Load the LEGENDplex panel ${kit.name}`);
+              }}
+            >
+              <option value="">Custom panel (choose to load one)…</option>
+              {state.kits.map((k) => (
+                <option key={k.name} value={k.name}>
+                  {k.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="qfacs-hint">
+            A panel fills in the analytes and bead IDs from its manual. Enter each top standard from your kit lot's
+            certificate of analysis: it loads as 10,000 pg/mL.
+          </p>
           <table className="qfacs-table compact legendplex-panel">
             <thead>
               <tr>
@@ -272,6 +297,7 @@ function Inputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState }) 
                       bead_id: nextId(set),
                       top_concentration: last?.top_concentration ?? 10000,
                       units: last?.units ?? "pg/mL",
+                      model: null,
                     },
                   ],
                 },
@@ -515,7 +541,26 @@ function Inputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState }) 
               fallback={2}
               onCommit={(v) => setSettings({ lod_sd: v ?? 2 }, "Set the LEGENDplex QC limits")}
             />
+            <NumberField
+              label="LOQ: blank + SD ×"
+              value={setup.settings.loq_sd}
+              fallback={10}
+              onCommit={(v) => setSettings({ loq_sd: v ?? 10 }, "Set the LEGENDplex QC limits")}
+            />
           </div>
+          <label className="legendplex-check">
+            <input
+              type="checkbox"
+              checked={setup.settings.show_below_lod}
+              onChange={(e) =>
+                setSettings(
+                  { show_below_lod: e.target.checked },
+                  e.target.checked ? "Show LEGENDplex values below the LOD" : "Hide LEGENDplex values below the LOD",
+                )
+              }
+            />
+            <span>Show concentrations below the LOD (flagged, and averaged)</span>
+          </label>
         </div>
       </div>
     </section>
@@ -523,7 +568,17 @@ function Inputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState }) 
 }
 
 /** A standard curve: reporter MFI against concentration, log on both, with the samples on it. */
-function CurveChart({ analyte, samples }: { analyte: AnalyteResult; samples: { mfi: number; conc: number | null }[] }) {
+function CurveChart({
+  analyte,
+  samples,
+  excluded,
+  onRestore,
+}: {
+  analyte: AnalyteResult;
+  samples: { mfi: number; conc: number | null; label: string }[];
+  excluded: { well: string; level: string; conc: number; mfi: number }[];
+  onRestore: (well: string) => void;
+}) {
   const points = analyte.standards.filter((p) => p.expected > 0 && p.mfi_mean > 0);
   const blank = analyte.standards.find((p) => p.level === 0);
   const xs = points.map((p) => p.expected);
@@ -547,6 +602,7 @@ function CurveChart({ analyte, samples }: { analyte: AnalyteResult; samples: { m
     ...points.map((p) => p.mfi_mean),
     ...line.map((p) => p[1]),
     ...samples.map((s) => s.mfi),
+    ...excluded.map((s) => s.mfi),
     ...(blank && blank.mfi_mean > 0 ? [blank.mfi_mean] : []),
   ].filter((v) => v > 0);
   const yAxis = {
@@ -578,6 +634,17 @@ function CurveChart({ analyte, samples }: { analyte: AnalyteResult; samples: { m
           <title>{`LOD: MFI ${short(analyte.lod_mfi, 4)}`}</title>
         </line>
       )}
+      {analyte.loq !== null && analyte.loq > xAxis.min && analyte.loq < xAxis.max && (
+        <line
+          x1={x(analyte.loq)}
+          x2={x(analyte.loq)}
+          y1={PAD.top}
+          y2={H - PAD.bottom}
+          className="legendplex-loq"
+        >
+          <title>{`LOQ: ${short(analyte.loq, 3)} ${analyte.units}`}</title>
+        </line>
+      )}
       {line.length > 1 && (
         <polyline
           points={line.map(([cx, cy]) => `${x(cx)},${y(cy)}`).join(" ")}
@@ -592,7 +659,9 @@ function CurveChart({ analyte, samples }: { analyte: AnalyteResult; samples: { m
             cy={y(s.mfi)}
             r={3}
             className={s.conc === null ? "legendplex-sample off" : "legendplex-sample"}
-          />
+          >
+            <title>{`${s.label}: MFI ${short(s.mfi, 4)}`}</title>
+          </circle>
         ) : null,
       )}
       {points.map((p) => (
@@ -610,12 +679,30 @@ function CurveChart({ analyte, samples }: { analyte: AnalyteResult; samples: { m
           </title>
         </circle>
       ))}
+      {excluded.map((e) =>
+        e.conc > 0 && e.mfi > 0 ? (
+          <g
+            key={`x${e.well}`}
+            className="legendplex-excluded"
+            transform={`translate(${x(e.conc)},${y(e.mfi)})`}
+            role="button"
+            aria-label={`Restore ${e.well} to the ${analyte.name} curve`}
+            onClick={() => onRestore(e.well)}
+          >
+            <title>{`${e.well} (${e.level}) excluded: click to restore`}</title>
+            <line x1={-4} y1={-4} x2={4} y2={4} />
+            <line x1={-4} y1={4} x2={4} y2={-4} />
+            <rect x={-6} y={-6} width={12} height={12} />
+          </g>
+        ) : null,
+      )}
     </Frame>
   );
 }
 
-function Outputs({ state }: { state: LegendplexState }) {
+function Outputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState }) {
   const run = state.run;
+  const [overlay, setOverlay] = useState<ReadonlySet<string>>(new Set());
   if (state.running && run === null) {
     return <section className="qfacs-result qfacs-empty">Finding the beads in every well…</section>;
   }
@@ -635,6 +722,32 @@ function Outputs({ state }: { state: LegendplexState }) {
   const sampleNames = [...new Set(results.samples.map((s) => s.sample))];
   const cell = (sample: string, analyte: string) =>
     results.samples.find((s) => s.sample === sample && s.analyte === analyte);
+  const config = state.view?.config;
+  const setExcluded = (excluded: Exclusion[], label: string) => {
+    if (config) void lp.change({ ...config, setup: { ...config.setup, excluded } }, label);
+  };
+  const excludedNow = config?.setup.excluded ?? [];
+  const isExcluded = (well: string, analyte: string) =>
+    excludedNow.some((e) => e.well === well && (e.analyte === null || e.analyte === analyte));
+  const exclude = (well: string, analyte: string | null) =>
+    setExcluded([...excludedNow, { well, analyte }], `Exclude LEGENDplex well ${well}`);
+  const restore = (well: string, analyte: string) =>
+    setExcluded(
+      excludedNow.filter((e) => !(e.well === well && (e.analyte === null || e.analyte === analyte))),
+      `Restore LEGENDplex well ${well}`,
+    );
+  const setModel = (analyte: string, model: ModelChoice | null) => {
+    if (!config) return;
+    const analytes = config.setup.analytes.map((a) => (a.name === analyte ? { ...a, model } : a));
+    void lp.change({ ...config, setup: { ...config.setup, analytes } }, `Set the ${analyte} curve form`);
+  };
+  const modelOf = (analyte: string) => config?.setup.analytes.find((a) => a.name === analyte)?.model ?? null;
+  const toggleOverlay = (name: string) => {
+    const next = new Set(overlay);
+    if (next.has(name)) next.delete(name);
+    else next.add(name);
+    setOverlay(next);
+  };
   return (
     <section className="qfacs-result" aria-label="LEGENDplex results">
       {state.problem && <p className="qfacs-problem">{state.problem}</p>}
@@ -666,6 +779,14 @@ function Outputs({ state }: { state: LegendplexState }) {
           <table className="qfacs-table legendplex-grid" aria-label="Concentrations">
             <thead>
               <tr>
+                <th>
+                  <input
+                    type="checkbox"
+                    aria-label="Show every sample on the curves"
+                    checked={sampleNames.length > 0 && sampleNames.every((n) => overlay.has(n))}
+                    onChange={(e) => setOverlay(new Set(e.target.checked ? sampleNames : []))}
+                  />
+                </th>
                 <th>Sample</th>
                 {analytes.map((a) => (
                   <th key={a.name}>
@@ -678,6 +799,14 @@ function Outputs({ state }: { state: LegendplexState }) {
             <tbody>
               {sampleNames.map((name) => (
                 <tr key={name}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`Show ${name} on the curves`}
+                      checked={overlay.has(name)}
+                      onChange={() => toggleOverlay(name)}
+                    />
+                  </td>
                   <th scope="row">{name}</th>
                   {analytes.map((a) => {
                     const r = cell(name, a.name);
@@ -702,24 +831,59 @@ function Outputs({ state }: { state: LegendplexState }) {
         </div>
       )}
       <p className="qfacs-hint">
-        Mean of replicate wells times the sample's dilution. Flags are QC notes; no values were excluded.
+        Mean of replicate wells times the sample's dilution. Flags are QC notes. Tick a sample to show it on the
+        curves; exclude a well under Every well.
       </p>
 
       <h2>Standard curves</h2>
       <div className="qfacs-curves legendplex-curves">
         {analytes.map((a) => {
           const samples = results.wells
-            .filter((w) => !w.is_standard && w.analyte === a.name && w.mfi !== null)
-            .map((w) => ({ mfi: w.mfi as number, conc: w.concentration }));
+            .filter(
+              (w) =>
+                !w.is_standard &&
+                w.analyte === a.name &&
+                w.mfi !== null &&
+                overlay.has(w.sample) &&
+                !w.flags.includes("excluded"),
+            )
+            .map((w) => ({ mfi: w.mfi as number, conc: w.concentration, label: `${w.sample} (${w.well})` }));
+          const excluded = results.wells
+            .filter((w) => w.is_standard && w.analyte === a.name && w.flags.includes("excluded") && w.mfi !== null)
+            .map((w) => {
+              const level = Number(w.sample.slice(1));
+              const point = a.standards.find((p) => p.level === level);
+              const top = config?.setup.analytes.find((x) => x.name === a.name)?.top_concentration ?? 0;
+              const conc =
+                point?.expected ??
+                (config
+                  ? standardConcentration(top, config.setup.standard_dilution, config.setup.top_level, level)
+                  : 0);
+              return { well: w.well, level: w.sample, conc, mfi: w.mfi as number };
+            });
+          const own = modelOf(a.name);
           return (
             <figure key={a.name} className="qfacs-figure legendplex-figure">
-              <CurveChart analyte={a} samples={samples} />
+              <CurveChart analyte={a} samples={samples} excluded={excluded} onRestore={(w) => restore(w, a.name)} />
               <figcaption>
                 <strong>{a.name}</strong>
                 {a.curve
-                  ? ` · ${a.curve.model === "fivepl" ? "5PL" : "4PL"} · R² ${a.curve.r2.toFixed(4)}`
+                  ? ` · ${a.curve.model === "fivepl" ? "5PL" : "4PL"} · R² ${a.curve.r2.toFixed(4)}` +
+                    (a.curve.f_test_p !== null ? ` · F-test p ${short(a.curve.f_test_p, 2)}` : "")
                   : " · no curve"}
                 {a.lod !== null ? ` · LOD ${short(a.lod, 3)} ${a.units}` : ""}
+                {a.loq !== null ? ` · LOQ ${short(a.loq, 3)} ${a.units}` : ""}
+                <select
+                  className="legendplex-model"
+                  aria-label={`${a.name} curve form`}
+                  value={own ?? ""}
+                  onChange={(e) => setModel(a.name, e.target.value === "" ? null : (e.target.value as ModelChoice))}
+                >
+                  <option value="">Plate setting</option>
+                  <option value="auto">5PL or 4PL (F-test)</option>
+                  <option value="fivepl">5PL</option>
+                  <option value="fourpl">4PL</option>
+                </select>
               </figcaption>
             </figure>
           );
@@ -739,6 +903,7 @@ function Outputs({ state }: { state: LegendplexState }) {
               <th>Conc.</th>
               <th>× dilution</th>
               <th>Flags</th>
+              <th aria-label="Exclude" />
             </tr>
           </thead>
           <tbody>
@@ -752,6 +917,39 @@ function Outputs({ state }: { state: LegendplexState }) {
                 <td>{short(w.concentration, 4)}</td>
                 <td>{short(w.final_concentration, 4)}</td>
                 <td>{flagText(w.flags)}</td>
+                <td>
+                  {isExcluded(w.well, w.analyte) ? (
+                    <button
+                      type="button"
+                      className="button quiet"
+                      aria-label={`Restore ${w.well} ${w.analyte}`}
+                      onClick={() => restore(w.well, w.analyte)}
+                    >
+                      Restore
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="button quiet"
+                        aria-label={`Exclude ${w.well} ${w.analyte}`}
+                        title={`Leave ${w.well} out of ${w.analyte}`}
+                        onClick={() => exclude(w.well, w.analyte)}
+                      >
+                        Exclude
+                      </button>
+                      <button
+                        type="button"
+                        className="button quiet"
+                        aria-label={`Exclude ${w.well} for every analyte`}
+                        title={`Leave ${w.well} out of every analyte`}
+                        onClick={() => exclude(w.well, null)}
+                      >
+                        All
+                      </button>
+                    </>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
