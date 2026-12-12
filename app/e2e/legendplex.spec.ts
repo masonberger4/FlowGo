@@ -151,7 +151,7 @@ test("the LEGENDplex screen finds the concentrations the plate was made with", a
   await expect(results.locator(".legendplex-figure")).toHaveCount(3);
   await expect(results.locator(".qfacs-issues")).toHaveCount(0);
   for (const [, sample, conc] of SAMPLES) {
-    const cells = grid.getByRole("row", { name: new RegExp(`^${sample}`) }).locator(".legendplex-value");
+    const cells = grid.getByRole("row").filter({ has: page.getByRole("rowheader", { name: sample, exact: true }) }).locator(".legendplex-value");
     for (let k = 0; k < BEADS.length; k++) {
       const text = (await cells.nth(k).innerText()).split("\n")[0] as string;
       const value = Number(text.replace(/,/g, ""));
@@ -171,6 +171,33 @@ test("the LEGENDplex screen finds the concentrations the plate was made with", a
   await expect(minBeads).toHaveValue("100");
   await expect(grid.locator(".legendplex-value.flagged")).not.toHaveCount(9);
 
+  // Curve editing: exclude a C7 well from the first analyte; it shows as an X and can be restored.
+  const first = BEADS[0]?.name as string;
+  const wells = results.getByRole("table", { name: "Wells" });
+  await results.getByText("Every well", { exact: true }).click();
+  await wells.getByRole("button", { name: `Exclude A1 ${first}`, exact: true }).click();
+  await expect(undo).toHaveAttribute("title", /Exclude LEGENDplex well A1/);
+  const firstFigure = results.locator(".legendplex-figure").first();
+  await expect(firstFigure.locator(".legendplex-excluded")).toHaveCount(1);
+  await expect(wells.getByRole("button", { name: `Restore A1 ${first}` })).toBeVisible();
+  await firstFigure.getByRole("button", { name: `Restore A1 to the ${first} curve` }).click();
+  await expect(firstFigure.locator(".legendplex-excluded")).toHaveCount(0);
+
+  // Per-analyte curve form, R² and LOQ in the caption.
+  await firstFigure.getByLabel(`${first} curve form`).selectOption("fourpl");
+  await expect(firstFigure.locator("figcaption")).toContainText("4PL");
+  await expect(firstFigure.locator("figcaption")).toContainText("R²");
+  await expect(firstFigure.locator("figcaption")).toContainText("LOQ");
+
+  // Sample overlay: none until ticked.
+  await expect(firstFigure.locator(".legendplex-sample")).toHaveCount(0);
+  await grid.getByLabel("Show every sample on the curves").check();
+  await expect(firstFigure.locator(".legendplex-sample")).not.toHaveCount(0);
+
+  // The values-below-LOD switch is one step of undo.
+  await page.getByText("Show concentrations below the LOD").click();
+  await expect(undo).toHaveAttribute("title", /Show LEGENDplex values below the LOD/);
+
   // The results workbook.
   const out = join(folder, "results.xlsx");
   page.once("dialog", (dialog) => void dialog.accept(out));
@@ -178,6 +205,13 @@ test("the LEGENDplex screen finds the concentrations the plate was made with", a
   await expect(page.getByText("Exported the LEGENDplex results")).toBeVisible();
   expect(existsSync(out)).toBe(true);
   await page.getByRole("button", { name: "Dismiss" }).click();
+
+  // A preloaded panel replaces the analytes.
+  await page.getByLabel("Load a BioLegend panel").selectOption("Human Inflammation Panel 1 (13-plex)");
+  await expect(page.getByLabel("Analyte 1 name")).toHaveValue("IL-1β");
+  await expect(page.getByLabel("Analyte 6 bead ID")).toHaveValue("10");
+  await undo.click();
+  await expect(page.getByLabel("Analyte 1 name")).toHaveValue(first);
 
   if (process.env.FLOWGO_SCREENSHOTS) {
     await page.setViewportSize({ width: 1600, height: 1000 });

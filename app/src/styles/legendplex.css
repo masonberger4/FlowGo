@@ -84,8 +84,35 @@
   stroke-dasharray: 3 3;
 }
 
+.legendplex-loq {
+  stroke: var(--warn);
+  stroke-dasharray: 5 3;
+}
+
+.legendplex-excluded line {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.legendplex-excluded rect {
+  fill: transparent;
+  cursor: pointer;
+}
+
+.legendplex-model {
+  margin-left: 8px;
+  font: inherit;
+}
+
+.legendplex-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
 .legendplex-sample {
-  fill: var(--good);
+  fill: var(--warn);
   opacity: 0.8;
 }
 

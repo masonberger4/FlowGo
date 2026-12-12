@@ -30,6 +30,8 @@ pub struct Analyte {
     pub top_concentration: f64,
     /// Concentration units.
     pub units: String,
+    /// This analyte's curve form, in place of the plate's setting.
+    pub model: Option<ModelChoice>,
 }
 
 impl Default for Analyte {
@@ -40,6 +42,7 @@ impl Default for Analyte {
             bead_id: 0,
             top_concentration: 0.0,
             units: "pg/mL".into(),
+            model: None,
         }
     }
 }
@@ -75,6 +78,18 @@ impl Default for SampleWell {
     }
 }
 
+/// A well left out of the analysis: of one analyte, or of all with `analyte` unset.
+/// An excluded standard does not shape the curve or the limits; an excluded sample well is not
+/// averaged. Both stay in the results, flagged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Exclusion {
+    /// Well name, such as A1.
+    pub well: String,
+    /// The analyte, or none for every analyte.
+    pub analyte: Option<String>,
+}
+
 /// Thresholds and choices.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -91,6 +106,12 @@ pub struct Settings {
     /// Limit of detection: the blank's mean MFI plus this many sd, read off the curve.
     /// FlowGo's choice; BioLegend's manual does not give its rule.
     pub lod_sd: f64,
+    /// Limit of quantification: the blank's mean MFI plus this many sd, read off the curve.
+    /// FlowGo's choice (the usual 10 sd); BioLegend's manual shows an LOQ without its rule.
+    pub loq_sd: f64,
+    /// Show and average concentrations below the limit of detection (still flagged), as
+    /// BioLegend's "Show Concentrations outside LOD"; off, they read "<LOD".
+    pub show_below_lod: bool,
 }
 
 impl Default for Settings {
@@ -101,6 +122,8 @@ impl Default for Settings {
             max_cv: 30.0,
             recovery: (70.0, 130.0),
             lod_sd: 2.0,
+            loq_sd: 10.0,
+            show_below_lod: false,
         }
     }
 }
@@ -119,6 +142,8 @@ pub struct Setup {
     pub standards: Vec<StandardWell>,
     /// Per sample and analyte.
     pub samples: Vec<SampleWell>,
+    /// Wells left out.
+    pub excluded: Vec<Exclusion>,
     /// Thresholds and choices.
     pub settings: Settings,
 }
@@ -131,6 +156,7 @@ impl Default for Setup {
             top_level: 7,
             standards: Vec::new(),
             samples: Vec::new(),
+            excluded: Vec::new(),
             settings: Settings::default(),
         }
     }
@@ -170,6 +196,8 @@ pub enum Flag {
     HighCv,
     /// A standard's recovery outside the accepted range.
     PoorRecovery,
+    /// Left out of the analysis by the user.
+    Excluded,
 }
 
 impl Flag {
@@ -185,6 +213,7 @@ impl Flag {
             Flag::AboveCurve => ">curve",
             Flag::HighCv => "high CV",
             Flag::PoorRecovery => "poor recovery",
+            Flag::Excluded => "excluded",
         }
     }
 }
@@ -234,6 +263,10 @@ pub struct AnalyteResult {
     pub lod_mfi: Option<f64>,
     /// Limit of detection, in the assay well.
     pub lod: Option<f64>,
+    /// MFI at the limit of quantification.
+    pub loq_mfi: Option<f64>,
+    /// Limit of quantification, in concentration (before any sample dilution).
+    pub loq: Option<f64>,
     /// Lowest standard concentration above the blank.
     pub lowest_standard: f64,
     /// Top standard concentration.
@@ -344,6 +377,12 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
     for an in &setup.analytes {
         let name = an.name.as_str();
         let stat = |well: &str| data.get(well).and_then(|m| m.get(name)).copied();
+        let excluded = |well: &str| {
+            setup
+                .excluded
+                .iter()
+                .any(|e| e.well == well && e.analyte.as_deref().is_none_or(|a| a == name))
+        };
         let conc = |level: u8| {
             standard_concentration(
                 an.top_concentration,
@@ -356,8 +395,10 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
         // Standards, grouped by level.
         let mut by_level: BTreeMap<u8, Vec<(String, BeadStat)>> = BTreeMap::new();
         let mut points = Vec::new();
+        let mut left_out = Vec::new();
         for w in &setup.standards {
             match stat(&w.well) {
+                Some(b) if b.mfi.is_finite() && excluded(&w.well) => left_out.push((w, b)),
                 Some(b) if b.mfi.is_finite() => {
                     if w.level > 0 {
                         points.push((conc(w.level), b.mfi));
@@ -370,7 +411,7 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
                 )),
             }
         }
-        let curve = fit_curve(&points, s.model);
+        let curve = fit_curve(&points, an.model.unwrap_or(s.model));
         if curve.is_none() {
             out.issues.push(issue(
                 Some(name),
@@ -383,37 +424,44 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
             .get(&0)
             .map(|v| v.iter().map(|(_, b)| b.mfi).collect())
             .unwrap_or_default();
-        let mut lod_mfi = if blanks.is_empty() {
+        if blanks.is_empty() {
             out.issues.push(issue(
                 Some(name),
                 "No blank (C0) wells: no limit of detection.".into(),
             ));
-            None
-        } else {
-            let (m, sd) = mean_sd(&blanks);
-            if blanks.len() < 2 {
-                out.issues.push(issue(
-                    Some(name),
-                    "One blank (C0) well: the limit of detection uses its MFI without an sd.".into(),
-                ));
-            }
-            Some((m, s.lod_sd * if sd.is_finite() { sd } else { 0.0 }))
+        } else if blanks.len() < 2 {
+            out.issues.push(issue(
+                Some(name),
+                "One blank (C0) well: the limits use its MFI without an sd.".into(),
+            ));
         }
-        .map(|(m, margin)| match &curve {
-            // A blank below the curve's floor: the floor plus the blank's margin.
-            Some(c) if m + margin <= c.a.min(c.d) => c.a.min(c.d) + margin.max(1e-6 * c.a.abs().max(1.0)),
-            _ => m + margin,
-        });
-        let lod = match (&curve, lod_mfi) {
-            (Some(c), Some(y)) => c.concentration(y),
-            _ => None,
+        // The blank's mean plus `k` sd, as MFI and read off the curve.
+        let limit = |k: f64| -> (Option<f64>, Option<f64>) {
+            if blanks.is_empty() {
+                return (None, None);
+            }
+            let (m, sd) = mean_sd(&blanks);
+            let margin = k * if sd.is_finite() { sd } else { 0.0 };
+            let y = match &curve {
+                // A blank below the curve's floor: the floor plus the blank's margin.
+                Some(c) if m + margin <= c.a.min(c.d) => c.a.min(c.d) + margin.max(1e-6 * c.a.abs().max(1.0)),
+                _ => m + margin,
+            };
+            match &curve {
+                Some(c) => match c.concentration(y) {
+                    Some(x) => (Some(y), Some(x)),
+                    None => (None, None),
+                },
+                None => (Some(y), None),
+            }
         };
-        if curve.is_some() && lod_mfi.is_some() && lod.is_none() {
+        let (lod_mfi, lod) = limit(s.lod_sd);
+        let (loq_mfi, loq) = limit(s.loq_sd);
+        if curve.is_some() && !blanks.is_empty() && lod.is_none() {
             out.issues.push(issue(
                 Some(name),
                 "The limit of detection falls above the curve's top.".into(),
             ));
-            lod_mfi = None;
         }
 
         let mut standards = Vec::new();
@@ -463,6 +511,22 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
             }
         }
 
+        for (w, b) in left_out {
+            let c = curve.as_ref().and_then(|c| c.concentration(b.mfi));
+            out.wells.push(WellResult {
+                well: w.well.clone(),
+                sample: format!("C{}", w.level),
+                is_standard: true,
+                analyte: an.name.clone(),
+                mfi: Some(b.mfi),
+                count: b.count,
+                concentration: c,
+                dilution: 1.0,
+                final_concentration: c,
+                flags: vec![Flag::Excluded],
+            });
+        }
+
         let lowest = by_level
             .keys()
             .copied()
@@ -509,6 +573,9 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
             if b.is_some_and(|b| b.count < s.min_beads) {
                 push(&mut flags, Flag::LowBeadCount);
             }
+            if excluded(&w.well) {
+                push(&mut flags, Flag::Excluded);
+            }
             groups.entry(w.sample.as_str()).or_default().push(out.wells.len());
             out.wells.push(WellResult {
                 well: w.well.clone(),
@@ -528,7 +595,8 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
             // Values flagged <LOD or >curve are not averaged.
             let vals: Vec<f64> = wells
                 .iter()
-                .filter(|w| !w.flags.contains(&Flag::BelowLod))
+                .filter(|w| s.show_below_lod || !w.flags.contains(&Flag::BelowLod))
+                .filter(|w| !w.flags.contains(&Flag::Excluded))
                 .filter_map(|w| w.final_concentration)
                 .collect();
             let mut flags = Vec::new();
@@ -565,6 +633,8 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
             standards,
             lod_mfi,
             lod,
+            loq_mfi,
+            loq,
             lowest_standard: lowest,
             top_standard: top,
         });
