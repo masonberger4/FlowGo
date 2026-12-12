@@ -113,6 +113,16 @@ fn settings_have_defaults_a_token_and_are_kept() {
             .unwrap()
             .contains(&format!("Bearer {token}"))
     );
+    let code = view["claude_code_command"].as_str().unwrap();
+    assert!(
+        code.starts_with("claude mcp add --transport http --scope user flowgo http://127.0.0.1:4370/mcp")
+    );
+    assert!(code.contains(&format!("Authorization: Bearer {token}")));
+    let desktop: Value = serde_json::from_str(view["claude_desktop_config"].as_str().unwrap()).unwrap();
+    let flowgo = &desktop["mcpServers"]["flowgo"];
+    assert_eq!(flowgo["command"], "npx");
+    assert_eq!(flowgo["args"][2], "http://127.0.0.1:4370/mcp");
+    assert_eq!(flowgo["env"]["FLOWGO_AUTH"], format!("Bearer {token}"));
 
     call(
         &session,
@@ -439,4 +449,24 @@ fn urls_are_read() {
     let url = client::Url::parse("http://gpu-box/v1").unwrap();
     assert_eq!((url.host.as_str(), url.port), ("gpu-box", 80));
     assert!(client::Url::parse("https://x/v1").is_err());
+}
+
+/// Claude (Claude Code, Claude Desktop) takes a tool only when its name is
+/// 1 to 64 letters, digits, `_` or `-` and its input schema is an object.
+#[test]
+fn tools_meet_claudes_rules() {
+    let tools = flowgo_app::assistant::tools::mcp_list();
+    for tool in tools.as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        assert!(
+            !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+            "{name}"
+        );
+        assert_eq!(tool["inputSchema"]["type"], "object", "{name}");
+        assert!(!tool["description"].as_str().unwrap().is_empty(), "{name}");
+    }
 }

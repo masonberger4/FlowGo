@@ -30,6 +30,8 @@ export interface AssistantView {
   server: ServerStatus;
   mcp_url: string;
   hermes_config: string;
+  claude_code_command: string;
+  claude_desktop_config: string;
   tools: number;
 }
 
