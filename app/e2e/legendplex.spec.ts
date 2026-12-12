@@ -198,6 +198,31 @@ test("the LEGENDplex screen finds the concentrations the plate was made with", a
   await page.getByText("Show concentrations below the LOD").click();
   await expect(undo).toHaveAttribute("title", /Show LEGENDplex values below the LOD/);
 
+  // Gating review: look at a well, drag an ID edge, save, stamp to every well, mark reviewed.
+  const review = results.getByRole("region", { name: "Gating review" });
+  const gated = review.getByRole("table", { name: "Gated wells" });
+  await gated.getByRole("button", { name: "A1", exact: true }).click();
+  await expect(review.getByRole("img", { name: "Bead scatter gates" })).toBeVisible();
+  const edge = review.getByRole("button", { name: "A4 low edge" });
+  await edge.scrollIntoViewIfNeeded();
+  const box = await edge.boundingBox();
+  if (box === null) throw new Error("no A4 edge");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 - 12, box.y + box.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await review.getByRole("button", { name: "Save gates" }).click();
+  await expect(undo).toHaveAttribute("title", /Edit the LEGENDplex gates of A1/);
+  await expect(gated.getByRole("row").filter({ hasText: "edited" })).toHaveCount(1);
+  await review.getByRole("button", { name: "Stamp to every well" }).click();
+  await expect(gated.getByRole("row").filter({ hasText: "auto" })).toHaveCount(0);
+  await expect(grid.locator(".legendplex-value").first()).not.toHaveText("–");
+  await review.getByRole("button", { name: "Automatic gates" }).click();
+  await expect(gated.getByRole("row").filter({ hasText: "edited" })).toHaveCount(await gated.getByRole("row").count() - 2);
+  await gated.getByLabel("A1 reviewed").click();
+  await expect(gated.getByLabel("A1 reviewed")).toBeChecked();
+  await expect(undo).toHaveAttribute("title", /Mark LEGENDplex well A1 reviewed/);
+
   // The results workbook.
   const out = join(folder, "results.xlsx");
   page.once("dialog", (dialog) => void dialog.accept(out));
@@ -205,6 +230,23 @@ test("the LEGENDplex screen finds the concentrations the plate was made with", a
   await expect(page.getByText("Exported the LEGENDplex results")).toBeVisible();
   expect(existsSync(out)).toBe(true);
   await page.getByRole("button", { name: "Dismiss" }).click();
+
+  // Standards ordered by reporter MFI keep their levels on this plate.
+  await page.getByRole("button", { name: "Order standards by reporter MFI" }).click();
+  await expect(page.getByLabel("Wells of C7")).toHaveValue(/^(A1, B1|B1, A1)$/);
+
+  // Replicate layout fills the sample wells from the files outside the standards.
+  const layout = page.getByRole("group", { name: "Replicate layout" });
+  await layout.getByLabel("Replicates", { exact: true }).fill("1");
+  await layout.getByLabel("Replicates", { exact: true }).press("Enter");
+  await layout.getByLabel("File order").selectOption("column");
+  await layout.getByLabel("Sample name prefix").fill("P");
+  await layout.getByLabel("Sample name prefix").press("Enter");
+  await layout.getByRole("button", { name: "Fill sample wells" }).click();
+  await expect(page.getByLabel("Sample wells")).toHaveValue("C1, P1, 1\nC2, P2, 1\nC3, P3, 1");
+  await expect(undo).toHaveAttribute("title", /Lay out the LEGENDplex samples/);
+  await undo.click();
+  await expect(page.getByLabel("Sample wells")).toHaveValue(/Donor 1/);
 
   // A preloaded panel replaces the analytes.
   await page.getByLabel("Load a BioLegend panel").selectOption("Human Inflammation Panel 1 (13-plex)");
