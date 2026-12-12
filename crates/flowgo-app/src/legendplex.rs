@@ -191,6 +191,15 @@ fn sample_well(sample: &Sampled) -> Option<(u32, u32)> {
         .or_else(|| well_of_name(&sample.record.name).and_then(well_position))
 }
 
+/// A plate row letter from 0: A, B, … Z, then AA.
+fn well_row(row: u32) -> String {
+    if row < 26 {
+        char::from(b'A' + row as u8).to_string()
+    } else {
+        format!("{}{}", well_row(row / 26 - 1), well_row(row % 26))
+    }
+}
+
 /// The analyte names of each bead (set, ID).
 type BeadNames = BTreeMap<(BeadSet, u32), Vec<String>>;
 
@@ -203,7 +212,71 @@ fn panel(setup: &Setup) -> (Vec<(BeadSet, u32)>, BeadNames) {
     (names.keys().copied().collect(), names)
 }
 
+/// One FCS file the plate can use, with what orders it.
+#[derive(Debug, Clone, Serialize)]
+pub struct LegendplexFile {
+    /// Sample id.
+    pub sample: u64,
+    /// File name.
+    pub name: String,
+    /// Its well, as A1, from `$WELLID` or the file name.
+    pub well: Option<String>,
+    /// When it was acquired, as `YYYY-MM-DDTHH:MM:SS` from `$DATE` and `$BTIM`.
+    pub acquired: Option<String>,
+}
+
+/// `$DATE` (`12-DEC-2026`, `2026-12-12` or `12/12/2026`, month first) and `$BTIM`
+/// (`13:45:10`, with or without hundredths) as a sortable `YYYY-MM-DDTHH:MM:SS`.
+fn acquired(date: Option<&str>, time: Option<&str>) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+    ];
+    let date = date?.trim();
+    let parts: Vec<&str> = date.split(['-', '/', '.']).map(str::trim).collect();
+    let (y, m, d): (u32, u32, u32) = match parts.as_slice() {
+        [d, mon, y] if mon.chars().all(|c| c.is_ascii_alphabetic()) => {
+            let up = mon.to_ascii_uppercase();
+            let m = MONTHS.iter().position(|x| up.starts_with(x))? as u32 + 1;
+            (y.parse().ok()?, m, d.parse().ok()?)
+        }
+        [y, m, d] if y.len() == 4 => (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?),
+        [m, d, y] => (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?),
+        _ => return None,
+    };
+    let y = if y < 100 { 2000 + y } else { y };
+    let mut hms = [0u32; 3];
+    if let Some(t) = time {
+        for (k, v) in t.trim().split([':', '.']).take(3).enumerate() {
+            hms[k] = v.trim().parse().ok()?;
+        }
+    }
+    Some(format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}",
+        hms[0], hms[1], hms[2]
+    ))
+}
+
 impl Session {
+    /// The workspace's files with their wells and acquisition times, for laying out samples.
+    pub fn legendplex_files(&self) -> Result<Vec<LegendplexFile>, AppError> {
+        let guard = self.lock();
+        let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+        Ok(open
+            .samples
+            .iter()
+            .map(|(id, r)| LegendplexFile {
+                sample: *id,
+                name: r.name.clone(),
+                well: r
+                    .well()
+                    .and_then(well_position)
+                    .or_else(|| well_of_name(&r.name).and_then(well_position))
+                    .map(|(row, col)| format!("{}{}", well_row(row), col + 1)),
+                acquired: acquired(r.value("$DATE"), r.value("$BTIM")),
+            })
+            .collect())
+    }
+
     fn legendplex_view(
         &self,
         config: Option<LegendplexConfig>,
@@ -536,5 +609,29 @@ impl Session {
             wells: reply.results.wells.len(),
             problems: reply.problems,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_acquisition_times() {
+        assert_eq!(
+            acquired(Some("12-DEC-2026"), Some("13:45:10.25")).as_deref(),
+            Some("2026-12-12T13:45:10")
+        );
+        assert_eq!(
+            acquired(Some("2026-01-02"), Some("08:05:00")).as_deref(),
+            Some("2026-01-02T08:05:00")
+        );
+        assert_eq!(
+            acquired(Some("1/2/26"), None).as_deref(),
+            Some("2026-01-02T00:00:00")
+        );
+        assert_eq!(acquired(None, Some("08:00:00")), None);
+        assert_eq!(well_row(0), "A");
+        assert_eq!(well_row(7), "H");
     }
 }

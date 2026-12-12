@@ -135,6 +135,56 @@ fn scatter_peaks(lf: &[f64], ls: &[f64]) -> Option<[[f64; 2]; 2]> {
     Some(if p[0] <= q[0] { [p, q] } else { [q, p] })
 }
 
+/// Sorts events into bead populations with given gates, as edited by hand or stamped from
+/// another well: an event belongs to the bead set whose scatter gate (within 3.5 robust sd of its
+/// center, on log scatter) it is closest to, then to the first bead ID of that set whose interval
+/// on the log classification channel holds it. Bead IDs of the panel that the gates lack get no
+/// events.
+pub fn apply_gates(events: BeadEvents<'_>, gates: &BeadGates, panel: &[(BeadSet, u32)]) -> Identified {
+    let n = events
+        .fsc
+        .len()
+        .min(events.ssc.len())
+        .min(events.classification.len())
+        .min(events.reporter.len());
+    let mut beads: Vec<(BeadSet, u32, Vec<f64>)> = Vec::new();
+    for (set, id) in panel {
+        if !beads.iter().any(|b| b.0 == *set && b.1 == *id) {
+            beads.push((*set, *id, Vec::new()));
+        }
+    }
+    beads.sort_by_key(|b| (b.0, b.1));
+    let mut assigned = 0usize;
+    for i in 0..n {
+        let (lf, ls) = (log(events.fsc[i]), log(events.ssc[i]));
+        let mut best: Option<(BeadSet, f64)> = None;
+        for (set, c, s) in &gates.scatter {
+            let z = ((lf - c[0]) / s[0].max(1e-6)).powi(2) + ((ls - c[1]) / s[1].max(1e-6)).powi(2);
+            if z <= SD_LIMIT * SD_LIMIT && best.is_none_or(|b| z < b.1) {
+                best = Some((*set, z));
+            }
+        }
+        let Some((set, _)) = best else { continue };
+        let lc = log(events.classification[i]);
+        let Some((_, id, _, _)) = gates
+            .ids
+            .iter()
+            .find(|(s, _, lo, hi)| *s == set && lc >= *lo && lc <= *hi)
+        else {
+            continue;
+        };
+        if let Some(b) = beads.iter_mut().find(|b| b.0 == set && b.1 == *id) {
+            b.2.push(events.reporter[i]);
+            assigned += 1;
+        }
+    }
+    Identified {
+        beads,
+        gates: gates.clone(),
+        unassigned: n - assigned,
+    }
+}
+
 /// Gates Beads A (smaller) and B (larger) on log scatter, then splits each set into as many
 /// bead IDs as the panel lists for it, by k-means on log10 classification intensity: the
 /// dimmest population gets the lowest ID number (A4 below A5 and so on). That order is FlowGo's

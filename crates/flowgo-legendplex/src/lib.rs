@@ -30,7 +30,7 @@ pub use analysis::{
     Analyte, AnalyteResult, BeadSet, BeadStat, Exclusion, Flag, Issue, Measurements, Results, SampleResult,
     SampleWell, Settings, Setup, StandardPoint, StandardWell, WellResult, analyze, standard_concentration,
 };
-pub use beads::{BeadEvents, BeadGates, Identified, bead_stat, identify_beads};
+pub use beads::{BeadEvents, BeadGates, Identified, apply_gates, bead_stat, identify_beads};
 pub use curve::{Curve, Model, ModelChoice, fit_curve};
 pub use kits::{DEFAULT_TOP, KITS, Kit, kit};
 pub use report::write_results;

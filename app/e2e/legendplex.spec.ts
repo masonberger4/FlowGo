@@ -206,6 +206,23 @@ test("the LEGENDplex screen finds the concentrations the plate was made with", a
   expect(existsSync(out)).toBe(true);
   await page.getByRole("button", { name: "Dismiss" }).click();
 
+  // Standards ordered by reporter MFI keep their levels on this plate.
+  await page.getByRole("button", { name: "Order standards by reporter MFI" }).click();
+  await expect(page.getByLabel("Wells of C7")).toHaveValue(/^(A1, B1|B1, A1)$/);
+
+  // Replicate layout fills the sample wells from the files outside the standards.
+  const layout = page.getByRole("group", { name: "Replicate layout" });
+  await layout.getByLabel("Replicates", { exact: true }).fill("1");
+  await layout.getByLabel("Replicates", { exact: true }).press("Enter");
+  await layout.getByLabel("File order").selectOption("column");
+  await layout.getByLabel("Sample name prefix").fill("P");
+  await layout.getByLabel("Sample name prefix").press("Enter");
+  await layout.getByRole("button", { name: "Fill sample wells" }).click();
+  await expect(page.getByLabel("Sample wells")).toHaveValue("C1, P1, 1\nC2, P2, 1\nC3, P3, 1");
+  await expect(undo).toHaveAttribute("title", /Lay out the LEGENDplex samples/);
+  await undo.click();
+  await expect(page.getByLabel("Sample wells")).toHaveValue(/Donor 1/);
+
   // A preloaded panel replaces the analytes.
   await page.getByLabel("Load a BioLegend panel").selectOption("Human Inflammation Panel 1 (13-plex)");
   await expect(page.getByLabel("Analyte 1 name")).toHaveValue("IL-1β");

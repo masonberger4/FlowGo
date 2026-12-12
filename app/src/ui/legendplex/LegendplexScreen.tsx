@@ -5,6 +5,11 @@ import {
   type BeadSet,
   curveMfi,
   type Exclusion,
+  type FileOrder,
+  orderFiles,
+  orderStandardsByMfi,
+  replicateLayout,
+  type ReplicatePattern,
   type Flag,
   FLAG_LABELS,
   kitAnalytes,
@@ -367,10 +372,35 @@ function Inputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState }) 
               ))}
             </tbody>
           </table>
+          <button
+            type="button"
+            className="button"
+            disabled={state.run === null || setup.standards.length < 2}
+            title={state.run === null ? "Run first: the order comes from each well's reporter MFI" : undefined}
+            onClick={() => {
+              if (state.run === null) return;
+              setSetup(
+                { standards: orderStandardsByMfi(setup.standards, state.run.measurements) },
+                "Order the LEGENDplex standards by reporter MFI",
+              );
+            }}
+          >
+            Order standards by reporter MFI
+          </button>
+          <p className="qfacs-hint">
+            Puts the brightest wells at the top level and the dimmest at C0, keeping the wells per level; fix a misfiled
+            well by moving it between levels above.
+          </p>
         </div>
 
         <div className="qfacs-block">
           <h3>Samples</h3>
+          <ReplicateLayout
+            lp={lp}
+            standards={setup.standards.map((s) => s.well)}
+            only={config.samples}
+            onLayout={(next) => setSetup({ samples: next }, "Lay out the LEGENDplex samples")}
+          />
           <label className="qfacs-field">
             <span>One well per line: well, sample, dilution</span>
             <textarea
@@ -564,6 +594,82 @@ function Inputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState }) 
         </div>
       </div>
     </section>
+  );
+}
+
+/** Fills the sample wells from the files: replicate pattern, order and names. */
+function ReplicateLayout({
+  lp,
+  standards,
+  only,
+  onLayout,
+}: {
+  lp: LegendplexStore;
+  standards: string[];
+  only: number[];
+  onLayout: (samples: SampleWell[]) => void;
+}) {
+  const [replicates, setReplicates] = useState(2);
+  const [pattern, setPattern] = useState<ReplicatePattern>("AABBCC");
+  const [order, setOrder] = useState<FileOrder>("time");
+  const [prefix, setPrefix] = useState("Sample");
+  const [dilution, setDilution] = useState(1);
+  const [note, setNote] = useState<string | null>(null);
+  const fill = async () => {
+    const files = (await lp.files()).filter(
+      (f) =>
+        f.well !== null &&
+        !standards.some((w) => w.toUpperCase() === f.well) &&
+        (only.length === 0 || only.includes(f.sample)),
+    );
+    const ordered = orderFiles(files, order);
+    const timed = files.filter((f) => f.acquired !== null).length;
+    setNote(
+      files.length === 0
+        ? "No files with a well outside the standards."
+        : order === "time" && timed < files.length
+          ? `${files.length - timed} of ${files.length} files have no acquisition time; they follow by well.`
+          : `${files.length} wells laid out.`,
+    );
+    if (files.length > 0)
+      onLayout(replicateLayout(ordered.map((f) => f.well as string), replicates, pattern, prefix, dilution));
+  };
+  return (
+    <div className="legendplex-layout" role="group" aria-label="Replicate layout">
+      <div className="qfacs-fields three">
+        <NumberField
+          label="Replicates"
+          value={replicates}
+          fallback={2}
+          onCommit={(v) => setReplicates(Math.max(1, Math.round(v ?? 2)))}
+        />
+        <Choice
+          label="Pattern"
+          value={pattern}
+          options={[
+            { value: "AABBCC", label: "AABBCC (replicates together)" },
+            { value: "ABCABC", label: "ABCABC (all samples, then again)" },
+          ]}
+          onChange={(v) => setPattern(v as ReplicatePattern)}
+        />
+        <Choice
+          label="File order"
+          value={order}
+          options={[
+            { value: "time", label: "Acquisition time" },
+            { value: "column", label: "Well, down columns" },
+            { value: "row", label: "Well, across rows" },
+          ]}
+          onChange={(v) => setOrder(v as FileOrder)}
+        />
+        <TextField label="Sample name prefix" value={prefix} onCommit={setPrefix} />
+        <NumberField label="Sample dilution" value={dilution} fallback={1} onCommit={(v) => setDilution(v && v > 0 ? v : 1)} />
+      </div>
+      <button type="button" className="button" onClick={() => void fill()}>
+        Fill sample wells
+      </button>
+      {note && <p className="qfacs-hint">{note}</p>}
+    </div>
   );
 }
 
