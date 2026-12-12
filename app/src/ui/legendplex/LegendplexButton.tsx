@@ -44,6 +44,7 @@ export function LegendplexButton() {
       type="button"
       className={open ? "button legendplex-button on" : "button legendplex-button"}
       aria-pressed={open}
+      aria-label="LEGENDplex"
       title={open ? "Back to the samples" : "Analyte concentrations from a LEGENDplex bead assay"}
       onClick={() => {
         if (open) {
@@ -59,7 +60,7 @@ export function LegendplexButton() {
       }}
     >
       <PlexIcon />
-      <span>LEGENDplex</span>
+      <span className="topbar-label">LEGENDplex</span>
     </button>
   );
 }

@@ -26,6 +26,7 @@ export function QfacsButton() {
       type="button"
       className={open ? "button qfacs-button on" : "button qfacs-button"}
       aria-pressed={open}
+      aria-label="qFACS"
       title={
         open
           ? "Back to the samples"
@@ -45,7 +46,7 @@ export function QfacsButton() {
       }}
     >
       <BeadsIcon />
-      <span>qFACS</span>
+      <span className="topbar-label">qFACS</span>
     </button>
   );
 }
