@@ -136,3 +136,79 @@
 .legendplex-wells tr.flagged td:last-child {
   color: var(--danger);
 }
+
+.legendplex-review-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.legendplex-review tr.picked {
+  background: var(--accent-soft);
+}
+
+.legendplex-review-plots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.legendplex-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.legendplex-gate-plot {
+  width: 260px;
+  height: auto;
+  display: block;
+  touch-action: none;
+}
+
+.legendplex-gate-plot.wide {
+  width: 416px;
+}
+
+.legendplex-gate-bg {
+  fill: none;
+  stroke: var(--text-faint);
+  stroke-width: 0.5;
+}
+
+.legendplex-dot {
+  fill: var(--text-faint);
+}
+
+.legendplex-bar {
+  fill: var(--text-faint);
+}
+
+.legendplex-gate {
+  fill: var(--accent-soft);
+  fill-opacity: 0.35;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  cursor: move;
+}
+
+.legendplex-band {
+  fill: var(--accent-soft);
+  fill-opacity: 0.4;
+}
+
+.legendplex-edge {
+  stroke: var(--accent);
+  stroke-width: 4;
+  stroke-opacity: 0.7;
+  cursor: ew-resize;
+}
+
+.legendplex-gate-label,
+.legendplex-axis {
+  font-size: 9px;
+  fill: var(--text);
+  text-anchor: middle;
+}

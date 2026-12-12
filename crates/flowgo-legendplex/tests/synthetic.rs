@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use calamine::{Reader, Xlsx, open_workbook};
 use flowgo_legendplex::{
     Analyte, BeadEvents, BeadSet, Curve, Exclusion, Flag, KITS, Measurements, Model, ModelChoice, SampleWell,
-    Setup, StandardWell, analyze, apply_gates, bead_stat, identify_beads, kit, standard_concentration, write_results,
+    Setup, StandardWell, analyze, apply_gates, bead_stat, identify_beads, kit, standard_concentration,
+    write_results,
 };
 
 struct Rng(u64);
@@ -171,7 +172,10 @@ fn analyses_a_synthetic_plate() {
         );
         for (set, id, rep) in &found.beads {
             let b = again.beads.iter().find(|b| b.0 == *set && b.1 == *id).unwrap();
-            assert!(b.2.len().abs_diff(rep.len()) <= rep.len() / 20, "{well} {set:?}{id}");
+            assert!(
+                b.2.len().abs_diff(rep.len()) <= rep.len() / 20,
+                "{well} {set:?}{id}"
+            );
         }
         let mut m = BTreeMap::new();
         for (set, id, rep) in &found.beads {

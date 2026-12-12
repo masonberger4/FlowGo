@@ -260,6 +260,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "legendplex.get" => json(session.legendplex_get()?),
         "legendplex.kits" => json(flowgo_legendplex::KITS),
         "legendplex.files" => json(session.legendplex_files()?),
+        "legendplex.events" => json(session.legendplex_events(&args(arguments)?)?),
         "legendplex.set" => json(session.legendplex_set(args(arguments)?)?),
         "legendplex.run" => json(session.legendplex_run()?),
         "legendplex.export" => json(session.legendplex_export(&args(arguments)?)?),

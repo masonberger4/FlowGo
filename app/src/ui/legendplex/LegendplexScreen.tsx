@@ -26,6 +26,7 @@ import {
 import { useAppState, useStore } from "../../state/store";
 import { BackIcon } from "../comp/icons";
 import { WarningIcon } from "../icons";
+import { GatingReview } from "./GatingReview";
 import { decades, Frame, H, PAD, scale, W } from "../qfacs/charts";
 import { short } from "../qfacs/format";
 import { Choice, NumberField } from "../qfacs/QfacsScreen";
@@ -995,6 +996,8 @@ function Outputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState })
           );
         })}
       </div>
+
+      <GatingReview lp={lp} state={state} />
 
       <details className="legendplex-wells">
         <summary>Every well</summary>

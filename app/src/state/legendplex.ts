@@ -88,6 +88,37 @@ export interface Channels {
   reporter: string;
 }
 
+/** Bead gates of a well (`flowgo_legendplex::BeadGates`), on log10 values. */
+export interface BeadGates {
+  /** Set, center (log FSC, log SSC) and robust sd per axis; the gate is 3.5 sd. */
+  scatter: [BeadSet, [number, number], [number, number]][];
+  /** Set, bead ID, low and high on log classification. */
+  ids: [BeadSet, number, number, number][];
+}
+
+/** How many sd from a scatter gate's center an event may be. */
+export const GATE_SD = 3.5;
+
+/** A well's thinned events and its gates (`legendplex.events`). */
+export interface WellEvents {
+  fsc: number[];
+  ssc: number[];
+  classification: number[];
+  events: number;
+  gates: BeadGates;
+  edited: boolean;
+}
+
+/** The bead set of an event under the scatter gates, as the engine sorts it, or null. */
+export function scatterSet(gates: BeadGates, lf: number, ls: number): BeadSet | null {
+  let best: [BeadSet, number] | null = null;
+  for (const [set, c, sd] of gates.scatter) {
+    const z = ((lf - c[0]) / Math.max(sd[0], 1e-6)) ** 2 + ((ls - c[1]) / Math.max(sd[1], 1e-6)) ** 2;
+    if (z <= GATE_SD * GATE_SD && (best === null || z < best[1])) best = [set, z];
+  }
+  return best === null ? null : best[0];
+}
+
 export interface LegendplexConfig {
   setup: Setup;
   source: Source;
@@ -95,6 +126,8 @@ export interface LegendplexConfig {
   parent: string;
   gates: Record<string, string>;
   samples: number[];
+  edited_gates?: Record<string, BeadGates>;
+  reviewed?: string[];
 }
 
 export interface LegendplexView {
@@ -209,6 +242,7 @@ export interface SampleUse {
 export interface RunReply {
   results: Results;
   measurements: Record<string, Record<string, { mfi: number; count: number }>>;
+  gates: Record<string, [BeadGates, number]>;
   samples: SampleUse[];
   problems: string[];
 }
@@ -334,6 +368,10 @@ export class LegendplexStore {
       this.set({ run: null, running: false, problem: errorMessage(error) });
     }
   };
+
+  /** A well's thinned events and gates, for the gating review. */
+  events = (sample: number, well: string): Promise<WellEvents> =>
+    this.main.host.call<WellEvents>("legendplex.events", { sample, well });
 
   /** The workspace's files with their wells and acquisition times. */
   files = (): Promise<LegendplexFile[]> => this.main.host.call<LegendplexFile[]>("legendplex.files");

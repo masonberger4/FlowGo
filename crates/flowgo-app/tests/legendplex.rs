@@ -217,6 +217,46 @@ fn finds_the_concentrations_the_plate_was_made_with() {
     assert_eq!(run["gates"].as_object().unwrap().len(), 19);
     check(&run);
 
+    // Gating review: a well's events and gates; one well's gates stamped to every well.
+    let first = &run["samples"][0];
+    let well = first["well"].as_str().unwrap().to_owned();
+    let events = call(
+        &s,
+        "legendplex.events",
+        json!({ "sample": first["sample"], "well": well }),
+    );
+    assert_eq!(events["edited"], false);
+    assert!(!events["fsc"].as_array().unwrap().is_empty());
+    let gates = events["gates"].clone();
+    let stamped: serde_json::Map<String, Value> = run["gates"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|w| (w.clone(), gates.clone()))
+        .collect();
+    let edited = json!({ "setup": setup(), "edited_gates": stamped, "reviewed": [well] });
+    call(
+        &s,
+        "legendplex.set",
+        json!({ "config": edited, "label": "Stamp" }),
+    );
+    assert_eq!(
+        call(
+            &s,
+            "legendplex.events",
+            json!({ "sample": first["sample"], "well": well })
+        )["edited"],
+        true
+    );
+    check(&call(&s, "legendplex.run", json!({})));
+    let files = call(&s, "legendplex.files", json!({}));
+    assert_eq!(files.as_array().unwrap().len(), 19);
+    call(
+        &s,
+        "legendplex.set",
+        json!({ "config": config, "label": "Automatic" }),
+    );
+
     // The same with a FlowGo gate per analyte, on one sample's gates copied to all.
     let samples = call(&s, "samples.list", json!({}));
     let ids: Vec<u64> = samples

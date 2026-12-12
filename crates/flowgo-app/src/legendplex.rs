@@ -21,7 +21,7 @@ use std::path::PathBuf;
 
 use flowgo_gate::{CHUNK_EVENTS, PopulationId};
 use flowgo_legendplex::{
-    BeadEvents, BeadGates, BeadSet, BeadStat, Measurements, Results, Setup, analyze, bead_stat,
+    BeadEvents, BeadGates, BeadSet, BeadStat, Measurements, Results, Setup, analyze, apply_gates, bead_stat,
     identify_beads, write_results,
 };
 use serde::{Deserialize, Serialize};
@@ -91,7 +91,41 @@ pub struct LegendplexConfig {
     pub gates: BTreeMap<String, String>,
     /// The samples to place on the plate. Empty: every sample.
     pub samples: Vec<u64>,
+    /// Auto: bead gates set by hand (or stamped from another well), by well; they take the
+    /// place of the automatic gates there.
+    pub edited_gates: BTreeMap<String, BeadGates>,
+    /// Wells whose gates were looked at and marked reviewed.
+    pub reviewed: Vec<String>,
 }
+
+/// The arguments of `legendplex.events`.
+#[derive(Debug, Deserialize)]
+pub struct EventsArgs {
+    /// The sample.
+    pub sample: u64,
+    /// Its well in the setup, whose edited gates apply.
+    pub well: String,
+}
+
+/// A well's events for reviewing its bead gates: log10 values, at most [`REVIEW_EVENTS`].
+#[derive(Debug, Serialize)]
+pub struct WellEvents {
+    /// log10 forward scatter.
+    pub fsc: Vec<f32>,
+    /// log10 side scatter.
+    pub ssc: Vec<f32>,
+    /// log10 classification channel.
+    pub classification: Vec<f32>,
+    /// Events read (before thinning).
+    pub events: usize,
+    /// The gates in use: edited, or found automatically.
+    pub gates: BeadGates,
+    /// Whether the gates were edited.
+    pub edited: bool,
+}
+
+/// The most events `legendplex.events` returns.
+pub const REVIEW_EVENTS: usize = 6000;
 
 /// What `legendplex.get` and `legendplex.set` answer.
 #[derive(Debug, Clone, Serialize)]
@@ -199,6 +233,9 @@ fn well_row(row: u32) -> String {
         format!("{}{}", well_row(row / 26 - 1), well_row(row % 26))
     }
 }
+
+/// A well's statistic per analyte name, and the beads it lacks.
+type WellStats = (BTreeMap<String, BeadStat>, Vec<String>);
 
 /// The analyte names of each bead (set, ID).
 type BeadNames = BTreeMap<(BeadSet, u32), Vec<String>>;
@@ -417,7 +454,7 @@ impl Session {
             seen.insert(well.clone(), name.clone());
             let measured = match config.source {
                 BeadSource::Auto => {
-                    self.legendplex_auto(&sample, &config, &beads, &names)
+                    self.legendplex_auto(&sample, &config, &well, &beads, &names)
                         .map(|(stats, found)| {
                             gates.insert(well.clone(), found);
                             stats
@@ -451,16 +488,12 @@ impl Session {
 
     /// Finds the beads of one well on its own events.
     #[allow(clippy::type_complexity)]
-    fn legendplex_auto(
+    /// The four channels of a sample's events, within the parent population when one is set.
+    fn legendplex_columns(
         &self,
         sample: &Sampled,
         config: &LegendplexConfig,
-        beads: &[(BeadSet, u32)],
-        names: &BeadNames,
-    ) -> Result<((BTreeMap<String, BeadStat>, Vec<String>), (BeadGates, usize)), AppError> {
-        if beads.is_empty() {
-            return Err(AppError::invalid("The kit panel lists no analytes."));
-        }
+    ) -> Result<[Vec<f64>; 4], AppError> {
         let c = &config.channels;
         let mut wanted = [0usize; 4];
         for (k, channel) in [&c.fsc, &c.ssc, &c.classification, &c.reporter]
@@ -509,17 +542,72 @@ impl Session {
                 columns[k].extend(places.iter().map(|&p| xs[p]));
             }
         }
+        Ok(columns)
+    }
+
+    /// A well's events, thinned, with its gates, for the gating review.
+    pub fn legendplex_events(&self, arguments: &EventsArgs) -> Result<WellEvents, AppError> {
+        let config = self.legendplex_stored()?.unwrap_or_default();
+        let sample = self.sampled(arguments.sample)?;
+        let columns = self.legendplex_columns(&sample, &config)?;
         let [fsc, ssc, classification, reporter] = &columns;
-        let found = identify_beads(
-            BeadEvents {
-                fsc,
-                ssc,
-                classification,
-                reporter,
-            },
-            beads,
-        )
-        .ok_or_else(|| AppError::invalid("FlowGo found no bead populations in its events."))?;
+        let events = BeadEvents {
+            fsc,
+            ssc,
+            classification,
+            reporter,
+        };
+        let (gates, edited) = match config.edited_gates.get(&arguments.well) {
+            Some(g) => (g.clone(), true),
+            None => {
+                let (beads, _) = panel(&config.setup);
+                let found = identify_beads(events, &beads)
+                    .ok_or_else(|| AppError::invalid("FlowGo found no bead populations in its events."))?;
+                (found.gates, false)
+            }
+        };
+        let n = fsc.len();
+        let step = n.div_ceil(REVIEW_EVENTS).max(1);
+        let thin = |v: &Vec<f64>| -> Vec<f32> {
+            v.iter()
+                .step_by(step)
+                .map(|x| x.max(1.0).log10() as f32)
+                .collect()
+        };
+        Ok(WellEvents {
+            fsc: thin(fsc),
+            ssc: thin(ssc),
+            classification: thin(classification),
+            events: n,
+            gates,
+            edited,
+        })
+    }
+
+    fn legendplex_auto(
+        &self,
+        sample: &Sampled,
+        config: &LegendplexConfig,
+        well: &str,
+        beads: &[(BeadSet, u32)],
+        names: &BeadNames,
+    ) -> Result<(WellStats, (BeadGates, usize)), AppError> {
+        if beads.is_empty() {
+            return Err(AppError::invalid("The kit panel lists no analytes."));
+        }
+        let columns = self.legendplex_columns(sample, config)?;
+        let [fsc, ssc, classification, reporter] = &columns;
+        let events = BeadEvents {
+            fsc,
+            ssc,
+            classification,
+            reporter,
+        };
+        let found = match config.edited_gates.get(well) {
+            Some(gates) => apply_gates(events, gates, beads),
+            None => identify_beads(events, beads)
+                .ok_or_else(|| AppError::invalid("FlowGo found no bead populations in its events."))?,
+        };
         let mut stats = BTreeMap::new();
         for (set, id, values) in &found.beads {
             for name in names.get(&(*set, *id)).into_iter().flatten() {
