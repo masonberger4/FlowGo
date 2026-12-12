@@ -1,0 +1,313 @@
+// The LEGENDplex screen's state: the stored setup, the last run and the export.
+// The engine is `flowgo-legendplex`; the commands are in crates/flowgo-app/src/legendplex.rs.
+
+import { useSyncExternalStore } from "react";
+import { errorMessage, type WorkspaceState } from "../engine/types";
+import type { Store } from "./store";
+
+export type BeadSet = "A" | "B";
+
+export interface Analyte {
+  name: string;
+  set: BeadSet;
+  bead_id: number;
+  top_concentration: number;
+  units: string;
+}
+
+export interface StandardWell {
+  well: string;
+  level: number;
+}
+
+export interface SampleWell {
+  well: string;
+  sample: string;
+  dilution: number;
+}
+
+export type ModelChoice = "auto" | "fourpl" | "fivepl";
+
+export interface Settings {
+  model: ModelChoice;
+  min_beads: number;
+  max_cv: number;
+  recovery: [number, number];
+  lod_sd: number;
+}
+
+export interface Setup {
+  analytes: Analyte[];
+  standard_dilution: number;
+  top_level: number;
+  standards: StandardWell[];
+  samples: SampleWell[];
+  settings: Settings;
+}
+
+export type Source = "auto" | "gates";
+
+export interface Channels {
+  fsc: string;
+  ssc: string;
+  classification: string;
+  reporter: string;
+}
+
+export interface LegendplexConfig {
+  setup: Setup;
+  source: Source;
+  channels: Channels;
+  parent: string;
+  gates: Record<string, string>;
+  samples: number[];
+}
+
+export interface LegendplexView {
+  config: LegendplexConfig;
+  stored: boolean;
+  populations: string[];
+  parameters: string[];
+  done: boolean;
+  label: string | null;
+  state: WorkspaceState | null;
+}
+
+export type Flag =
+  | "noData"
+  | "noCurve"
+  | "lowBeadCount"
+  | "belowLod"
+  | "belowLowestStandard"
+  | "aboveTopStandard"
+  | "aboveCurve"
+  | "highCv"
+  | "poorRecovery";
+
+/** The engine's own labels (`Flag::label`), so the screen and the workbook agree. */
+export const FLAG_LABELS: Record<Flag, string> = {
+  noData: "no data",
+  noCurve: "no curve",
+  lowBeadCount: "low bead count",
+  belowLod: "<LOD",
+  belowLowestStandard: "below lowest standard",
+  aboveTopStandard: "above top standard",
+  aboveCurve: ">curve",
+  highCv: "high CV",
+  poorRecovery: "poor recovery",
+};
+
+export interface Curve {
+  model: "fourpl" | "fivepl";
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  g: number;
+  r2: number;
+  n: number;
+  f_test_p: number | null;
+}
+
+export interface StandardPoint {
+  level: number;
+  expected: number;
+  mfi_mean: number;
+  mfi_cv: number;
+  replicates: number;
+  back_calculated: number | null;
+  recovery: number | null;
+  flags: Flag[];
+}
+
+export interface AnalyteResult {
+  name: string;
+  units: string;
+  curve: Curve | null;
+  standards: StandardPoint[];
+  lod_mfi: number | null;
+  lod: number | null;
+  lowest_standard: number;
+  top_standard: number;
+}
+
+export interface WellResult {
+  well: string;
+  sample: string;
+  is_standard: boolean;
+  analyte: string;
+  mfi: number | null;
+  count: number;
+  concentration: number | null;
+  dilution: number;
+  final_concentration: number | null;
+  flags: Flag[];
+}
+
+export interface SampleResult {
+  sample: string;
+  analyte: string;
+  wells: string[];
+  mean: number | null;
+  cv: number | null;
+  lod: number | null;
+  flags: Flag[];
+}
+
+export interface Results {
+  analytes: AnalyteResult[];
+  wells: WellResult[];
+  samples: SampleResult[];
+  issues: { analyte: string | null; message: string }[];
+}
+
+export interface SampleUse {
+  sample: number;
+  name: string;
+  well: string | null;
+  used: string;
+}
+
+export interface RunReply {
+  results: Results;
+  measurements: Record<string, Record<string, { mfi: number; count: number }>>;
+  samples: SampleUse[];
+  problems: string[];
+}
+
+interface ExportReply {
+  path: string;
+  analytes: number;
+  wells: number;
+  problems: string[];
+}
+
+/** The reporter MFI of a fitted curve at a concentration. */
+export function curveMfi(curve: Curve, x: number): number {
+  const g = curve.model === "fivepl" ? curve.g : 1;
+  return curve.d + (curve.a - curve.d) / (1 + (x / curve.c) ** curve.b) ** g;
+}
+
+/** A standard's concentration: the top divided by the dilution per level below the top. */
+export function standardConcentration(top: number, dilution: number, topLevel: number, level: number): number {
+  return level === 0 ? 0 : top / dilution ** (topLevel - level);
+}
+
+export const EMPTY_SETUP: Setup = {
+  analytes: [],
+  standard_dilution: 4,
+  top_level: 7,
+  standards: [],
+  samples: [],
+  settings: { model: "auto", min_beads: 100, max_cv: 30, recovery: [70, 130], lod_sd: 2 },
+};
+
+export interface LegendplexState {
+  open: boolean;
+  view: LegendplexView | null;
+  run: RunReply | null;
+  running: boolean;
+  problem: string | null;
+}
+
+const START: LegendplexState = { open: false, view: null, run: null, running: false, problem: null };
+
+export class LegendplexStore {
+  private state: LegendplexState = START;
+  private listeners = new Set<() => void>();
+  private asked = 0;
+
+  constructor(readonly main: Store) {}
+
+  get = (): LegendplexState => this.state;
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+
+  private set(patch: Partial<LegendplexState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener();
+  }
+
+  show = (): void => this.set({ open: true });
+
+  hide = (): void => this.set({ open: false });
+
+  reset = (): void => {
+    this.asked++;
+    this.set({ ...START });
+  };
+
+  /** Reads the stored setup again: when the screen opens and after an undo or redo. */
+  load = async (): Promise<void> => {
+    const asked = ++this.asked;
+    try {
+      const view = await this.main.host.call<LegendplexView>("legendplex.get");
+      if (asked !== this.asked) return;
+      const before = this.state.view === null ? null : JSON.stringify(this.state.view.config);
+      this.set({ view, problem: null });
+      // An undo or redo changed the setup: the results follow it.
+      if (this.state.run !== null && before !== null && before !== JSON.stringify(view.config)) {
+        await this.runAnalysis();
+      }
+    } catch (error) {
+      if (asked !== this.asked) return;
+      this.set({ problem: errorMessage(error) });
+    }
+  };
+
+  /** Stores a changed setup, as one step of undo, and runs the analysis again. */
+  change = async (config: LegendplexConfig, label: string): Promise<void> => {
+    const view = await this.main.command<LegendplexView & { state: WorkspaceState }>("legendplex.set", {
+      config,
+      label,
+    });
+    if (view === null) return;
+    this.set({ view });
+    if (view.done && this.state.run !== null) await this.runAnalysis();
+  };
+
+  runAnalysis = async (): Promise<void> => {
+    const asked = ++this.asked;
+    this.set({ running: true, problem: null });
+    try {
+      const run = await this.main.host.call<RunReply>("legendplex.run");
+      if (asked !== this.asked) return;
+      this.set({ run, running: false });
+    } catch (error) {
+      if (asked !== this.asked) return;
+      this.set({ run: null, running: false, problem: errorMessage(error) });
+    }
+  };
+
+  exportResults = async (): Promise<void> => {
+    const path = await this.main.host.pickSavePath({
+      title: "Export the LEGENDplex results",
+      defaultName: "LEGENDplex results.xlsx",
+      filters: [{ name: "Excel workbook", extensions: ["xlsx"] }],
+    });
+    if (path === null) return;
+    await this.main.perform("Exporting the LEGENDplex results", async () => {
+      const report = await this.main.host.call<ExportReply>("legendplex.export", { path });
+      this.main.toast(
+        "info",
+        `Exported the LEGENDplex results: ${report.analytes} analytes, ${report.wells} wells.`,
+        [report.path, ...report.problems],
+      );
+    });
+  };
+}
+
+let current: LegendplexStore | null = null;
+
+/** The LEGENDplex screen's store, made on first use from the main store. */
+export function legendplexStore(main: Store): LegendplexStore {
+  if (current === null || current.main !== main) current = new LegendplexStore(main);
+  return current;
+}
+
+export function useLegendplexState(store: LegendplexStore): LegendplexState {
+  return useSyncExternalStore(store.subscribe, store.get);
+}

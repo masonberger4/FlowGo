@@ -1,3 +1,4 @@
+import { legendplexStore } from "../../state/legendplex";
 import { qfacsStore } from "../../state/qfacs";
 import { useEffect } from "react";
 import { compStore } from "../../state/comp";
@@ -33,6 +34,7 @@ export function LayoutsButton() {
           compStore(store).hide();
           heatmapStore(store).hide();
           qfacsStore(store).hide();
+          legendplexStore(store).hide();
           layouts.show();
         }
       }}

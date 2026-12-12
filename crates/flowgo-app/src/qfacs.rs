@@ -263,7 +263,7 @@ pub(crate) fn find_population(sample: &Sampled, spec: &str) -> Result<Population
     }
 }
 
-fn population_paths(sample: &Sampled, into: &mut BTreeSet<String>) {
+pub(crate) fn population_paths(sample: &Sampled, into: &mut BTreeSet<String>) {
     let Some(def) = sample.def.as_ref() else {
         return;
     };
@@ -301,7 +301,7 @@ fn plate_well(sample: &Sampled) -> Option<String> {
 }
 
 /// "YYYY-MM-DD HH:MM UTC" for now.
-fn utc_now() -> String {
+pub(crate) fn utc_now() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());

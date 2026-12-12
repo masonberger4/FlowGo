@@ -474,7 +474,7 @@ pub(crate) fn check_mask(mask: Option<&EventMask>, events: u64) -> Result<(), Ap
 
 /// The blocks the events `range` are read in. Every block starts at a
 /// multiple of [`CHUNK_EVENTS`].
-fn blocks(range: Range<u64>) -> impl Iterator<Item = (u64, usize)> {
+pub(crate) fn blocks(range: Range<u64>) -> impl Iterator<Item = (u64, usize)> {
     let chunk = CHUNK_EVENTS as u64;
     (range.start / chunk..range.end.div_ceil(chunk)).map(move |block| {
         let first = block * chunk;

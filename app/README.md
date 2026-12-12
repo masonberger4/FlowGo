@@ -249,6 +249,25 @@ shows the inputs, the plate map, the bead curve, both antigens-per-cell tables
 with their flags and the binding curves; `qfacs.export` writes the results
 workbook. The commands' rules are in `crates/flowgo-app/src/qfacs.rs`.
 
+The LEGENDplex screen (`src/ui/legendplex/`, `src/state/legendplex.ts`,
+`src/styles/legendplex.css`; top bar button "LEGENDplex") reads analyte
+concentrations from bead-based multiplex assays (`crates/flowgo-legendplex`).
+The setup (kit panel: analyte, bead set A or B, bead ID, top standard, units;
+the standard dilution and top level; the standard wells by level; the sample
+wells with names and dilutions; the settings) is stored under the journal kind
+`legendplex.setup` beside where the bead values come from, and every
+`legendplex.set` is one step of undo. `legendplex.run` places each sample by
+`$WELLID` or by the well its file name starts with and takes each well's beads
+from one of two sources: automatic (FlowGo gates Beads A and B on the chosen
+FSC and SSC and each bead ID on the classification channel, on the well's
+events streamed from the cache, optionally within a parent population, and
+takes the reporter's median), or a FlowGo gate per analyte (the reporter's
+median and the gate's count through `stats.compute`'s path). It then fits the
+standard curves and reads the concentrations. The screen shows the setup form,
+the concentrations grid with flags, a standard curve per analyte with the
+samples on it and every well; `legendplex.export` writes the results workbook.
+The commands' rules are in `crates/flowgo-app/src/legendplex.rs`.
+
 ## Design
 
 FlowGo's look is its own. Colours, type and radii are tokens in

@@ -56,6 +56,7 @@ pub mod images;
 pub mod keywords;
 pub mod kinetics;
 pub mod layout;
+pub mod legendplex;
 pub mod plate;
 pub mod plot;
 pub mod proliferation;

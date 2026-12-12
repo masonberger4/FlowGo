@@ -1,0 +1,111 @@
+/* The LEGENDplex screen. It shares the qFACS screen's layout (qfacs.css); colours come
+   from tokens.css. */
+
+.legendplex-button.on {
+  background: var(--accent-soft);
+  border-color: var(--select-line);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.legendplex-panel input,
+.legendplex-panel select,
+.legendplex-levels input {
+  width: 100%;
+  min-width: 0;
+  padding: 3px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+}
+
+.legendplex-panel td:nth-child(3) input {
+  width: 3.5em;
+}
+
+.legendplex-remove {
+  padding: 0 6px;
+}
+
+.legendplex-levels {
+  margin-top: 8px;
+}
+
+.legendplex-samples {
+  width: 100%;
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  resize: vertical;
+}
+
+.legendplex-source button {
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.legendplex-source button.on {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.legendplex-grid-scroll {
+  overflow-x: auto;
+}
+
+.legendplex-value {
+  white-space: nowrap;
+}
+
+.legendplex-value.flagged {
+  color: var(--danger);
+}
+
+.legendplex-flags {
+  display: block;
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+.legendplex-curves {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.legendplex-lod {
+  stroke: var(--text-faint);
+  stroke-dasharray: 3 3;
+}
+
+.legendplex-sample {
+  fill: var(--good);
+  opacity: 0.8;
+}
+
+.legendplex-sample.off {
+  fill: var(--text-faint);
+}
+
+.legendplex-flagged {
+  fill: var(--danger);
+}
+
+.legendplex-wells {
+  margin-top: 16px;
+}
+
+.legendplex-wells summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.legendplex-wells tr.flagged td:last-child {
+  color: var(--danger);
+}
