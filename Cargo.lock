@@ -1057,6 +1057,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowgo-legendplex"
+version = "0.1.0"
+dependencies = [
+ "calamine",
+ "rust_xlsxwriter",
+ "serde",
+]
+
+[[package]]
 name = "flowgo-platforms"
 version = "0.1.0"
 
