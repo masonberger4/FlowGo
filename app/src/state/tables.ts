@@ -301,6 +301,31 @@ export class TablesStore {
       this.main.toast("info", `Exported ${table.name}: ${rows}, ${report.columns} columns.`, [report.path, ...report.problems]);
     });
   }
+
+  /**
+   * Asks where to save, and writes the table in the long layout a Tableau
+   * data connection reads: one row per sample and statistic, one header
+   * row, full precision, the well and its plate row and column.
+   */
+  async exportForTableau(): Promise<void> {
+    const table = this.current();
+    if (!table) return;
+    const { group } = this.state;
+    const path = await this.main.host.pickSavePath({
+      title: "Export the table for Tableau",
+      defaultName: `${table.name} (Tableau).xlsx`,
+      filters: [
+        { name: "Excel workbook", extensions: ["xlsx"] },
+        { name: "CSV", extensions: ["csv"] },
+      ],
+    });
+    if (path === null) return;
+    await this.main.perform(`Exporting ${table.name} for Tableau`, async () => {
+      const report = await this.main.host.call<TableExported>("tables.export", { id: table.id, group, path, layout: "tableau" });
+      const rows = report.rows === 1 ? "1 row" : `${report.rows.toLocaleString("en-US")} rows`;
+      this.main.toast("info", `Exported ${table.name} for Tableau: ${rows}.`, [report.path, ...report.problems]);
+    });
+  }
 }
 
 const stores = new WeakMap<Store, TablesStore>();

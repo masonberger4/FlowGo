@@ -47,6 +47,8 @@ test("a group made with a rule narrows the sample list to its samples", async ({
   await engine(page, "samples.add", { paths: [fixtures] });
   await page.goto("/");
 
+  // count() does not wait, so wait for the list to fill before reading it.
+  await expect(sampleRows(page).nth(1)).toBeVisible();
   const all = await sampleRows(page).count();
   expect(all).toBeGreaterThan(1);
   await expect(group(page, "All Samples")).toHaveAttribute("aria-selected", "true");
