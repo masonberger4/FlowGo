@@ -11,6 +11,29 @@ import {
 } from "../../state/assistant";
 import { useStore } from "../../state/store";
 
+/** The agents that can reach FlowGo's tool server, and how to connect each. */
+type AgentClient = "hermes" | "claude-code" | "claude-desktop";
+const CLIENTS: Record<
+  AgentClient,
+  { label: string; hint: string; field: "hermes_config" | "claude_code_command" | "claude_desktop_config" }
+> = {
+  hermes: {
+    label: "Hermes Agent",
+    hint: "Add this to Hermes Agent's ~/.hermes/config.yaml, then run /reload-mcp in Hermes:",
+    field: "hermes_config",
+  },
+  "claude-code": {
+    label: "Claude Code",
+    hint: "Run this once in a terminal, then start Claude Code (or run /mcp in it):",
+    field: "claude_code_command",
+  },
+  "claude-desktop": {
+    label: "Claude Desktop",
+    hint: "In Claude Desktop open Settings → Developer → Edit Config, add this to claude_desktop_config.json (merge it into any mcpServers you already have) and restart Claude Desktop. It needs Node.js.",
+    field: "claude_desktop_config",
+  },
+};
+
 /** What each tool's step is called in the panel. */
 const STEP_NAMES: Record<string, string> = {
   workspace_state: "Looked at the workspace",
@@ -182,6 +205,9 @@ function Settings({ view, assistant }: { view: AssistantView; assistant: Assista
   const [key, setKey] = useState(settings.api_key);
   const [port, setPort] = useState(String(settings.port));
   const [copied, setCopied] = useState(false);
+  const [client, setClient] = useState<AgentClient>("hermes");
+  const connect = CLIENTS[client];
+  const snippet = view[connect.field];
 
   return (
     <div className="assistant-settings">
@@ -246,14 +272,30 @@ function Settings({ view, assistant }: { view: AssistantView; assistant: Assista
         <p className={server.problem ? "assistant-status problem" : "assistant-status"}>
           {server.problem ?? (server.listening ? `Listening at ${view.mcp_url}` : "Off")}
         </p>
-        <p className="assistant-hint">Add this to Hermes Agent's ~/.hermes/config.yaml, then run /reload-mcp in Hermes:</p>
-        <pre className="assistant-config">{view.hermes_config}</pre>
+        <label>
+          Connect
+          <select
+            value={client}
+            onChange={(e) => {
+              setClient(e.target.value as AgentClient);
+              setCopied(false);
+            }}
+          >
+            {(Object.keys(CLIENTS) as AgentClient[]).map((c) => (
+              <option key={c} value={c}>
+                {CLIENTS[c].label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="assistant-hint">{connect.hint}</p>
+        <pre className="assistant-config">{snippet}</pre>
         <div className="assistant-actions">
           <button
             type="button"
             className="button quiet"
             onClick={() => {
-              void navigator.clipboard?.writeText(view.hermes_config).then(() => setCopied(true));
+              void navigator.clipboard?.writeText(snippet).then(() => setCopied(true));
             }}
           >
             {copied ? "Copied" : "Copy"}

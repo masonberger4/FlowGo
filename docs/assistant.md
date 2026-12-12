@@ -45,6 +45,47 @@ and ids, so a local model's context stays small.
    `hermes-agent`, and paste the key. Hermes runs your model (for example
    Qwen) and calls FlowGo's tools itself.
 
+## With Claude Code or Claude Desktop
+
+Claude works FlowGo through the same tool server. In FlowGo open
+**Assistant → Settings**, tick **Let agents on this computer work in
+FlowGo**, and pick Claude under **Connect**. The panel shows the exact lines
+with your token; **Copy** copies them. FlowGo must be open, with the box
+ticked, while Claude works in it.
+
+- **Claude Code**: run the command once in a terminal:
+
+  ```sh
+  claude mcp add --transport http --scope user flowgo http://127.0.0.1:4370/mcp --header "Authorization: Bearer <token from FlowGo>"
+  ```
+
+  `claude mcp list` then shows `flowgo` as connected, and `/mcp` inside
+  Claude Code lists its tools.
+
+- **Claude Desktop**: open **Settings → Developer → Edit Config** and add
+  the `flowgo` entry to `mcpServers` in `claude_desktop_config.json`, then
+  restart Claude Desktop. Claude Desktop starts local servers as programs, so
+  the entry runs the `mcp-remote` bridge, which needs Node.js:
+
+  ```json
+  {
+    "mcpServers": {
+      "flowgo": {
+        "command": "npx",
+        "args": ["-y", "mcp-remote", "http://127.0.0.1:4370/mcp", "--header", "Authorization:${FLOWGO_AUTH}"],
+        "env": { "FLOWGO_AUTH": "Bearer <token from FlowGo>" }
+      }
+    }
+  }
+  ```
+
+  The token sits in `env` so that Windows keeps the header in one piece.
+
+Claude runs in Anthropic's cloud, so what FlowGo's tools hand out (sample
+names, keywords, counts and statistics, never events) goes to Claude, unlike
+with a local model. **New token** cuts off every connected agent until you
+paste the new lines.
+
 ## With a model server only
 
 Ollama, LM Studio, llama.cpp's server and vLLM all speak the same

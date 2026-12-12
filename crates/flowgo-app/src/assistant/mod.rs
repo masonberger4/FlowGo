@@ -236,6 +236,14 @@ pub struct AssistantView {
     pub mcp_url: String,
     /// The lines to add to Hermes Agent's `~/.hermes/config.yaml`.
     pub hermes_config: String,
+    /// The command that adds FlowGo to Claude Code.
+    pub claude_code_command: String,
+    /// The `mcpServers` entry for Claude Desktop's
+    /// `claude_desktop_config.json`. Claude Desktop starts its local servers
+    /// as programs, so the `mcp-remote` bridge (Node.js) carries it to the
+    /// tool server; the token goes in `env` so that Windows keeps the
+    /// header in one piece.
+    pub claude_desktop_config: String,
     /// The number of tools.
     pub tools: usize,
 }
@@ -254,11 +262,27 @@ pub fn view(session: &Session) -> AssistantView {
         "mcp_servers:\n  flowgo:\n    url: \"{mcp_url}\"\n    headers:\n      Authorization: \"Bearer {}\"\n    timeout: 600\n",
         settings.token
     );
+    let claude_code_command = format!(
+        "claude mcp add --transport http --scope user flowgo {mcp_url} --header \"Authorization: Bearer {}\"",
+        settings.token
+    );
+    let claude_desktop_config = serde_json::to_string_pretty(&json!({
+        "mcpServers": {
+            "flowgo": {
+                "command": "npx",
+                "args": ["-y", "mcp-remote", mcp_url, "--header", "Authorization:${FLOWGO_AUTH}"],
+                "env": { "FLOWGO_AUTH": format!("Bearer {}", settings.token) }
+            }
+        }
+    }))
+    .unwrap_or_default();
     AssistantView {
         settings,
         server,
         mcp_url,
         hermes_config,
+        claude_code_command,
+        claude_desktop_config,
         tools: tools::tools().len(),
     }
 }
