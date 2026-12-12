@@ -390,7 +390,7 @@ impl Sampled {
     }
 
     /// The error for a population of the sample that has no events to show.
-    fn not_shown(&self, id: u64) -> AppError {
+    pub(crate) fn not_shown(&self, id: u64) -> AppError {
         let why = self.resolved.unresolved.get(&PopulationId(id)).map_or_else(
             || "It is not in the sample's gating tree.".to_owned(),
             |why| self.explain(why),

@@ -29,9 +29,9 @@ export const BeadsIcon = () => (
   </svg>
 );
 
-const W = 300;
-const H = 200;
-const PAD = { left: 52, right: 12, top: 12, bottom: 34 };
+export const W = 300;
+export const H = 200;
+export const PAD = { left: 52, right: 12, top: 12, bottom: 34 };
 
 interface Axis {
   min: number;
@@ -39,14 +39,14 @@ interface Axis {
   log: boolean;
 }
 
-function scale(axis: Axis, from: number, to: number): (v: number) => number {
+export function scale(axis: Axis, from: number, to: number): (v: number) => number {
   const f = (v: number) => (axis.log ? Math.log10(v) : v);
   const lo = f(axis.min);
   const hi = f(axis.max);
   return (v: number) => from + ((f(v) - lo) / (hi - lo || 1)) * (to - from);
 }
 
-function decades(min: number, max: number): number[] {
+export function decades(min: number, max: number): number[] {
   const out: number[] = [];
   for (
     let e = Math.floor(Math.log10(min));
@@ -76,7 +76,7 @@ function tickLabel(v: number): string {
   return v.toLocaleString("en-US", { maximumFractionDigits: 3 });
 }
 
-function Frame({
+export function Frame({
   x,
   y,
   xTicks,

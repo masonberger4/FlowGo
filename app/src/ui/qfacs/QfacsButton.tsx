@@ -1,3 +1,4 @@
+import { legendplexStore } from "../../state/legendplex";
 import { useEffect } from "react";
 import { compStore } from "../../state/comp";
 import { heatmapStore } from "../../state/heatmap";
@@ -25,6 +26,7 @@ export function QfacsButton() {
       type="button"
       className={open ? "button qfacs-button on" : "button qfacs-button"}
       aria-pressed={open}
+      aria-label="qFACS"
       title={
         open
           ? "Back to the samples"
@@ -35,6 +37,7 @@ export function QfacsButton() {
           qfacs.hide();
         } else {
           // One screen at a time.
+          legendplexStore(store).hide();
           compStore(store).hide();
           layoutStore(store).hide();
           heatmapStore(store).hide();
@@ -43,7 +46,7 @@ export function QfacsButton() {
       }}
     >
       <BeadsIcon />
-      <span>qFACS</span>
+      <span className="topbar-label">qFACS</span>
     </button>
   );
 }

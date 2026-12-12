@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { compStore, useCompState } from "../state/comp";
+import { legendplexStore, useLegendplexState } from "../state/legendplex";
 import { qfacsStore, useQfacsState } from "../state/qfacs";
 import { heatmapStore, useHeatmapState } from "../state/heatmap";
 import { layoutStore, useLayoutState } from "../state/layouts";
@@ -11,6 +12,7 @@ import { Embed } from "./embed/Embed";
 import { AssistantPanel } from "./assistant/Assistant";
 import { CellImages } from "./cells/CellImages";
 import { CompScreen } from "./comp/CompScreen";
+import { LegendplexScreen } from "./legendplex/LegendplexScreen";
 import { QfacsScreen } from "./qfacs/QfacsScreen";
 import { DerivedParameters } from "./derived/DerivedParameters";
 import { KeywordEditor } from "./keywords/KeywordEditor";
@@ -33,6 +35,7 @@ export function App() {
   const { ready, workspace, dropping } = useAppState();
   const comp = useCompState(compStore(store));
   const qfacs = useQfacsState(qfacsStore(store));
+  const legendplex = useLegendplexState(legendplexStore(store));
   const layouts = useLayoutState(layoutStore(store));
   const heat = useHeatmapState(heatmapStore(store));
 
@@ -74,6 +77,8 @@ export function App() {
         <CompScreen />
       ) : workspace.open && qfacs.open ? (
         <QfacsScreen />
+      ) : workspace.open && legendplex.open ? (
+        <LegendplexScreen />
       ) : workspace.open ? (
         <main className="workbench">
           <SampleList />

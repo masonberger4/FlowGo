@@ -182,6 +182,14 @@ select {
   border-left: 1px solid var(--line);
 }
 
+/* The assay screens' buttons show only their icons where the top bar is narrow; their
+   names stay as labels and tooltips. */
+@media (max-width: 1440px) {
+  .topbar .topbar-label {
+    display: none;
+  }
+}
+
 .topbar-space,
 .status-space {
   flex: 1;

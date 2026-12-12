@@ -1,3 +1,4 @@
+import { legendplexStore } from "../../state/legendplex";
 import { qfacsStore } from "../../state/qfacs";
 import { useEffect } from "react";
 import { compStore } from "../../state/comp";
@@ -43,6 +44,7 @@ export function HeatmapButton() {
           heat.hide();
         } else {
           // One screen at a time.
+          legendplexStore(store).hide();
           compStore(store).hide();
           layoutStore(store).hide();
           qfacsStore(store).hide();

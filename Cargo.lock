@@ -959,6 +959,7 @@ dependencies = [
  "flowgo-image",
  "flowgo-journal",
  "flowgo-layout",
+ "flowgo-legendplex",
  "flowgo-platforms",
  "flowgo-plugin",
  "flowgo-qfacs",

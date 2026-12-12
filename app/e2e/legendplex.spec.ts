@@ -1,0 +1,187 @@
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, type Page, test } from "@playwright/test";
+
+// The LEGENDplex screen against the real engine, on a made-up plate: two bead sets, three
+// bead IDs, and a reporter that follows a known 4PL curve of each analyte's concentration,
+// so the screen must find the concentrations the files were made with.
+
+const scratch = process.env.FLOWGO_E2E_DIR ?? "";
+const folder = join(scratch, "legendplex");
+const workspace = join(folder, "LEGENDplex test.flowgo");
+
+/** The kit: name, set, bead ID, log10 FSC, log10 SSC, log10 classification, EC50. */
+const BEADS = [
+  { name: "IL-6", set: "A", id: 4, fsc: 4.3, ssc: 3.7, apc: 2.5, ec50: 800 },
+  { name: "TNF", set: "A", id: 5, fsc: 4.3, ssc: 3.7, apc: 3.6, ec50: 2500 },
+  { name: "IFN-g", set: "B", id: 3, fsc: 4.7, ssc: 4.2, apc: 3.0, ec50: 1500 },
+] as const;
+const TOP = 10000;
+/** Samples in C1 to C3, diluted 2-fold: the concentration of each analyte in the sample. */
+const SAMPLES: [string, string, number[]][] = [
+  ["C1", "Donor 1", [500, 2000, 100]],
+  ["C2", "Donor 2", [3000, 400, 1200]],
+  ["C3", "Donor 3", [150, 6000, 4000]],
+];
+
+const mfi = (conc: number, ec50: number) => 40000 + (30 - 40000) / (1 + (conc / ec50) ** 1.3);
+
+/** One command sent straight to the engine, the way the interface sends it. */
+async function engine<T>(page: Page, command: string, args: Record<string, unknown> = {}): Promise<T> {
+  const response = await page.request.post("/api/call", { headers: { "x-flowgo-dev": "1" }, data: { command, args } });
+  const reply = (await response.json()) as { ok: boolean; value?: T; error?: { message?: string } };
+  if (!reply.ok) throw new Error(`${command}: ${reply.error?.message ?? "the engine refused"}`);
+  return reply.value as T;
+}
+
+/** A small repeatable random number generator (mulberry32). */
+function random(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Writes an FCS 3.1 file of FSC-A, SSC-A, APC-A and PE-A, 32-bit floats, 300 events per bead. */
+function writeWell(path: string, well: string, conc: number[], seed: number): void {
+  const next = random(seed);
+  const normal = () => Math.sqrt(-2 * Math.log(Math.max(next(), 1e-12))) * Math.cos(2 * Math.PI * next());
+  const per = 300;
+  const data = new Float32Array(BEADS.length * per * 4);
+  let at = 0;
+  BEADS.forEach((bead, k) => {
+    for (let e = 0; e < per; e++) {
+      data[at++] = 10 ** (bead.fsc + 0.03 * normal());
+      data[at++] = 10 ** (bead.ssc + 0.03 * normal());
+      data[at++] = 10 ** (bead.apc + 0.04 * normal());
+      data[at++] = mfi(conc[k] as number, bead.ec50) * 10 ** (0.02 * normal());
+    }
+  });
+  const dataStart = 4096;
+  const dataEnd = dataStart + data.byteLength - 1;
+  const pairs: [string, string][] = [
+    ["$BEGINANALYSIS", "0"],
+    ["$ENDANALYSIS", "0"],
+    ["$BEGINSTEXT", "0"],
+    ["$ENDSTEXT", "0"],
+    ["$BEGINDATA", String(dataStart)],
+    ["$ENDDATA", String(dataEnd)],
+    ["$BYTEORD", "1,2,3,4"],
+    ["$DATATYPE", "F"],
+    ["$MODE", "L"],
+    ["$NEXTDATA", "0"],
+    ["$PAR", "4"],
+    ["$TOT", String(data.length / 4)],
+    ["$CYT", "FlowGo test file"],
+    ["$WELLID", well],
+  ];
+  ["FSC-A", "SSC-A", "APC-A", "PE-A"].forEach((name, k) => {
+    pairs.push([`$P${k + 1}N`, name], [`$P${k + 1}B`, "32"], [`$P${k + 1}E`, "0,0"], [`$P${k + 1}R`, "262144"]);
+  });
+  const text = `|${pairs.map(([key, value]) => `${key}|${value}`).join("|")}|`;
+  const offset = (value: number) => String(value).padStart(8, " ");
+  const head = `FCS3.1    ${offset(256)}${offset(256 + text.length - 1)}${offset(dataStart)}${offset(dataEnd)}${offset(0)}${offset(0)}`;
+  const file = Buffer.alloc(dataStart + data.byteLength, 0x20);
+  file.write(head, 0, "latin1");
+  file.write(text, 256, "latin1");
+  Buffer.from(data.buffer, data.byteOffset, data.byteLength).copy(file, dataStart);
+  writeFileSync(path, file);
+}
+
+/** Standards C7 to C0 in A1 to A8 and B1 to B8, then the samples. */
+function makeFiles(): string[] {
+  mkdirSync(folder, { recursive: true });
+  const paths: string[] = [];
+  let seed = 1;
+  for (const row of ["A", "B"]) {
+    for (let col = 1; col <= 8; col++) {
+      const level = 8 - col;
+      const conc = level === 0 ? 0 : TOP / 4 ** (7 - level);
+      const path = join(folder, `${row}${String(col).padStart(2, "0")}-Std.fcs`);
+      writeWell(path, `${row}${col}`, BEADS.map(() => conc), seed++);
+      paths.push(path);
+    }
+  }
+  for (const [well, , conc] of SAMPLES) {
+    const path = join(folder, `${well}-Sample.fcs`);
+    writeWell(path, well, conc.map((c) => c / 2), seed++);
+    paths.push(path);
+  }
+  return paths;
+}
+
+const config = {
+  setup: {
+    analytes: BEADS.map((b) => ({ name: b.name, set: b.set, bead_id: b.id, top_concentration: TOP, units: "pg/mL" })),
+    standards: ["A", "B"].flatMap((row) =>
+      Array.from({ length: 8 }, (_, k) => ({ well: `${row}${k + 1}`, level: 7 - k })),
+    ),
+    samples: SAMPLES.map(([well, sample]) => ({ well, sample, dilution: 2 })),
+  },
+};
+
+test.beforeEach(async ({ page }) => {
+  page.on("pageerror", (error) => {
+    throw error;
+  });
+});
+
+test("the LEGENDplex screen finds the concentrations the plate was made with", async ({ page }) => {
+  test.setTimeout(120_000);
+  const paths = makeFiles();
+  await engine(page, "workspace.create", { path: workspace });
+  await engine(page, "samples.add", { paths });
+  await engine(page, "legendplex.set", { config });
+  await page.goto("/");
+
+  await page.getByRole("button", { name: "LEGENDplex", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "LEGENDplex: analyte concentrations" })).toBeVisible();
+  await expect(page.getByLabel("Analyte 1 name")).toHaveValue("IL-6");
+  await expect(page.getByLabel("Wells of C7")).toHaveValue("A1, B1");
+  await expect(page.getByLabel("Classification")).toHaveValue("APC-A");
+
+  await page.getByRole("button", { name: "Run", exact: true }).click();
+  const results = page.getByRole("region", { name: "LEGENDplex results" });
+  const grid = results.getByRole("table", { name: "Concentrations" });
+  await expect(grid.getByRole("row")).toHaveCount(4);
+  await expect(results.locator(".legendplex-figure")).toHaveCount(3);
+  await expect(results.locator(".qfacs-issues")).toHaveCount(0);
+  for (const [, sample, conc] of SAMPLES) {
+    const cells = grid.getByRole("row", { name: new RegExp(`^${sample}`) }).locator(".legendplex-value");
+    for (let k = 0; k < BEADS.length; k++) {
+      const text = (await cells.nth(k).innerText()).split("\n")[0] as string;
+      const value = Number(text.replace(/,/g, ""));
+      expect(Math.abs(value / (conc[k] as number) - 1), `${sample} ${BEADS[k]?.name}: ${text}`).toBeLessThan(0.1);
+    }
+  }
+
+  // A QC limit is one step of undo, and the run follows it.
+  const minBeads = page.getByLabel("Min beads");
+  await minBeads.fill("1000");
+  await minBeads.press("Enter");
+  // Every value now has too few beads.
+  await expect(grid.locator(".legendplex-value.flagged")).toHaveCount(9);
+  const undo = page.getByRole("button", { name: "Undo", exact: true });
+  await expect(undo).toHaveAttribute("title", /Set the LEGENDplex QC limits/);
+  await undo.click();
+  await expect(minBeads).toHaveValue("100");
+  await expect(grid.locator(".legendplex-value.flagged")).not.toHaveCount(9);
+
+  // The results workbook.
+  const out = join(folder, "results.xlsx");
+  page.once("dialog", (dialog) => void dialog.accept(out));
+  await page.getByRole("button", { name: "Export results…" }).click();
+  await expect(page.getByText("Exported the LEGENDplex results")).toBeVisible();
+  expect(existsSync(out)).toBe(true);
+  await page.getByRole("button", { name: "Dismiss" }).click();
+
+  if (process.env.FLOWGO_SCREENSHOTS) {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.screenshot({ path: join(process.env.FLOWGO_SCREENSHOTS, "legendplex-screen.png") });
+  }
+  await engine(page, "workspace.close");
+});

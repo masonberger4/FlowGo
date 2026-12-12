@@ -114,7 +114,7 @@ export function QfacsScreen() {
   );
 }
 
-function NumberField({
+export function NumberField({
   label,
   value,
   fallback,
@@ -153,7 +153,7 @@ function NumberField({
   );
 }
 
-function Choice({
+export function Choice({
   label,
   value,
   options,
