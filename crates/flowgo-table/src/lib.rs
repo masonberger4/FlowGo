@@ -100,6 +100,7 @@ mod error;
 mod file;
 mod format;
 pub mod formula;
+mod long;
 mod sink;
 mod xlsx;
 
@@ -108,5 +109,6 @@ pub use definition::{ColumnDefinition, ColumnValue, StatisticKind, TableDefiniti
 pub use engine::{SampleInput, TableOptions, TableRun, Value, no_keywords, sample_values};
 pub use error::TableError;
 pub use format::{Cell, LARGE, NumberStyle, flowjo_number};
+pub use long::LongSink;
 pub use sink::{MemoryTable, TableSink};
 pub use xlsx::XlsxFile;

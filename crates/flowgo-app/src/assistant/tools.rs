@@ -422,11 +422,11 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "export_table",
             command: "tables.export",
-            description: "Writes a table to a .xlsx or .csv file. Replacing a file that exists needs the person's OK.",
+            description: "Writes a table to a .xlsx or .csv file, as FlowJo exports it or long for Tableau. Replacing a file that exists needs the person's OK.",
             edits: true,
             confirm: Confirm::IfFileExists,
             schema: object(
-                json!({ "id": id("The table."), "group": id("The group whose samples are the rows."), "path": text("The file to write."), "confirmed": confirmed() }),
+                json!({ "id": id("The table."), "group": id("The group whose samples are the rows."), "path": text("The file to write."), "layout": { "type": "string", "enum": ["flowjo", "tableau"], "description": "flowjo (default) or tableau: a long table, one row per sample and statistic, for a Tableau data connection." }, "confirmed": confirmed() }),
                 &["id", "path"],
             ),
         },

@@ -227,3 +227,67 @@ fn a_table_is_edited_previewed_and_exported() {
     call(&s, "history.undo", json!({}));
     assert_eq!(call(&s, "tables.list", json!({}))[0]["name"], "Results");
 }
+
+#[test]
+fn a_table_is_exported_long_for_tableau() {
+    let dir = scratch("tableau");
+    let s = Session::new(SessionConfig::under(dir.join("app")));
+    call(&s, "workspace.create", json!({ "path": dir.join("w.flowgo") }));
+    call(
+        &s,
+        "samples.add",
+        json!({ "paths": [variant(&dir, "A01-one.fcs", 1), variant(&dir, "B12-two.fcs", 2)] }),
+    );
+    let id = call(&s, "tables.create", json!({}))["ids"][0].as_u64().unwrap();
+    let table = json!({
+        "name": "Results",
+        "columns": [
+            { "kind": "statistic", "path": [], "stat": "count" },
+            { "kind": "keyword", "name": "$fil", "rename": "File" },
+            { "kind": "statistic", "path": ["Missing"], "stat": "count" },
+            { "kind": "formula", "formula": "<Cell column=\"Count\"/>*2", "rename": "Twice" },
+        ]
+    });
+    call(&s, "tables.update", json!({ "id": id, "table": table }));
+
+    let csv = dir.join("tableau.csv");
+    let report = call(
+        &s,
+        "tables.export",
+        json!({ "id": id, "path": csv, "layout": "tableau" }),
+    );
+    // Two samples, three statistic and formula columns each.
+    assert_eq!(report["rows"], 6);
+    let text = fs::read_to_string(&csv).unwrap();
+    let lines: Vec<&str> = text.split("\r\n").filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines[0],
+        "Sample,Well,Plate Row,Plate Column,File,Population,Population Path,Statistic,Parameter,Measure,Value,Text Value"
+    );
+    assert_eq!(lines.len(), 7, "{text}");
+    assert!(lines[1].starts_with("A01-one.fcs,A01,A,1,"), "{text}");
+    assert!(lines[1].contains(",All events,,Count,,Count,"), "{}", lines[1]);
+    // The well comes from the file's own well keyword before its name.
+    assert!(lines[4].starts_with("B12-two.fcs,A01,A,1,"), "{text}");
+    assert!(!text.contains("Mean"));
+    // The formula is computed: twice the count.
+    let count: f64 = lines[1].split(',').nth(10).unwrap().parse().unwrap();
+    let twice: f64 = lines[3].split(',').nth(10).unwrap().parse().unwrap();
+    assert_eq!(twice, count * 2.0, "{text}");
+
+    let xlsx = dir.join("tableau.xlsx");
+    call(
+        &s,
+        "tables.export",
+        json!({ "id": id, "path": xlsx, "layout": "tableau" }),
+    );
+    assert_eq!(&fs::read(&xlsx).unwrap()[..2], b"PK");
+    assert_eq!(
+        code(
+            &s,
+            "tables.export",
+            json!({ "id": id, "path": csv, "layout": "wide" })
+        ),
+        "invalid"
+    );
+}

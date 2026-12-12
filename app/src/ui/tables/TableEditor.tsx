@@ -329,6 +329,15 @@ export function TableEditor() {
                   >
                     Export…
                   </button>
+                  <button
+                    type="button"
+                    className="button"
+                    title="One header row and one row per sample and statistic, for a Tableau data connection"
+                    disabled={!idle || table.columns.every((c) => c.hidden)}
+                    onClick={() => void tables.exportForTableau()}
+                  >
+                    Export for Tableau…
+                  </button>
                 </div>
                 <table className="fj-table tables-columns" aria-label="Columns">
                   <thead>

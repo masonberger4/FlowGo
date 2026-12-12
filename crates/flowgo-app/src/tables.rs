@@ -27,14 +27,15 @@ use flowgo_fcs::FcsFile;
 use flowgo_journal::{CommandError, Edit, Effect, Step};
 use flowgo_table::formula;
 use flowgo_table::{
-    Cell, ColumnDefinition, ColumnValue, CsvFile, MemoryTable, StatisticKind, TableDefinition, TableError,
-    TableOptions, TableRun, TableSink, Value, XlsxFile,
+    Cell, ColumnDefinition, ColumnValue, CsvFile, LongSink, MemoryTable, NumberStyle, StatisticKind,
+    TableDefinition, TableError, TableOptions, TableRun, TableSink, Value, XlsxFile,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Sampled, StatArgs};
 use crate::error::AppError;
 use crate::gating::StatSpec;
+use crate::plate::{well_of_name, well_position};
 use crate::session::{Open, Session, WorkspaceState, run};
 
 /// The journal kind of a table object.
@@ -471,6 +472,10 @@ pub struct RunTable {
     /// default, as in FlowJo.
     #[serde(default)]
     pub summary_rows: Option<bool>,
+    /// The export's layout: FlowJo's (the default), or `tableau`, a long
+    /// table for a Tableau data connection (see [`flowgo_table::LongSink`]).
+    #[serde(default)]
+    pub layout: Option<String>,
 }
 
 /// One row of a preview.
@@ -920,7 +925,19 @@ impl Session {
                 table.name
             )));
         }
-        let definition = table.definition();
+        let mut definition = table.definition();
+        let tableau = match arguments.layout.as_deref() {
+            None | Some("flowjo") => false,
+            Some("tableau") => true,
+            Some(other) => {
+                return Err(AppError::invalid(format!(
+                    "A table is exported in the layout flowjo or tableau, not {other}."
+                )));
+            }
+        };
+        if tableau {
+            return self.export_tableau(&path, format, &mut definition, &table, &samples, visible);
+        }
         let options = TableOptions {
             summary_rows: arguments.summary_rows.unwrap_or(true),
             ..TableOptions::default()
@@ -942,6 +959,110 @@ impl Session {
             columns: visible,
             problems: problems.finish(),
         })
+    }
+
+    /// Writes a table in the long layout Tableau reads: one row per sample
+    /// and statistic, full precision, no Mean and SD rows, with the
+    /// sample's well and its place on the plate as attributes.
+    fn export_tableau(
+        &self,
+        path: &Path,
+        format: Format,
+        definition: &mut TableDefinition,
+        table: &TableRecord,
+        samples: &[u64],
+        visible: usize,
+    ) -> Result<TableExported, AppError> {
+        let plate: [(&str, &str); 3] = [
+            ("Well", "FLOWGO WELL"),
+            ("Plate Row", "FLOWGO PLATE ROW"),
+            ("Plate Column", "FLOWGO PLATE COLUMN"),
+        ];
+        for (at, (header, keyword)) in plate.iter().enumerate() {
+            definition.columns.insert(
+                at,
+                ColumnDefinition {
+                    value: ColumnValue::Keyword((*keyword).into()),
+                    rename: Some((*header).into()),
+                    hidden: false,
+                },
+            );
+        }
+        let options = TableOptions {
+            numbers: NumberStyle::Full,
+            summary_rows: false,
+        };
+        let columns: Vec<&ColumnRecord> = table.columns.iter().collect();
+        let mut problems = Problems::default();
+        let hidden = formula_problems(definition, &mut problems);
+        let rows = match format {
+            Format::Xlsx => {
+                let sink = LongSink::new(definition, XlsxFile::create(path).map_err(table_error)?);
+                self.write_tableau(
+                    definition,
+                    options,
+                    sink,
+                    samples,
+                    &columns,
+                    hidden,
+                    &mut problems,
+                )?
+            }
+            Format::Csv => {
+                let sink = LongSink::new(definition, CsvFile::create(path).map_err(table_error)?);
+                self.write_tableau(
+                    definition,
+                    options,
+                    sink,
+                    samples,
+                    &columns,
+                    hidden,
+                    &mut problems,
+                )?
+            }
+        };
+        Ok(TableExported {
+            path: path.to_path_buf(),
+            rows,
+            columns: visible + plate.len(),
+            problems: problems.finish(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_tableau<K: TableSink>(
+        &self,
+        definition: &TableDefinition,
+        options: TableOptions,
+        sink: LongSink<K>,
+        samples: &[u64],
+        columns: &[&ColumnRecord],
+        hidden: bool,
+        problems: &mut Problems,
+    ) -> Result<u64, AppError> {
+        let mut run = TableRun::start(definition, options, sink).map_err(table_error)?;
+        for &id in samples {
+            let (name, values) = self.table_row(id, columns, hidden, problems);
+            let well = self.sampled(id).ok().and_then(|sample| {
+                sample
+                    .record
+                    .well()
+                    .filter(|well| well_position(well).is_some())
+                    .or_else(|| well_of_name(&sample.record.name))
+                    .map(str::to_owned)
+            });
+            let place = well.as_deref().and_then(well_position);
+            let mut row = vec![
+                well.map_or(Value::Missing, Value::Text),
+                place.map_or(Value::Missing, |(row, _)| {
+                    Value::Text(char::from(b'A' + row as u8).to_string())
+                }),
+                place.map_or(Value::Missing, |(_, column)| Value::Number(f64::from(column + 1))),
+            ];
+            row.extend(values);
+            run.add_full_row(&name, row).map_err(table_error)?;
+        }
+        Ok(run.finish().map_err(table_error)?.rows())
     }
 
     fn write_table<K: TableSink>(

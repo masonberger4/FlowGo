@@ -48,7 +48,7 @@
 //! | `tables.update` | [`UpdateTable`](crate::tables::UpdateTable) | `TableReport` |
 //! | `tables.remove` | `id` | `TableReport` |
 //! | `tables.preview` | [`RunTable`](crate::tables::RunTable) | [`TablePreview`](crate::tables::TablePreview) |
-//! | `tables.export` | `RunTable` with `path` | [`TableExported`](crate::tables::TableExported) |
+//! | `tables.export` | `RunTable` with `path`, `layout` `flowjo` or `tableau` | [`TableExported`](crate::tables::TableExported) |
 //! | `layouts.list` | | list of [`LayoutRow`](crate::layout::LayoutRow) |
 //! | `layouts.create` | [`CreateLayout`](crate::layout::CreateLayout) | [`LayoutReport`](crate::layout::LayoutReport) |
 //! | `layouts.update` | [`UpdateLayout`](crate::layout::UpdateLayout) | `LayoutReport` |
