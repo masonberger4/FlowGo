@@ -86,7 +86,8 @@ const savedRows = (page: Page) => page.locator(".comp-saved-row");
 const matrixRows = (page: Page) => page.locator(".comp-matrix tbody tr");
 
 async function openScreen(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Compensation", exact: true }).click();
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Compensation", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Compensation and unmixing" })).toBeVisible();
 }
 

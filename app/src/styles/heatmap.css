@@ -1,12 +1,5 @@
 /* The plate heat map: a grid of wells and what it shows. */
 
-.heat-button.on {
-  background: var(--accent-soft);
-  border-color: var(--select-line);
-  color: var(--accent-strong);
-  font-weight: 600;
-}
-
 .heat-screen {
   display: flex;
   flex-direction: column;

@@ -28,7 +28,9 @@ use crate::session::Session;
 /// The share of the events that may lie beyond each end of a fitted axis.
 const TAIL: f64 = 0.001;
 /// The most values a fit looks at, taken at even steps through the events.
-const VALUES: usize = 262_144;
+pub(crate) const VALUES: usize = 262_144;
+/// How many samples of a plate set its default scatter axes.
+pub(crate) const MATES: usize = 4;
 /// The most decades a fitted log axis covers.
 const LOG_DECADES: f64 = 8.0;
 /// The part of a fitted biexponential axis given to its linear part, the

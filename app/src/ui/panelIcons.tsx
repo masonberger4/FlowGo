@@ -132,3 +132,34 @@ export function KindGlyph({ kind }: { kind: PopulationKind }) {
       );
   }
 }
+
+/** Two bead sets: small beads and large beads. */
+export const PlexIcon = () => (
+  <svg className="icon" width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+    <circle cx="3.5" cy="4" r="1.5" />
+    <circle cx="3.5" cy="9" r="1.5" />
+    <circle cx="10.5" cy="5" r="2.6" />
+    <circle cx="10.5" cy="11.5" r="2.6" />
+  </svg>
+);
+
+/** A plate: a grid of wells. */
+export const PlateIcon = () => (
+  <svg className="icon" width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+    <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+    <circle cx="5" cy="6" r="1" fill="currentColor" stroke="none" />
+    <circle cx="8" cy="6" r="1" />
+    <circle cx="11" cy="6" r="1" fill="currentColor" stroke="none" />
+    <circle cx="5" cy="10" r="1" />
+    <circle cx="8" cy="10" r="1" fill="currentColor" stroke="none" />
+    <circle cx="11" cy="10" r="1" />
+  </svg>
+);
+
+/** A table with a heading row. */
+export const TableIcon = () => (
+  <svg className="icon" width={16} height={16} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+    <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+    <path d="M1.5 6.2h13M1.5 9.8h13M6 6.2v7.3" />
+  </svg>
+);

@@ -3,13 +3,6 @@
 
 @import "./comp.css";
 
-.qfacs-button.on {
-  background: var(--accent-soft);
-  border-color: var(--select-line);
-  color: var(--accent-strong);
-  font-weight: 600;
-}
-
 .qfacs-screen {
   display: flex;
   flex-direction: column;

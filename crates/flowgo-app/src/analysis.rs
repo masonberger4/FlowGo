@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::derived::{self, SampleDerived};
 use crate::embed::{self, OutputRecord, SampleEmbedding};
 use crate::error::AppError;
+use crate::fit::{self, FitKind};
 use crate::gating::{
     GateReport, GateSpec, PopulationRow, ScaleRow, ScaleSpec, StatSpec, TreeReply, reshaped, rule_kind,
     rule_operands,
@@ -205,6 +206,9 @@ pub(crate) struct Sampled {
     matrix_problem: Option<String>,
     /// The cytometer's FlowJo rescale.
     pub(crate) rescale: f64,
+    /// The files of the first samples of the plate with the same
+    /// parameters, whose events set the default scatter axes of all of it.
+    mates: Vec<String>,
     revision: u64,
     /// The stored populations and scales, when the sample has any.
     pub(crate) def: Option<TreeDef>,
@@ -265,6 +269,17 @@ impl Sampled {
                 Err(error) => matrix_problem = Some(error.to_string()),
             }
         }
+        let mates = open
+            .samples
+            .values()
+            .filter(|other| {
+                other.panel == record.panel
+                    && other.plate() == record.plate()
+                    && other.cytometer() == record.cytometer()
+            })
+            .take(fit::MATES)
+            .map(|other| other.path.clone())
+            .collect();
         // Derived parameters come last, so that a formula can use the
         // results of the matrix.
         let matrix_end = names.len();
@@ -287,6 +302,7 @@ impl Sampled {
             derived,
             matrix_problem,
             rescale,
+            mates,
         })
     }
 
@@ -351,8 +367,10 @@ impl Sampled {
         self.names.iter().position(|other| other == name)
     }
 
-    /// FlowGo's default scale for the parameter at `position`.
-    fn default_spec(&self, position: usize) -> ScaleSpec {
+    /// FlowGo's default scale for the parameter at `position`, from what
+    /// the file says of it. [`Session::default_spec`] fits it to the events
+    /// where that says too little.
+    fn declared_spec(&self, position: usize) -> ScaleSpec {
         // A derived parameter is shown on the linear range it was given.
         if let Some(formula) = self.formula_at(position) {
             return ScaleSpec::Linear {
@@ -496,13 +514,62 @@ impl Session {
         Ok(scale)
     }
 
+    /// FlowGo's default scale for the parameter at `position` of a sample.
+    ///
+    /// A scatter parameter whose range is far beyond any event, as on the
+    /// A8, gets a linear axis fitted to the events. The first samples of
+    /// the plate set it for every sample of the plate, so that they can be
+    /// compared, and samples added later do not move it. When no file can
+    /// be read the axis is the parameter's own range.
+    fn default_spec(&self, sample: &Sampled, position: usize) -> ScaleSpec {
+        let declared = sample.declared_spec(position);
+        if position >= sample.file_parameters() || !declared.is_beyond_events(&sample.names[position]) {
+            return declared;
+        }
+        let key = (sample.mates.clone(), position);
+        // Held while the files are read, so that the parameter list and the
+        // plot, which ask at the same time, read them once.
+        let mut fitted = self.fitted_scales.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(spec) = fitted.get(&key) {
+            return *spec;
+        }
+        let read = |path: &str| {
+            self.file_values(sample, Path::new(path), position)
+                .unwrap_or_default()
+        };
+        let mut values: Vec<f64> = sample.mates.iter().flat_map(|path| read(path)).collect();
+        if values.is_empty() && !sample.mates.contains(&sample.record.path) {
+            values = read(&sample.record.path);
+        }
+        match fit::fit(FitKind::Linear, values) {
+            Ok(spec) => {
+                fitted.insert(key, spec);
+                spec
+            }
+            Err(_) => declared,
+        }
+    }
+
+    /// Values of the file parameter at `position` in a file that has the
+    /// same parameters as `sample`.
+    fn file_values(&self, sample: &Sampled, path: &Path, position: usize) -> Result<Vec<f64>, AppError> {
+        let file = FcsFile::open(path).map_err(|e| AppError::fcs(path, &e))?;
+        if file.parameters().len() != sample.file_parameters() {
+            return Ok(Vec::new());
+        }
+        let id = SourceId::of(&file)?;
+        let mut source =
+            CacheSource::for_sample(&self.cache()?, &file, id, None, &[position], sample.rescale)?;
+        plot::values(&mut source, position, None, fit::VALUES / fit::MATES)
+    }
+
     /// The scale the parameter at `position` is shown on, and whether it is
     /// stored for the sample.
     pub(crate) fn scale_at(&self, sample: &Sampled, position: usize) -> Result<(Scale, bool), AppError> {
         sample.check(position)?;
         match sample.resolved.scales.get(position) {
             Some(scale) => Ok((scale.clone(), true)),
-            None => Ok((self.built(sample.default_spec(position))?, false)),
+            None => Ok((self.built(self.default_spec(sample, position))?, false)),
         }
     }
 
@@ -526,7 +593,7 @@ impl Session {
                 commands.push(Box::new(SetScale {
                     tree: sample.key.clone(),
                     parameter: sample.names[*position].clone(),
-                    scale: Some(self.built(sample.default_spec(*position))?),
+                    scale: Some(self.built(self.default_spec(sample, *position))?),
                     nudge: false,
                 }));
             }
@@ -944,7 +1011,7 @@ impl Session {
                     label: sample.described(index).0.map(str::to_owned),
                     scale: match stored {
                         Some(scale) => ScaleSpec::of(scale)?,
-                        None => sample.default_spec(index),
+                        None => self.default_spec(&sample, index),
                     },
                     stored: stored.is_some(),
                 })
@@ -988,7 +1055,7 @@ impl Session {
             let scale = match (&chosen, sample.position(&name)) {
                 (Some(scale), _) => Some(scale.clone()),
                 (None, Some(position)) if sample.gated_on(&name) => {
-                    Some(self.built(sample.default_spec(position))?)
+                    Some(self.built(self.default_spec(sample, position))?)
                 }
                 (None, _) => None,
             };
@@ -1154,7 +1221,7 @@ impl Session {
         let mut scales = sample.resolved.scales.clone();
         for parameter in &parameters {
             if scales.get(*parameter).is_none() {
-                scales.set(*parameter, self.built(sample.default_spec(*parameter))?);
+                scales.set(*parameter, self.built(self.default_spec(&sample, *parameter))?);
             }
         }
         let (held, mut source) = self.evaluate(&sample, &parameters)?;

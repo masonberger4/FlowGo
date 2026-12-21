@@ -149,7 +149,7 @@ test("lists every population under its parent with its count and frequencies", a
   await expect(page.getByRole("button", { name: "Apply to" })).toBeEnabled();
 });
 
-test("a click picks a population and a double-click plots it", async ({ page }) => {
+test("a click shows a population's gate and a double-click plots its events", async ({ page }) => {
   await page.goto("/");
   await focus(page, FORTESSA);
   await expect(line(page, "All events")).toHaveAttribute("aria-selected", "true");
@@ -158,12 +158,32 @@ test("a click picks a population and a double-click plots it", async ({ page }) 
   await line(page, "Singlets").click();
   await expect(line(page, "Singlets")).toHaveAttribute("aria-selected", "true");
   await expect(stats(page).locator(".inspector-sub")).toHaveText("Cells / Singlets");
-  // Picking does not change the plot.
-  await expect(line(page, "All events").locator(".shown-mark")).toBeVisible();
+  // The plot turns to the gate: the events it was gated from, on the axes it was drawn on.
+  const axis = (name: string) => page.getByLabel(`${name} axis parameter`).locator("option:checked");
+  await expect(line(page, "Cells").locator(".shown-mark")).toBeVisible();
+  await expect(axis("X")).toHaveText(/^FSC-A/);
+  await expect(axis("Y")).toHaveText(/^FSC-H/);
 
+  // Inside it the next gates are on a histogram.
   await line(page, "Singlets").dblclick();
   await expect(line(page, "Singlets").locator(".shown-mark")).toBeVisible();
-  await expect(line(page, "All events").locator(".shown-mark")).toHaveCount(0);
+  await expect(line(page, "Cells").locator(".shown-mark")).toHaveCount(0);
+  await expect(page.getByRole("radio", { name: "Histogram" })).toBeChecked();
+  await expect(axis("X")).toHaveText(/^FITC-A/);
+
+  // The plot is as it was after a look at another screen.
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Heat map", exact: true }).click();
+  await page.getByRole("button", { name: "Samples", exact: true }).click();
+  await expect(page.getByRole("radio", { name: "Histogram" })).toBeChecked();
+  await expect(axis("X")).toHaveText(/^FITC-A/);
+
+  // A gate on two parameters goes back to the plot type from before the histogram.
+  await line(page, "Large").click();
+  await expect(page.getByRole("radio", { name: "Density" })).toBeChecked();
+  await expect(axis("Y")).toHaveText(/^SSC-A/);
+  await expect(line(page, "All events").locator(".shown-mark")).toBeVisible();
+  await line(page, "Singlets").click();
 
   // The arrow keys walk the list, and Enter plots the picked population.
   await page.keyboard.press("ArrowDown");

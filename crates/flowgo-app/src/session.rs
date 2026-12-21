@@ -15,6 +15,7 @@ use flowgo_journal::{Command, Effect, JournalError, Step, WorkspaceFile};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, file_name};
+use crate::gating::ScaleSpec;
 use crate::groups::{GROUP_KIND, JoinLiveGroups};
 use crate::sample::{
     AddSamples, Inspected, PANEL_KIND, PanelRecord, RemoveSamples, SAMPLE_KIND, SampleRecord, expand, inspect,
@@ -369,6 +370,9 @@ pub struct Session {
     /// The default scales built so far, by their settings. Building a
     /// biexponential scale fills a table, and a plate shares a few.
     pub(crate) default_scales: Mutex<HashMap<String, Scale>>,
+    /// The default scatter axes fitted so far, by the files they were
+    /// fitted to and the parameter's position.
+    pub(crate) fitted_scales: Mutex<HashMap<(Vec<String>, usize), ScaleSpec>>,
     /// The t-SNE, UMAP or FlowSOM run in progress.
     pub(crate) jobs: crate::embed::Jobs,
     /// The assistant's settings, activity and tool server state.
@@ -390,6 +394,7 @@ impl Session {
             cache: Mutex::new(None),
             evaluations,
             default_scales: Mutex::new(HashMap::new()),
+            fitted_scales: Mutex::new(HashMap::new()),
             jobs: crate::embed::Jobs::default(),
         }
     }

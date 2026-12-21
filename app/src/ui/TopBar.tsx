@@ -1,16 +1,12 @@
+import { AnalyzeMenu } from "./AnalyzeMenu";
 import { AssistantButton } from "./assistant/Assistant";
 import { useFlowJo } from "../state/flowjo";
 import { derivedStore } from "../state/derived";
 import { keywordsStore } from "../state/keywords";
-import { tablesStore } from "../state/tables";
 import { exportGatingMl, importGatingMl } from "../state/gatingml";
 import { newFromTemplate, saveTemplate } from "../state/templates";
 import { useAppState, useStore } from "../state/store";
-import { CompButton } from "./comp/CompButton";
-import { LegendplexButton } from "./legendplex/LegendplexButton";
-import { QfacsButton } from "./qfacs/QfacsButton";
 import { FileIcon, FolderIcon, Mark, PlusIcon, RedoIcon, UndoIcon } from "./icons";
-import { HeatmapButton } from "./heatmap/HeatmapButton";
 import { LayoutsButton } from "./layouts/LayoutsButton";
 import { Menu } from "./Menu";
 
@@ -45,11 +41,6 @@ export function TopBar() {
             label: "Keywords…",
             disabled: !workspace.open || working || focus === null,
             run: () => keywordsStore(store).show(),
-          },
-          {
-            label: "Tables…",
-            disabled: !workspace.open || working,
-            run: () => tablesStore(store).show(),
           },
           {
             label: "Import Gating-ML gates…",
@@ -87,10 +78,7 @@ export function TopBar() {
       </div>
       <div className="topbar-space" />
       <AssistantButton />
-      <CompButton />
-      <QfacsButton />
-      <LegendplexButton />
-      <HeatmapButton />
+      <AnalyzeMenu />
       <LayoutsButton />
       {workspace.open && (
         <Menu

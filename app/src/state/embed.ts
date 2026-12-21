@@ -4,6 +4,7 @@
 // the main store. A run adds parameters to the sample, so the main store
 // follows the workspace state it reports.
 
+import { isMarker } from "./markers";
 import { useSyncExternalStore } from "react";
 import { errorMessage, type ScaleRow, type WorkspaceState } from "../engine/types";
 
@@ -155,18 +156,18 @@ export interface ShowEmbed {
   method: EmbedMethod;
 }
 
-const SKIPPED = /^(fsc|ssc|time|width|height|event|lightloss|tsne_|umap_|flowsom_)/i;
+const RESULT = /^(tsne_|umap_|flowsom_)/i;
 
 /**
- * The parameters a run is most likely wanted on: every one that is not
- * scatter, time or the result of another run; when that leaves none, all.
+ * The parameters a run is most likely wanted on: every marker
+ * that is not the result of another run; when that leaves none, all.
  * A compensated parameter is taken in place of the detector it is named
  * after.
  */
 export function pickInputs(rows: ScaleRow[]): number[] {
   const names = new Set(rows.map((row) => row.name));
   const picked = rows.filter(
-    (row) => !SKIPPED.test(row.name) && !(names.has(`Comp-${row.name}`) && !row.name.startsWith("Comp-")),
+    (row) => isMarker(row.name) && !RESULT.test(row.name) && !(names.has(`Comp-${row.name}`) && !row.name.startsWith("Comp-")),
   );
   return (picked.length > 0 ? picked : rows).map((row) => row.index);
 }

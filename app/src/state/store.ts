@@ -2,6 +2,8 @@
 // `useAppState` and change it only through the store's actions, each of
 // which is one engine command and what follows from its answer.
 
+import { chosenAxes, gateAxes, onAxes } from "../plot/axes";
+import type { HistogramY, PlotKind } from "../plot/paint";
 import { useSyncExternalStore } from "react";
 import {
   type AutoPlateReport,
@@ -30,6 +32,17 @@ export interface Toast {
   detail: string[];
 }
 
+export interface PlotSetup {
+  /** The parameters on the x and y axes, by panel and by name, so that stepping through a plate keeps them. */
+  axes: Record<string, [string, string]>;
+  kind: PlotKind;
+  /** The plot type to go back to from a histogram. */
+  grid: PlotKind;
+  histogramY: HistogramY;
+}
+
+const PLOT: PlotSetup = { axes: {}, kind: "density", grid: "density", histogramY: "count" };
+
 export interface AppState {
   /** The first answer from the engine has arrived. */
   ready: boolean;
@@ -47,6 +60,8 @@ export interface AppState {
   view: number | null;
   /** The population picked in the gating tree or on the plot. */
   picked: number | null;
+  /** How the plot is set up. It is kept while another screen is open. */
+  plot: PlotSetup;
   /** What the engine is doing, when it takes long enough to say. */
   busy: string | null;
   toasts: Toast[];
@@ -86,6 +101,7 @@ export class Store {
     tree: null,
     view: null,
     picked: null,
+    plot: PLOT,
     busy: null,
     toasts: [],
     memory: null,
@@ -94,6 +110,8 @@ export class Store {
   };
   private listeners = new Set<() => void>();
   private nextToast = 1;
+  /** The parameters of the sample on the plot, as the plot last read them. */
+  private parameters: { sample: number; rows: readonly { index: number; name: string }[] } | null = null;
   /** Counts the gating trees asked for, so a late answer is not shown. */
   private treeAsked = 0;
 
@@ -158,7 +176,8 @@ export class Store {
     const sameFile = workspace.path === before.path;
     const selected = new Set(sameFile ? [...this.state.selected].filter((id) => ids.has(id)) : []);
     const focus = sameFile && this.state.focus !== null && ids.has(this.state.focus) ? this.state.focus : null;
-    this.set({ workspace, samples, selected, focus });
+    // Another workspace starts with the usual plot.
+    this.set({ workspace, samples, selected, focus, ...(sameFile ? {} : { plot: PLOT }) });
     this.host.setTitle(workspace.name ? `${workspace.name} - FlowGo` : "FlowGo");
     await this.loadTree();
   }
@@ -512,9 +531,72 @@ export class Store {
     if (focus !== null) await this.edit("scales.set", { sample: focus, parameter, scale, all, nudge });
   }
 
-  /** Shows the events of a population in the plot. Null is all events. */
+  /** Changes how the plot is set up. */
+  setPlot(patch: Partial<PlotSetup>): void {
+    const plot = { ...this.state.plot, ...patch };
+    if (plot.kind !== "histogram") plot.grid = plot.kind;
+    this.set({ plot });
+  }
+
+  /** Puts parameters on the plot's axes, for every sample of a panel. */
+  setAxes(panel: string, axes: [string, string]): void {
+    this.setPlot({ axes: { ...this.state.plot.axes, [panel]: axes } });
+  }
+
+  /** The plot has read the parameters of its sample. */
+  plotted(sample: number, rows: readonly { index: number; name: string }[]): void {
+    this.parameters = { sample, rows };
+  }
+
+  /**
+   * Shows the events of a population in the plot, on the axes the next gate
+   * was drawn on. Axes that already show one of its gates stay.
+   */
   showPopulation(id: number | null): void {
+    const inside = (this.current()?.populations ?? [])
+      .filter((population) => population.parent === id)
+      .map((population) => gateAxes(population.gate))
+      .filter((axes) => axes !== null);
     this.set({ view: id });
+    this.turnTo(inside);
+  }
+
+  /** Picks a population in the gating tree, and shows its gate in the plot it was drawn on. */
+  showGate(id: number | null): void {
+    this.set({ picked: id });
+    const population = this.current()?.populations.find((row) => row.id === id);
+    const axes = gateAxes(population?.gate ?? null);
+    if (population === undefined || axes === null) return;
+    this.set({ view: population.parent });
+    this.turnTo([axes]);
+  }
+
+  /** The gating tree, when it is the one of the sample in focus. */
+  private current(): TreeReply | null {
+    const { tree, focus } = this.state;
+    return tree !== null && tree.sample === focus ? tree : null;
+  }
+
+  /** Turns the plot to the first of these axes, unless it already shows one of them. */
+  private turnTo(gates: readonly { x: number; y: number | null }[]): void {
+    const { focus, samples, plot } = this.state;
+    const wanted = gates[0];
+    const sample = samples.find((row) => row.id === focus);
+    if (wanted === undefined || sample === undefined || this.parameters?.sample !== focus) return;
+    const { rows } = this.parameters;
+    const chosen = chosenAxes(rows, plot.axes[sample.panel]);
+    if (chosen === null) return;
+    const single = plot.kind === "histogram";
+    if (gates.some((gate) => onAxes(gate, { x: chosen[0], y: single ? null : chosen[1] }))) return;
+    const name = (index: number) => rows.find((row) => row.index === index)?.name;
+    const x = name(wanted.x);
+    // A histogram has no second parameter, so the one it hides stays.
+    const y = name(wanted.y ?? chosen[1]);
+    if (x === undefined || y === undefined) return;
+    this.setPlot({
+      axes: { ...plot.axes, [sample.panel]: [x, y] },
+      kind: wanted.y === null ? "histogram" : plot.grid,
+    });
   }
 
   /** Picks a population, in the gating tree or on the plot. */

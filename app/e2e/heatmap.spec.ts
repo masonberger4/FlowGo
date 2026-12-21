@@ -50,7 +50,8 @@ test("a plate is coloured by a statistic of a population, well by well", async (
   await engine(page, "gates.copy", { from: id("A01-one.fcs"), to: [id("A02-two.fcs"), id("B01-three.fcs")] });
   await page.goto("/");
 
-  await page.getByRole("button", { name: "Heat map", exact: true }).click();
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Heat map", exact: true }).click();
   const plate = page.getByRole("grid");
   await expect(plate).toHaveAttribute("aria-busy", "false");
 

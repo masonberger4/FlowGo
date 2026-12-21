@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Axis, PopulationRow } from "../src/engine/types";
-import { positionOf, scaleName, valueAt } from "../src/plot/axes";
+import { chosenAxes, onAxes, positionOf, scaleName, valueAt } from "../src/plot/axes";
 import { childrenOf, findPath, pathOf } from "../src/state/tree";
 
 function axis(curve: number[], type: "linear" | "log" = "linear"): Axis {
@@ -89,5 +89,22 @@ describe("gating trees", () => {
     expect(findPath(other, pathOf(tree, 3))).toBeNull();
     expect(childrenOf(other, 11).map((row) => row.id)).toEqual([12]);
     expect(childrenOf(other, null).map((row) => row.id)).toEqual([11]);
+  });
+});
+
+describe("the plot's axes", () => {
+  const rows = ["Time", "FSC-A", "SSC-A", "B1-A"].map((name, index) => ({ index, name }));
+
+  it("keeps remembered parameters the sample has, and starts on scatter otherwise", () => {
+    expect(chosenAxes(rows, undefined)).toEqual([1, 2]);
+    expect(chosenAxes(rows, ["B1-A", "Gone"])).toEqual([3, 2]);
+    expect(chosenAxes([], undefined)).toBeNull();
+  });
+
+  it("knows a gate on its axes either way round, but not a histogram's on a dot plot", () => {
+    expect(onAxes({ x: 1, y: 2 }, { x: 2, y: 1 })).toBe(true);
+    expect(onAxes({ x: 1, y: 2 }, { x: 1, y: 3 })).toBe(false);
+    expect(onAxes({ x: 1, y: null }, { x: 1, y: 2 })).toBe(false);
+    expect(onAxes({ x: 1, y: null }, { x: 1, y: null })).toBe(true);
   });
 });
