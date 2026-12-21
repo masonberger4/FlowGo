@@ -138,7 +138,8 @@ test("the LEGENDplex screen finds the concentrations the plate was made with", a
   await engine(page, "legendplex.set", { config });
   await page.goto("/");
 
-  await page.getByRole("button", { name: "LEGENDplex", exact: true }).click();
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
+  await page.getByRole("menuitem", { name: "LEGENDplex", exact: true }).click();
   await expect(page.getByRole("heading", { name: "LEGENDplex: analyte concentrations" })).toBeVisible();
   await expect(page.getByLabel("Analyte 1 name")).toHaveValue("IL-6");
   await expect(page.getByLabel("Wells of C7")).toHaveValue("A1, B1");

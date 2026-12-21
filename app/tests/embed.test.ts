@@ -29,6 +29,12 @@ describe("pickInputs", () => {
     expect(pickInputs(rows)).toEqual([2, 5]);
   });
 
+  it("leaves out what the A8 records about an event", () => {
+    const names = ["Saturated", "SaturatedChannels1", "Sorted", "Row", "Column", "PhaseOffset", "SpectralEventWidth", "MergedTriggerCount"];
+    const rows = [...names, "B5 (575)-A", "Rowan-A"].map((name, index) => row(index, name));
+    expect(pickInputs(rows)).toEqual([8, 9]);
+  });
+
   it("takes compensated parameters over their detectors", () => {
     const rows = [row(0, "B5-A"), row(1, "V1-A"), row(2, "Comp-B5-A"), row(3, "Comp-V1-A")];
     expect(pickInputs(rows)).toEqual([2, 3]);

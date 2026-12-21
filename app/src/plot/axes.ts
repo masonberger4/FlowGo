@@ -1,4 +1,4 @@
-import type { Axis } from "../engine/types";
+import type { Axis, GateSpec } from "../engine/types";
 
 /** The parameters a first look at a sample starts with: scatter, area. Positions in the list. */
 export function defaultAxes(parameters: readonly { name: string }[]): [number, number] {
@@ -8,6 +8,32 @@ export function defaultAxes(parameters: readonly { name: string }[]): [number, n
   const first = x >= 0 ? x : 0;
   const second = y >= 0 && y !== first ? y : first === 0 ? Math.min(1, parameters.length - 1) : 0;
   return [first, second];
+}
+
+/**
+ * The positions of the parameters on the axes: the ones remembered by name
+ * where the sample has them, and the usual ones otherwise.
+ */
+export function chosenAxes(
+  parameters: readonly { index: number; name: string }[],
+  remembered: readonly [string, string] | undefined,
+): [number, number] | null {
+  if (parameters.length === 0) return null;
+  const usual = defaultAxes(parameters);
+  const at = (axis: 0 | 1): number =>
+    parameters.find((row) => row.name === remembered?.[axis])?.index ?? parameters[usual[axis]]?.index ?? 0;
+  return [at(0), at(1)];
+}
+
+/** The parameters a stored gate lies on, y null on a histogram, or null when it is no gate on this sample. */
+export function gateAxes(gate: GateSpec | null): { x: number; y: number | null } | null {
+  return gate === null ? null : { x: gate.x, y: gate.type === "range" ? null : gate.y };
+}
+
+/** Whether a gate on `gate` is drawn on a plot of `shown`, either way round. */
+export function onAxes(gate: { x: number; y: number | null }, shown: { x: number; y: number | null }): boolean {
+  if (gate.y === null || shown.y === null) return gate.y === shown.y && gate.x === shown.x;
+  return (gate.x === shown.x && gate.y === shown.y) || (gate.x === shown.y && gate.y === shown.x);
 }
 
 /**

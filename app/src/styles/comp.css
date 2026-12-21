@@ -33,13 +33,6 @@
   }
 }
 
-.comp-button.on {
-  background: var(--accent-soft);
-  border-color: var(--select-line);
-  color: var(--accent-strong);
-  font-weight: 600;
-}
-
 .comp-space {
   flex: 1;
 }

@@ -1,13 +1,6 @@
 /* The LEGENDplex screen. It shares the qFACS screen's layout (qfacs.css); colours come
    from tokens.css. */
 
-.legendplex-button.on {
-  background: var(--accent-soft);
-  border-color: var(--select-line);
-  color: var(--accent-strong);
-  font-weight: 600;
-}
-
 .legendplex-panel input,
 .legendplex-panel select,
 .legendplex-levels input {

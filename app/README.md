@@ -145,7 +145,11 @@ At the right of the workbench, `src/ui/GateTreePanel.tsx` lists the
 store's `tree` under "All events": each population with its count, its
 percent of its parent and its percent of the sample, or with the engine's
 `problem` where the sample cannot evaluate it. A click picks a population
-(`picked`), a double-click or Enter plots it (`view`). The picked
+(`picked`) and turns the plot to its gate: the events it was gated from, on
+the axes it was drawn on (`store.showGate`). A double-click or Enter plots
+the events in it (`view`), on the axes of the next gate in it
+(`store.showPopulation`). The plot's axes and type are in the store
+(`plot`), so they stay while another screen is open. The picked
 population is renamed in place (F2) and deleted with what is gated from it
 (Del), from the panel's head, the keys or a right-click. "Apply to" copies
 the sample's gates and scales to every other sample (`store.copyGates`) or
@@ -196,7 +200,7 @@ Not built yet: JPEG, gates drawn on layout plots.
 
 ## Plate heat maps
 
-The top bar's **Heat map** button shows the samples as the wells of a plate, each coloured by one statistic of one population, like FlowJo's plate heat map. The choices are the samples (all, one plate when the files name several, or a group), the population by its path of names in the gating tree, the statistic (count, the frequencies, median, mean, geometric mean, SD, CV and their robust forms) and, for a statistic of a parameter, the parameter by its short name.
+**Heat map** in the top bar's Analyze menu shows the samples as the wells of a plate, each coloured by one statistic of one population, like FlowJo's plate heat map. The choices are the samples (all, one plate when the files name several, or a group), the population by its path of names in the gating tree, the statistic (count, the frequencies, median, mean, geometric mean, SD, CV and their robust forms) and, for a statistic of a parameter, the parameter by its short name.
 
 The engine does the work in one command, `plate.heatmap` (`crates/flowgo-app/src/plate.rs`): for each sample it finds the population by name, computes the statistic the same way `stats.compute` does, and answers the well's row and column with the value. A well comes from `$WELLID` (`A01` on the A8, `A2` on the ZE5), or else from the start of the file name. A sample that lacks the population or the parameter keeps its well, drawn plain with the reason in its tooltip. The plate is 8 by 12 wells and grows to 16 by 24 when a sample sits outside that.
 
@@ -207,7 +211,8 @@ Not built: a colour scale with chosen ends or a logarithm, saving a heat map in 
 ## Compensation and unmixing
 
 The compensation screen (`src/ui/comp/`, state in `src/state/comp.ts`,
-styles in `src/styles/comp.css`) is reached from the top bar. The person
+styles in `src/styles/comp.css`) is reached from the top bar's Analyze menu
+(`src/ui/AnalyzeMenu.tsx`). The person
 picks the control samples and says what each one is for: unstained, a
 single stain with its name, or left to FlowGo. `comp.run` builds the matrix
 from them and stores nothing: it answers with every control as the engine

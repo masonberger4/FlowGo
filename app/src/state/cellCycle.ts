@@ -3,6 +3,7 @@
 // A store of its own, made from the main store. Nothing is saved: the fit is
 // asked for again when a setting changes.
 
+import { isMarker } from "./markers";
 import { useSyncExternalStore } from "react";
 import { errorMessage, type ScaleRow } from "../engine/types";
 
@@ -88,18 +89,17 @@ export interface ShowCellCycle {
 }
 
 const DNA = /\b(dapi|pi|propidium|dna|hoechst|7-?aad|draq|fxcycle|vybrant|sytox|dyecycle)/i;
-const SCATTER = /^(fsc|ssc|time|width|height|event|lightloss)/i;
 
 /**
  * The parameter a cell cycle is most likely wanted on: the first whose name
  * or label names a DNA dye, an area one first; else the first parameter that
- * is not scatter or time; else the first.
+ * measures a stain; else the first.
  */
 export function pickDnaParameter(rows: ScaleRow[]): number | null {
   const named = (row: ScaleRow) => `${row.name} ${row.label ?? ""}`;
   const dna = rows.filter((row) => DNA.test(named(row)));
   const area = dna.find((row) => /-A\b/.test(row.name));
-  const pick = area ?? dna[0] ?? rows.find((row) => !SCATTER.test(row.name)) ?? rows[0];
+  const pick = area ?? dna[0] ?? rows.find((row) => isMarker(row.name)) ?? rows[0];
   return pick?.index ?? null;
 }
 

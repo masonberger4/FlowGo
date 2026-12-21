@@ -3,6 +3,7 @@
 // saved: the answer is asked for again when a setting changes. The cell cycle
 // window (cellCycle.ts) is the pattern this follows.
 
+import { isMarker } from "./markers";
 import { useSyncExternalStore } from "react";
 import { errorMessage, type ScaleRow } from "../engine/types";
 
@@ -130,14 +131,13 @@ export function usePlatformState<S, R>(store: PlatformStore<S, R>): PlatformStat
   return useSyncExternalStore(store.subscribe, store.get);
 }
 
-const SCATTER = /^(fsc|ssc|time|width|height|event|lightloss)/i;
 
-/** The first parameter whose name or label matches, an area one first; else the first that is not scatter or time; else the first. */
+/** The first parameter whose name or label matches, an area one first; else the first that measures a stain; else the first. */
 export function pickParameter(rows: ScaleRow[], wanted: RegExp): number | null {
   const named = (row: ScaleRow) => `${row.name} ${row.label ?? ""}`;
   const hits = rows.filter((row) => wanted.test(named(row)));
   const area = hits.find((row) => /-A\b/.test(row.name));
-  const pick = area ?? hits[0] ?? rows.find((row) => !SCATTER.test(row.name)) ?? rows[0];
+  const pick = area ?? hits[0] ?? rows.find((row) => isMarker(row.name)) ?? rows[0];
   return pick?.index ?? null;
 }
 

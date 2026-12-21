@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::AppError;
 use crate::session::WorkspaceState;
 
+/// How the names of scatter parameters start.
+const SCATTER: [&str; 3] = ["FSC", "SSC", "LIGHTLOSS"];
+
 /// An axis scale and its settings. The fields are the ones FlowJo writes on
 /// the matching transform element of a workspace.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -167,8 +170,7 @@ impl ScaleSpec {
     /// it has no rules for. Known to differ: in those workspaces the A8's
     /// scatter areas are linear over a range that was set for the plate
     /// (FSC-A from about -7 million to 55 million), where this gives zero
-    /// to `$PnR`. `scales.fit` ([`crate::fit`]) gives a range that suits a
-    /// sample's own events.
+    /// to `$PnR`. The session fits those axes to the events of the plate.
     pub fn default_for(name: &str, range: f64, cytometer: Option<&str>) -> ScaleSpec {
         // FlowJo keeps the whole part of a rescaled range: 214748 on the ZE5.
         let range = if range.is_finite() && range >= 1.0 {
@@ -184,9 +186,7 @@ impl ScaleSpec {
             max_range: range,
         };
         let upper = name.trim().to_ascii_uppercase();
-        let scatter = ["FSC", "SSC", "LIGHTLOSS"]
-            .iter()
-            .any(|prefix| upper.starts_with(prefix));
+        let scatter = SCATTER.iter().any(|prefix| upper.starts_with(prefix));
         if upper == "TIME" || scatter {
             return linear;
         }
@@ -214,6 +214,15 @@ impl ScaleSpec {
             return linear;
         }
         biex(-10.0)
+    }
+
+    /// Whether this default of the parameter `name` is a scatter axis that
+    /// ends far beyond any event: the A8 gives its scatter areas a range of
+    /// 2^31, and cells lie in the first few percent of it.
+    pub(crate) fn is_beyond_events(&self, name: &str) -> bool {
+        let upper = name.trim().to_ascii_uppercase();
+        let scatter = SCATTER.iter().any(|prefix| upper.starts_with(prefix));
+        scatter && matches!(self, ScaleSpec::Linear { max, .. } if *max > 16_777_216.0)
     }
 }
 

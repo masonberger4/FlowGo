@@ -18,6 +18,7 @@ describe("pickDnaParameter", () => {
 
   it("falls back to the first fluorescence parameter, then the first", () => {
     expect(pickDnaParameter([row(0, "FSC-A"), row(1, "SSC-A"), row(2, "FITC-A")])).toBe(2);
+    expect(pickDnaParameter([row(0, "FSC-A"), row(1, "Saturated"), row(2, "Sorted"), row(3, "V1 (420)-A")])).toBe(3);
     expect(pickDnaParameter([row(0, "FSC-A")])).toBe(0);
     expect(pickDnaParameter([])).toBeNull();
   });

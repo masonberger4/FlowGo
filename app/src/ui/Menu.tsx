@@ -6,6 +6,10 @@ export interface MenuItem {
   hint?: string;
   icon?: ReactNode;
   disabled?: boolean;
+  /** Says more, on hover. */
+  title?: string;
+  /** What the item opens is open now. */
+  on?: boolean;
   run: () => void;
 }
 
@@ -15,12 +19,15 @@ export function Menu({
   icon,
   items,
   primary = false,
+  on = false,
   align = "left",
 }: {
   label: string;
   icon?: ReactNode;
   items: MenuItem[];
   primary?: boolean;
+  /** Something the menu opened is on screen. */
+  on?: boolean;
   align?: "left" | "right";
 }) {
   const [open, setOpen] = useState(false);
@@ -45,7 +52,7 @@ export function Menu({
     <div className="menu" ref={root}>
       <button
         type="button"
-        className={primary ? "button primary" : "button"}
+        className={primary ? "button primary" : on ? "button on" : "button"}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
@@ -61,7 +68,9 @@ export function Menu({
               key={item.label}
               type="button"
               role="menuitem"
-              className="menu-item"
+              className={item.on ? "menu-item on" : "menu-item"}
+              aria-current={item.on ? "page" : undefined}
+              title={item.title}
               disabled={item.disabled}
               onClick={() => {
                 setOpen(false);

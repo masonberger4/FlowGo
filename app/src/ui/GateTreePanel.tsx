@@ -38,7 +38,7 @@ const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1
 /**
  * The gating tree of the sample in focus: every population with its count
  * and its share of its parent and of the sample. A click picks a
- * population, a double-click plots it. Populations are renamed and deleted
+ * population and shows its gate, a double-click plots the events in it. Populations are renamed and deleted
  * here, and the sample's gates are applied to other samples.
  */
 export function GateTreePanel() {
@@ -128,7 +128,7 @@ export function GateTreePanel() {
     const order: (number | null)[] = [null, ...lines.map((line) => line.population.id)];
     const at = Math.max(0, order.indexOf(picked));
     const line = lines.find((row) => row.population.id === picked);
-    const pick = (index: number) => store.pickPopulation(order[Math.max(0, Math.min(index, order.length - 1))] ?? null);
+    const pick = (index: number) => store.showGate(order[Math.max(0, Math.min(index, order.length - 1))] ?? null);
     switch (event.key) {
       case "ArrowDown":
         pick(at + 1);
@@ -150,7 +150,7 @@ export function GateTreePanel() {
       case "ArrowLeft":
         if (line === undefined) return;
         if (line.open) toggle(line);
-        else store.pickPopulation(line.population.parent);
+        else store.showGate(line.population.parent);
         break;
       case "Enter":
         store.showPopulation(picked);
@@ -366,7 +366,7 @@ export function GateTreePanel() {
                   aria-selected={isPicked}
                   aria-expanded={line.children > 0 ? line.open : undefined}
                   className={`tree-row${isPicked ? " picked" : ""}${population.problem !== undefined ? " broken" : ""}`}
-                  onClick={() => store.pickPopulation(population.id)}
+                  onClick={() => store.showGate(population.id)}
                   onDoubleClick={() => store.showPopulation(population.id)}
                   onContextMenu={(event) => {
                     event.preventDefault();
@@ -455,7 +455,7 @@ export function GateTreePanel() {
             )}
           </div>
           {populations.length > 0 && (
-            <footer className="inspector-foot">Double-click a population to plot it. Right-click for more.</footer>
+            <footer className="inspector-foot">Click a population to see its gate, double-click to look inside. Right-click for more.</footer>
           )}
         </>
       )}

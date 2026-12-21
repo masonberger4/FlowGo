@@ -93,6 +93,17 @@ select {
   opacity: 0.6;
 }
 
+.button.on,
+.menu-item.on {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.button.on {
+  background: var(--accent-soft);
+  border-color: var(--select-line);
+}
+
 .button.primary {
   background: var(--accent);
   border-color: var(--accent);
@@ -180,14 +191,6 @@ select {
   gap: 2px;
   padding-left: 10px;
   border-left: 1px solid var(--line);
-}
-
-/* The assay screens' buttons show only their icons where the top bar is narrow; their
-   names stay as labels and tooltips. */
-@media (max-width: 1440px) {
-  .topbar .topbar-label {
-    display: none;
-  }
 }
 
 .topbar-space,

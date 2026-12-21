@@ -11,7 +11,7 @@ import {
 } from "../engine/types";
 import { AutoPlate } from "../plot/AutoPlate";
 import { AxisPicker } from "../plot/AxisPicker";
-import { defaultAxes, scaleName } from "../plot/axes";
+import { chosenAxes, scaleName } from "../plot/axes";
 import { GateNamer } from "../plot/GateNamer";
 import { ToolIcon } from "../plot/icons";
 import type { HistogramY, PlotKind, Probe } from "../plot/paint";
@@ -87,17 +87,13 @@ type Loaded =
 
 function Plot({ sample }: { sample: SampleRow }) {
   const store = useStore();
-  const { workspace, view, picked, tree, samples, busy } = useAppState();
+  const { workspace, view, picked, tree, samples, busy, plot } = useAppState();
+  const { axes, kind, histogramY } = plot;
   // What can go on an axis: the file's parameters, then the compensated or
   // unmixed ones of the sample's matrix. The list is the sample's own.
   const [listed, setListed] = useState<{ sample: number; rows: ScaleRow[] } | null>(null);
-  // The axes are remembered per panel and by name, so stepping through a
-  // plate keeps them wherever the next sample has parameters of those names.
-  const [axes, setAxes] = useState<Record<string, [string, string]>>({});
   const [loaded, setLoaded] = useState<Loaded>({ state: "idle" });
   const [probe, setProbe] = useState<Probe | null>(null);
-  const [kind, setKind] = useState<PlotKind>("density");
-  const [histogramY, setHistogramY] = useState<HistogramY>("count");
   const [tool, setTool] = useState<Tool>("select");
   // A gate that has been drawn and waits for its name.
   const [pending, setPending] = useState<{ shape: Shape; anchor: { left: number; top: number } } | null>(null);
@@ -121,7 +117,9 @@ function Plot({ sample }: { sample: SampleRow }) {
     store.host
       .call<ScaleRow[]>("scales.list", { sample: sample.id })
       .then((rows) => {
-        if (!stale) setListed({ sample: sample.id, rows });
+        if (stale) return;
+        store.plotted(sample.id, rows);
+        setListed({ sample: sample.id, rows });
       })
       .catch((error: unknown) => {
         if (!stale) setLoaded({ state: "failed", message: errorMessage(error) });
@@ -136,14 +134,7 @@ function Plot({ sample }: { sample: SampleRow }) {
   // but nothing is asked of the engine with it.
   const parameters = listed?.rows ?? null;
   const known = listed !== null && listed.sample === sample.id;
-  const chosen = useMemo<[number, number] | null>(() => {
-    if (parameters === null || parameters.length === 0) return null;
-    const usual = defaultAxes(parameters);
-    const remembered = axes[sample.panel];
-    const at = (axis: 0 | 1): number =>
-      parameters.find((row) => row.name === remembered?.[axis])?.index ?? parameters[usual[axis]]?.index ?? 0;
-    return [at(0), at(1)];
-  }, [parameters, axes, sample.panel]);
+  const chosen = useMemo(() => chosenAxes(parameters ?? [], axes[sample.panel]), [parameters, axes, sample.panel]);
   const x = known ? chosen?.[0] : undefined;
   const y = known ? chosen?.[1] : undefined;
   // Dot, density and contour are drawn from one grid; a histogram is its own request.
@@ -181,15 +172,19 @@ function Plot({ sample }: { sample: SampleRow }) {
     if (chosen === null || parameters === null) return;
     const name = (at: number) => parameters.find((row) => row.index === at)?.name ?? "";
     const next: [string, string] = axis === 0 ? [name(index), name(chosen[1])] : [name(chosen[0]), name(index)];
-    setAxes((current) => ({ ...current, [sample.panel]: next }));
+    store.setAxes(sample.panel, next);
   };
 
   const chooseKind = (next: PlotKind) => {
-    setKind(next);
+    store.setPlot({ kind: next });
     setPicking(null);
-    if (!toolFits(tool, next)) setTool("select");
-    if (next === "histogram" && editing === 1) setEditing(null);
   };
+
+  // The plot type also changes from the gating tree: what does not fit the new one is put away.
+  useEffect(() => {
+    setTool((current) => (toolFits(current, kind) ? current : "select"));
+    if (kind === "histogram") setEditing((current) => (current === 1 ? null : current));
+  }, [kind]);
 
   const frame = loaded.state === "ready" ? loaded.frame : null;
   const header = frame?.header ?? null;
@@ -299,7 +294,7 @@ function Plot({ sample }: { sample: SampleRow }) {
         choices={HEIGHTS}
         chosen={histogramY}
         onChoose={(value) => {
-          setHistogramY(value);
+          store.setPlot({ histogramY: value });
           setPicking(null);
         }}
         onClose={closePicker}
@@ -351,7 +346,7 @@ function Plot({ sample }: { sample: SampleRow }) {
                     <select
                       aria-label="Histogram height"
                       value={histogramY}
-                      onChange={(event) => setHistogramY(event.target.value as HistogramY)}
+                      onChange={(event) => store.setPlot({ histogramY: event.target.value as HistogramY })}
                     >
                       {HEIGHTS.map((height) => (
                         <option key={height.value} value={height.value}>

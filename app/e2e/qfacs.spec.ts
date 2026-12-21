@@ -177,7 +177,8 @@ test("the qFACS screen finds the antigens per cell the plate was made with", asy
   await engine(page, "qfacs.set", { config });
   await page.goto("/");
 
-  await page.getByRole("button", { name: "qFACS", exact: true }).click();
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
+  await page.getByRole("menuitem", { name: "qFACS", exact: true }).click();
   await expect(page.getByRole("heading", { name: "qFACS: antigens per cell" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Made-up plate" })).toBeVisible();
   await expect(page.getByRole("gridcell")).toHaveCount(96);

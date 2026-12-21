@@ -33,7 +33,7 @@ test("a table is made, previewed and undone", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByText(FORTESSA).first()).toBeVisible();
 
-  await page.getByRole("button", { name: "Tables test" }).click();
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
   await page.getByRole("menuitem", { name: "Tables…" }).click();
   const dialog = page.getByRole("dialog", { name: "Tables" });
   await dialog.getByRole("button", { name: "New table" }).click();
@@ -69,7 +69,7 @@ test("a table is made, previewed and undone", async ({ page }) => {
   // Undo takes the formula column back.
   await page.keyboard.press("Escape");
   await page.keyboard.press("Control+z");
-  await page.getByRole("button", { name: "Tables test" }).click();
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
   await page.getByRole("menuitem", { name: "Tables…" }).click();
   await expect(dialog.getByRole("table", { name: "Columns" }).getByRole("row")).toHaveCount(3);
 });

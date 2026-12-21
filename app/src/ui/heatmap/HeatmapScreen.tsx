@@ -1,3 +1,4 @@
+import { BackIcon } from "../comp/icons";
 import { useEffect, useMemo } from "react";
 import type { StatName } from "../../engine/types";
 import { buildRamp, RAMP_STOPS, type ThemeName } from "../../plot/colormap";
@@ -80,6 +81,10 @@ export function HeatmapScreen() {
   return (
     <main className="heat-screen">
       <header className="heat-head">
+        <button type="button" className="button quiet" onClick={heat.hide}>
+          <BackIcon />
+          <span>Samples</span>
+        </button>
         <h1>Plate heat map</h1>
         <label className="heat-choice">
           <span>Samples</span>
