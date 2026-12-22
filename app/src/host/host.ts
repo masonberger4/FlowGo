@@ -8,6 +8,13 @@ export interface FileFilter {
   extensions: string[];
 }
 
+/** A newer FlowGo than the one running. */
+export interface Update {
+  version: string;
+  /** The size of its installer in bytes. */
+  size: number;
+}
+
 export interface Host {
   /** Which host this is, for the few places that need to know. */
   readonly kind: "tauri" | "dev";
@@ -34,4 +41,10 @@ export interface Host {
   onCloseRequested(handler: () => Promise<boolean>): () => void;
   /** Closes the window without asking again. */
   closeWindow(): void;
+  /** Looks for a newer FlowGo. Null when this is the latest. */
+  checkForUpdate(): Promise<Update | null>;
+  /** Downloads the version last found, and says how many bytes have arrived. */
+  downloadUpdate(onProgress: (received: number) => void): Promise<void>;
+  /** Starts the downloaded installer, which closes FlowGo and starts the new version. */
+  installUpdate(): Promise<void>;
 }

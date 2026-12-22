@@ -240,6 +240,27 @@ test("closing with changes not saved for FlowJo asks to save them first", async 
   await expect(ask).toBeHidden();
   await expect.poll(() => page.evaluate(() => (window as unknown as { flowgoClosed?: boolean }).flowgoClosed)).toBe(true);
 
+  // Installing an update closes FlowGo, so it asks the same, and Cancel installs nothing.
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows(page)).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as { flowgoUpdate: unknown }).flowgoUpdate = { version: "9.0.1", size: 1000 };
+  });
+  const installed = () =>
+    page.evaluate(() => (window as unknown as { flowgoInstalled?: boolean }).flowgoInstalled === true);
+  await status.getByRole("button", { name: /^v\d/ }).click();
+  await page.getByRole("button", { name: "Download" }).click();
+  await page.getByRole("button", { name: "Install and restart" }).click();
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  await expect(ask).toBeHidden();
+  expect(await installed()).toBe(false);
+  await status.getByRole("button", { name: "FlowGo 9.0.1 is ready to install" }).click();
+  await page.getByRole("button", { name: "Install and restart" }).click();
+  await ask.getByRole("button", { name: "Don't save" }).click();
+  await expect.poll(installed).toBe(true);
+  await page.getByRole("button", { name: "Redo" }).click();
+  await expect(rows(page)).toHaveCount(files.length);
+
   // Don't save closes as it is.
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(rows(page)).toHaveCount(0);

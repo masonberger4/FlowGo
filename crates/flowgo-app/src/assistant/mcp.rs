@@ -36,7 +36,7 @@ fn handle_one(session: &Session, message: Value) -> Option<Value> {
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "flowgo", "title": "FlowGo", "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": "flowgo", "title": "FlowGo", "version": session.config.version },
                 "instructions": "FlowGo's open workspace. Find sample ids with list_samples and parameter positions with sample_parameters. Edits show on screen and are in FlowGo's undo history. A held-back step needs the person's yes, then confirmed: true."
             }))
         }

@@ -199,6 +199,23 @@ test("the LEGENDplex screen finds the concentrations the plate was made with", a
   await page.getByText("Show concentrations below the LOD").click();
   await expect(undo).toHaveAttribute("title", /Show LEGENDplex values below the LOD/);
 
+  // Two edits made faster than the engine answers are both kept, in the order they were made.
+  let slow = true;
+  await page.route("**/api/call", async (route) => {
+    if (slow && route.request().postData()?.includes('"legendplex.set"')) {
+      slow = false;
+      await new Promise((done) => setTimeout(done, 700));
+    }
+    await route.continue();
+  });
+  await firstFigure.getByLabel(`${first} curve form`).selectOption("fivepl");
+  await page.getByText("Show concentrations below the LOD").click();
+  await expect(undo).toHaveAttribute("title", /Hide LEGENDplex values below the LOD/);
+  const stored = (await engine<{ config: { setup: { analytes: { name: string; model: string }[]; settings: { show_below_lod: boolean } } } }>(page, "legendplex.get")).config.setup;
+  expect(stored.analytes.find((analyte) => analyte.name === first)?.model).toBe("fivepl");
+  expect(stored.settings.show_below_lod).toBe(false);
+  await page.unroute("**/api/call");
+
   // Gating review: look at a well, drag an ID edge, save, stamp to every well, mark reviewed.
   const review = results.getByRole("region", { name: "Gating review" });
   const gated = review.getByRole("table", { name: "Gated wells" });

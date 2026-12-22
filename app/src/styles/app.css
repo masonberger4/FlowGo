@@ -756,8 +756,18 @@ kbd {
   outline-offset: 2px;
 }
 
-.version {
+.status-version {
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--text-faint);
+  font: inherit;
+  cursor: pointer;
+}
+
+.status-version:hover {
+  color: var(--text-soft);
+  text-decoration: underline;
 }
 
 .meter {
@@ -898,6 +908,17 @@ kbd {
   margin: 8px 0 14px;
   color: var(--text-soft);
   line-height: 1.45;
+}
+
+.close-dialog p.update-error {
+  color: var(--danger);
+}
+
+.update-progress {
+  display: block;
+  width: 100%;
+  margin: 0 0 14px;
+  accent-color: var(--accent);
 }
 
 .close-dialog-foot {

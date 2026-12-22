@@ -1,8 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import type { Host } from "./host";
+import type { Host, Update } from "./host";
 
 /** The host inside the app: the Tauri shell (app/src-tauri). */
 export function tauriHost(): Host {
@@ -54,6 +54,15 @@ export function tauriHost(): Host {
     },
     closeWindow() {
       void getCurrentWindow().destroy();
+    },
+    checkForUpdate() {
+      return invoke<Update | null>("update_check");
+    },
+    downloadUpdate(onProgress) {
+      return invoke<void>("update_download", { progress: new Channel<number>(onProgress) });
+    },
+    installUpdate() {
+      return invoke<void>("update_install");
     },
   };
 }

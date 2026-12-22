@@ -5,7 +5,7 @@
 - flowgo-desktop is a stub on systems other than Windows, so `cargo test --workspace` on Linux needs no web view. The real shell builds on Linux with `RUSTFLAGS="--cfg flowgo_shell"` (app/README.md).
 - Test host: `cargo run -p flowgo-app --example devhost -- --ui app/dist --data DIR [--port 4317]` serves the built interface against the real engine in a browser. It answers POST /api/call only with the header x-flowgo-dev; the body is {"command", "args"}.
 - In app/: `npm ci`; `npm run build` (type-check, builds app/dist); `npm test`; `npm run e2e` (starts the test host itself); `npm run tauri build` (Windows).
-- The Windows CI job uploads the installer as artifact FlowGo-windows-installer (kept 30 days). The installer has been run on Windows.
+- The Windows CI job uploads the installer as artifact FlowGo-windows-installer (kept 30 days); merged ones are published as releases ([app-updates](app-updates.md)). The installer has been run on Windows.
 
 ## Defaults, none a settled decision
 - Density plots in one hue (teal) from light to dark, not a rainbow; light and dark themes that follow the system.

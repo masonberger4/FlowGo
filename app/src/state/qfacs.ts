@@ -3,6 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 import { errorMessage, type WorkspaceState } from "../engine/types";
+import { EditQueue } from "./editQueue";
 import type { Store } from "./store";
 
 // ---- what the engine sends (crates/flowgo-qfacs, crates/flowgo-app/src/qfacs.rs) ----
@@ -238,6 +239,9 @@ export class QfacsStore {
   private state: QfacsState = START;
   private listeners = new Set<() => void>();
   private asked = 0;
+  private edits = new EditQueue();
+  /** An edit was stored since the analysis last followed the setup. */
+  private changed = false;
 
   constructor(readonly main: Store) {}
 
@@ -275,7 +279,8 @@ export class QfacsStore {
           .call<GroupChoice[]>("groups.list")
           .catch(() => [] as GroupChoice[]),
       ]);
-      if (asked !== this.asked) return;
+      // An edit on its way is newer than what was read, and shows its own answer.
+      if (asked !== this.asked || this.edits.waiting) return;
       const before = this.state.view === null ? null : JSON.stringify(this.state.view.config);
       this.adopt(view);
       this.set({ groups, problem: null });
@@ -327,13 +332,20 @@ export class QfacsStore {
 
   /** Stores a changed setup, as one step of undo, and runs the analysis again. */
   change = async (config: QfacsConfig, label: string): Promise<void> => {
-    const view = await this.main.command<QfacsView & { state: WorkspaceState }>(
-      "qfacs.set",
-      { config, label },
+    // Shown at once, so that the next edit is made on top of this one.
+    const shown = this.state.view;
+    if (shown !== null) this.adopt({ ...shown, config });
+    const view = await this.edits.add(() =>
+      this.main.command<QfacsView & { state: WorkspaceState }>("qfacs.set", { config, label }),
     );
-    if (view === null) return;
-    this.adopt(view);
-    if (view.done && this.state.run !== null) await this.runAnalysis();
+    if (view?.done) this.changed = true;
+    // The last edit has the earlier ones in it, so its answer is the one to show.
+    if (this.edits.waiting) return;
+    const changed = this.changed;
+    this.changed = false;
+    if (view === null) await this.load();
+    else this.adopt(view);
+    if (changed && this.state.run !== null) await this.runAnalysis();
   };
 
   runAnalysis = async (): Promise<void> => {

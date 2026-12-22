@@ -650,7 +650,7 @@ impl Session {
             })
             .collect();
         let info = ReportInfo {
-            program: format!("FlowGo {}", env!("CARGO_PKG_VERSION")),
+            program: format!("FlowGo {}", self.config.version),
             created: utc_now(),
             source: if config.source.is_empty() {
                 workspace

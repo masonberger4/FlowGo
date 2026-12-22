@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -246,32 +247,36 @@ fn a_run_stops_when_asked() {
         "hang",
         r#"{"name":"Hang","runtime":"python","entry":"hang.py","outputs":[{"name":"Out"}]}"#,
         "hang.py",
-        "import time\ntime.sleep(60)\n",
+        "import time\nprint('progress 1 2', flush=True)\ntime.sleep(60)\n",
     );
     let plugin = find(&root, "hang").unwrap();
     let cancel = AtomicBool::new(false);
-    let control = quiet(&cancel);
-    let started = Instant::now();
-    let error = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(300));
-            cancel.store(true, Ordering::Relaxed);
-        });
-        run(
-            &plugin,
-            Input {
-                names: &names(&["A"]),
-                values: &[1.0],
-            },
-            &BTreeMap::new(),
-            1,
-            &root.join("work"),
-            &control,
-        )
-        .unwrap_err()
-    });
+    // Asks once the plugin is running, and counts from there: finding and
+    // starting Python has taken over 20 s on a fresh Windows CI machine.
+    let asked = OnceLock::new();
+    let stop = |_: u64, _: u64| {
+        asked.get_or_init(Instant::now);
+        cancel.store(true, Ordering::Relaxed);
+    };
+    let control = Control {
+        cancel: &cancel,
+        progress: &stop,
+    };
+    let error = run(
+        &plugin,
+        Input {
+            names: &names(&["A"]),
+            values: &[1.0],
+        },
+        &BTreeMap::new(),
+        1,
+        &root.join("work"),
+        &control,
+    )
+    .unwrap_err();
     assert!(matches!(error, PluginError::Cancelled), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(20));
+    let asked = asked.get().expect("the plugin reported progress");
+    assert!(asked.elapsed() < Duration::from_secs(20));
 }
 
 #[test]

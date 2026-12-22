@@ -17,4 +17,5 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `app-panels.md`: gating tree and statistics panels
 - `app-save-bisector.md`: save prompt and bisector gate
 - `app-branding.md`: logos
+- `app-updates.md`: update check, versions and releases
 - `lessons-app-tests.md`: traps in the interface code

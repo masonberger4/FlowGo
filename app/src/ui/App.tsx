@@ -31,6 +31,7 @@ import { StatsPanel } from "./StatsPanel";
 import { StatusBar } from "./StatusBar";
 import { Toasts } from "./Toasts";
 import { TopBar } from "./TopBar";
+import { Updates } from "./Updates";
 import { Welcome } from "./Welcome";
 
 export function App() {
@@ -117,6 +118,7 @@ export function App() {
       {workspace.open && shortcuts && <Shortcuts onClose={closeShortcuts} />}
       <AssistantPanel />
       <Toasts />
+      <Updates />
       <SaveOnClose />
       {dropping && (
         <div className="drop-veil">

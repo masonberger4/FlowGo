@@ -11,6 +11,8 @@
 
 #[cfg(any(windows, flowgo_shell))]
 mod shell;
+#[cfg(any(windows, flowgo_shell))]
+mod update;
 
 fn main() -> std::process::ExitCode {
     #[cfg(any(windows, flowgo_shell))]

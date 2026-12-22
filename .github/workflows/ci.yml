@@ -71,6 +71,13 @@ jobs:
     name: Test and build the app (Windows)
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      # Every run of this workflow has a higher number than the one before,
+      # so a later installer always has a higher version. The numbers start
+      # again if this file is renamed: raise 0.1 then.
+      FLOWGO_VERSION: 0.1.${{ github.run_number }}
+    outputs:
+      version: ${{ env.FLOWGO_VERSION }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install || rustup show
@@ -96,15 +103,46 @@ jobs:
       - name: Build the installer
         shell: pwsh
         run: |
+          $version = Join-Path $env:RUNNER_TEMP 'version.conf.json'
+          @{ version = $env:FLOWGO_VERSION } | ConvertTo-Json | Set-Content $version
+          $configs = @('--config', $version)
           if ((Get-Date).ToUniversalTime().Month -eq 12) {
-            npx tauri build --config src-tauri/tauri.holiday.conf.json
-          } else {
-            npx tauri build
+            $configs += @('--config', 'src-tauri/tauri.holiday.conf.json')
           }
+          npx tauri build @configs
         working-directory: app
+      # Runs the installer over a running FlowGo as the app does to update
+      # itself: FlowGo must close and start again.
+      - name: Update a running FlowGo
+        shell: pwsh
+        run: tools/check-update.ps1 "target/release/bundle/nsis/FlowGo_${env:FLOWGO_VERSION}_x64-setup.exe"
       - uses: actions/upload-artifact@v7
         with:
           name: FlowGo-windows-installer
-          path: target/release/bundle/nsis/*.exe
+          path: target/release/bundle/nsis/FlowGo_${{ env.FLOWGO_VERSION }}_x64-setup.exe
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    # Publishes what was merged, which is where the app looks for updates
+    # (crates/flowgo-update).
+    name: Publish the installer
+    needs: [linux, interface, windows]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.windows.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The last release's tag, to see what changed since.
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: FlowGo-windows-installer
+          path: installer
+      - run: tools/publish-release.sh "installer/FlowGo_${VERSION}_x64-setup.exe" "$VERSION"
