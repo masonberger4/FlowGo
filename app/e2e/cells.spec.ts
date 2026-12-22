@@ -91,7 +91,8 @@ test("the cell images of a population are shown page by page", async ({ page }) 
 
   page.once("dialog", (dialog) => void dialog.accept(images));
   await page.getByRole("treeitem").first().click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Show cell images…" }).click();
+  await page.getByRole("menuitem", { name: "Analyze" }).click();
+  await page.getByRole("menuitem", { name: "Cell images…" }).click();
 
   const sheet = page.getByRole("dialog", { name: "Cell images" });
   await expect(sheet).toBeVisible();

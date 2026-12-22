@@ -319,6 +319,26 @@
   min-width: 250px;
   width: max-content;
   max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+}
+
+.menu-group .icon {
+  color: var(--text-soft);
+  transition: transform 90ms ease-out;
+}
+
+.menu-group.open {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.menu-group.open .icon {
+  transform: rotate(90deg);
+}
+
+.menu-sub .menu-item {
+  padding-left: 24px;
 }
 
 .menu-list.popup .menu-label {

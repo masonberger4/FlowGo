@@ -25,32 +25,57 @@ export function TopBar() {
       <Menu
         label={workspace.name ?? "No workspace"}
         items={[
-          { label: "New workspace…", hint: "Ctrl+N", run: () => void store.newWorkspace() },
-          { label: "Open workspace…", hint: "Ctrl+O", run: () => void store.openWorkspace() },
-          { label: "New workspace from template…", disabled: working, run: () => void newFromTemplate(store) },
-          { label: "Save as template…", disabled: !workspace.open || working, run: () => void saveTemplate(store) },
-          { label: "Close workspace", disabled: !workspace.open, run: () => void store.closeWorkspace() },
-          { label: "Open FlowJo workspace…", run: () => void flowjo.open() },
-          { label: "Save for FlowJo…", disabled: !workspace.open || working, run: () => void flowjo.save() },
           {
-            label: "Derived parameters…",
-            disabled: !workspace.open || working,
-            run: () => derivedStore(store).show(),
+            heading: "Workspace",
+            items: [
+              { label: "New…", hint: "Ctrl+N", run: () => void store.newWorkspace() },
+              { label: "Open…", hint: "Ctrl+O", run: () => void store.openWorkspace() },
+              { label: "Close", disabled: !workspace.open, run: () => void store.closeWorkspace() },
+            ],
           },
           {
-            label: "Keywords…",
-            disabled: !workspace.open || working || focus === null,
-            run: () => keywordsStore(store).show(),
+            heading: "FlowJo",
+            items: [
+              { label: "Open FlowJo workspace…", run: () => void flowjo.open() },
+              { label: "Save for FlowJo…", disabled: !workspace.open || working, run: () => void flowjo.save() },
+            ],
           },
           {
-            label: "Import Gating-ML gates…",
-            disabled: !workspace.open || working || (focus === null && selected.size === 0),
-            run: () => void importGatingMl(store),
+            heading: "Sample data",
+            items: [
+              {
+                label: "Derived parameters…",
+                disabled: !workspace.open || working,
+                run: () => derivedStore(store).show(),
+              },
+              {
+                label: "Keywords…",
+                disabled: !workspace.open || working || focus === null,
+                run: () => keywordsStore(store).show(),
+              },
+            ],
           },
           {
-            label: "Export gates as Gating-ML…",
-            disabled: !workspace.open || working || focus === null,
-            run: () => void exportGatingMl(store),
+            heading: "Templates",
+            items: [
+              { label: "New workspace from template…", disabled: working, run: () => void newFromTemplate(store) },
+              { label: "Save as template…", disabled: !workspace.open || working, run: () => void saveTemplate(store) },
+            ],
+          },
+          {
+            heading: "Gating-ML",
+            items: [
+              {
+                label: "Import gates…",
+                disabled: !workspace.open || working || (focus === null && selected.size === 0),
+                run: () => void importGatingMl(store),
+              },
+              {
+                label: "Export gates…",
+                disabled: !workspace.open || working || focus === null,
+                run: () => void exportGatingMl(store),
+              },
+            ],
           },
         ]}
       />

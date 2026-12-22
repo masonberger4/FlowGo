@@ -36,6 +36,7 @@ test("t-SNE and FlowSOM runs add parameters to the sample", async ({ page }) => 
   await expect(page.getByRole("tree")).toHaveAttribute("aria-busy", "false");
 
   await page.getByRole("treeitem").first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Analyze" }).click();
   await page.getByRole("menuitem", { name: "t-SNE…" }).click();
   const sheet = page.getByRole("dialog", { name: "High-dimensional analysis" });
   await expect(sheet).toBeVisible();
@@ -114,6 +115,7 @@ test("a Python plugin runs in its own process and adds its parameters", async ({
   await page.getByRole("option", { name: /A01-Sample_001/ }).click();
   await expect(page.getByRole("tree")).toHaveAttribute("aria-busy", "false");
   await page.getByRole("treeitem").first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Analyze" }).click();
   await page.getByRole("menuitem", { name: "Plugins…" }).click();
   const sheet = page.getByRole("dialog", { name: "High-dimensional analysis" });
   await expect(sheet.getByRole("radio", { name: "Plugin" })).toBeChecked();

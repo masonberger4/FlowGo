@@ -113,7 +113,7 @@ test("builds a matrix from picked controls and applies it as one step of undo", 
   // From the top bar, which works whether or not a workspace is open already.
   answerPrompt(page, workspace);
   await page.locator(".topbar .menu").first().getByRole("button").first().click();
-  await page.getByRole("menuitem", { name: "New workspace…" }).click();
+  await page.getByRole("menuitem", { name: "New…" }).click();
   await expect(page.getByText("No samples yet")).toBeVisible();
   answerPrompt(page, data);
   await page.getByRole("button", { name: "Add a folder" }).click();
@@ -228,6 +228,6 @@ test("unmixes with autofluorescence from a stored matrix's controls", async ({ p
   await page.getByRole("button", { name: "Samples", exact: true }).click();
   await expect(page.locator(".sample-row")).toHaveCount(5);
   await page.getByRole("button", { name: "Compensation test" }).click();
-  await page.getByRole("menuitem", { name: "Close workspace" }).click();
+  await page.getByRole("menuitem", { name: "Close" }).click();
   await expect(page.getByRole("heading", { name: "FlowGo" })).toBeVisible();
 });

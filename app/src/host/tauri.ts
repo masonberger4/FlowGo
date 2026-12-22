@@ -27,6 +27,9 @@ export function tauriHost(): Host {
     async pickSavePath({ title, defaultName, filters }) {
       return save({ title, defaultPath: defaultName, filters });
     },
+    showInFolder(path) {
+      return invoke<void>("show_in_folder", { path });
+    },
     onDrop(handler, onHover) {
       const stop = getCurrentWebview().onDragDropEvent((event) => {
         const drop = event.payload;

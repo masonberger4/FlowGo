@@ -21,6 +21,8 @@ export interface Host {
   pickFolder(options: { title: string }): Promise<string | null>;
   /** Asks where to save a new file. Null when the person cancels. */
   pickSavePath(options: { title: string; defaultName: string; filters: FileFilter[] }): Promise<string | null>;
+  /** Shows a file in the system's file manager. */
+  showInFolder(path: string): Promise<void>;
   /** Calls back with the paths of files and folders dropped on the window. */
   onDrop(handler: (paths: string[]) => void, onHover: (over: boolean) => void): () => void;
   /** Sets the window's title. */

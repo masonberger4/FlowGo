@@ -5,19 +5,19 @@ import { type PopupItem, PopupMenu } from "../PopupMenu";
 import "../../styles/groups.css";
 
 /** The form under the list: a new group, or a new name for one. */
-type Form = { mode: "create" } | { mode: "rename"; group: GroupRow };
+export type GroupsForm = { mode: "create"; withSelected: boolean } | { mode: "rename"; group: GroupRow };
 
 /**
  * The workspace's groups, above the sample list. A click on a group narrows
  * the sample list to it; its menu puts samples in, takes them out, and
- * applies the gates of the sample in focus to the whole group.
+ * applies the gates of the sample in focus to the whole group. The sample
+ * list holds the form, since a sample's own menu opens it too.
  */
-export function GroupsPanel() {
+export function GroupsPanel({ form, setForm }: { form: GroupsForm | null; setForm: (form: GroupsForm | null) => void }) {
   const main = useStore();
   const store = groupStore(main);
   const { groups, active } = useGroupState(store);
   const { samples, selected, focus, tree } = useAppState();
-  const [form, setForm] = useState<Form | null>(null);
   const [menu, setMenu] = useState<{ group: GroupRow; x: number; y: number } | null>(null);
 
   const items = (group: GroupRow): PopupItem[] => [
@@ -51,7 +51,7 @@ export function GroupsPanel() {
     <div className="groups">
       <div className="groups-head">
         <h3>Groups</h3>
-        <button type="button" className="link" onClick={() => setForm(form?.mode === "create" ? null : { mode: "create" })}>
+        <button type="button" className="link" onClick={() => setForm(form?.mode === "create" ? null : { mode: "create", withSelected: false })}>
           New group
         </button>
       </div>
@@ -90,14 +90,14 @@ export function GroupsPanel() {
           </button>
         ))}
       </div>
-      {form?.mode === "create" && <CreateForm onDone={() => setForm(null)} />}
+      {form?.mode === "create" && <CreateForm key={String(form.withSelected)} startWithSelected={form.withSelected} onDone={() => setForm(null)} />}
       {form?.mode === "rename" && <RenameForm key={form.group.id} group={form.group} onDone={() => setForm(null)} />}
       {menu !== null && <PopupMenu x={menu.x} y={menu.y} label={`Group ${menu.group.name}`} items={items(menu.group)} onClose={() => setMenu(null)} />}
     </div>
   );
 }
 
-function CreateForm({ onDone }: { onDone: () => void }) {
+function CreateForm({ startWithSelected, onDone }: { startWithSelected: boolean; onDone: () => void }) {
   const main = useStore();
   const store = groupStore(main);
   const { selected } = useAppState();
@@ -107,7 +107,7 @@ function CreateForm({ onDone }: { onDone: () => void }) {
   const [test, setTest] = useState<Test>("contains");
   const [value, setValue] = useState("");
   const [live, setLive] = useState(true);
-  const [withSelected, setWithSelected] = useState(false);
+  const [withSelected, setWithSelected] = useState(startWithSelected);
 
   useEffect(() => {
     let wanted = true;
