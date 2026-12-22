@@ -131,6 +131,16 @@ only when it is scrolled near, four plots at a time, on a coarser grid
 (`bins` of `plot.frame`), and has a canvas only while it is near. Tests:
 `tests/steps.test.ts` and `e2e/tiles.spec.ts`.
 
+The **Compare** list of One plot chooses a control (`plot.control` in the
+store): its events lie in grey behind the sample's, or its histogram behind
+the sample's, and the line under the plot gives both percents of the picked
+gate. `src/ui/Compare.tsx` asks `plot.frame` for the sample in focus with
+`control` naming the other sample. The engine then counts the control's events
+on the scales and in the gates of the sample in focus, whatever gates and
+scales the control has of its own, and finds the parameters by name. The
+choice stays while stepping through samples, and nothing is drawn while the
+control itself is in focus. Test: `e2e/compare.spec.ts`.
+
 The **Fit** size of All wells makes the plots as large as the panel has room
 for (`fitSize`), so a 96-well plate shows without scrolling. Plots that come
 out small have no heading, percent or sentence; hovering gives the well's

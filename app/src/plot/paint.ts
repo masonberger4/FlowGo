@@ -23,6 +23,8 @@ export interface PaintOptions {
   contourStep?: number;
   /** False leaves the axis titles out, for a surface that shows them as buttons. */
   titles?: boolean;
+  /** Another sample's counts on the same axes, painted in grey under the plot's own. */
+  behind?: PlotFrame | null;
   /** A small plot among many: thin margins, and ticks without numbers or titles. */
   compact?: boolean;
 }
@@ -35,6 +37,8 @@ export interface PlotTheme {
   inkStrong: string;
   /** Lines across the plot at labelled ticks. */
   grid: string;
+  /** What lies behind the plot for comparison. */
+  behind: string;
   /** 256 colours, four bytes each. */
   ramp: Uint8ClampedArray;
   font: string;
@@ -220,6 +224,9 @@ function densityImage(frame: GridFrame, ramp: Uint8ClampedArray): ImageData {
   return image;
 }
 
+/** A ramp whose first colour is opaque. */
+const SOLID = new Uint8ClampedArray(1024).fill(255);
+
 /** Every occupied bin in one colour. `keep` leaves out the bins it answers false for. */
 function dotImage(
   frame: GridFrame,
@@ -242,6 +249,23 @@ function dotImage(
     }
   }
   return image;
+}
+
+/** Paints every occupied bin of a grid in one CSS colour. */
+function paintBehind(context: CanvasRenderingContext2D, rect: PlotRect, frame: GridFrame, colour: string): void {
+  const [columns, rows] = frame.header.bins;
+  const stencil = document.createElement("canvas");
+  stencil.width = columns;
+  stencil.height = rows;
+  const inner = stencil.getContext("2d");
+  if (inner === null) return;
+  // Any opaque colour does for the shape: the fill then takes its place.
+  inner.putImageData(dotImage(frame, SOLID, 0), 0, 0);
+  inner.globalCompositeOperation = "source-in";
+  inner.fillStyle = colour;
+  inner.fillRect(0, 0, columns, rows);
+  context.imageSmoothingEnabled = false;
+  context.drawImage(stencil, rect.left, rect.top, rect.width, rect.height);
 }
 
 /** A fill that deepens with each contour crossed. */
@@ -339,9 +363,21 @@ function countLabel(value: number): string {
     : value.toLocaleString("en-US", { maximumFractionDigits: 2 });
 }
 
+/**
+ * The count at the top of a histogram's axis, less the headroom. With another
+ * sample behind it is the taller of the two, so that neither is cut off.
+ */
+function tallest(frame: HistogramFrame, behind: HistogramFrame | null): number {
+  return Math.max(smoothedRow(frame).peak, behind === null ? 0 : smoothedRow(behind).peak);
+}
+
 /** The axis a histogram's heights are read against. */
-export function histogramAxis(frame: HistogramFrame, mode: HistogramY): { title: string; ticks: Tick[] } {
-  const { peak } = smoothedRow(frame);
+export function histogramAxis(
+  frame: HistogramFrame,
+  mode: HistogramY,
+  behind: HistogramFrame | null = null,
+): { title: string; ticks: Tick[] } {
+  const peak = tallest(frame, behind);
   if (mode === "peak" || peak <= 0) {
     const ticks = [0, 20, 40, 60, 80, 100].map((value) => ({ at: value / 100 / HEADROOM, label: String(value) }));
     return { title: mode === "peak" ? "% of peak" : "Count", ticks };
@@ -358,8 +394,16 @@ export function histogramHeight(frame: HistogramFrame, fx: number): number {
   return (values[bin] as number) / (peak * HEADROOM);
 }
 
-function paintHistogram(context: CanvasRenderingContext2D, rect: PlotRect, frame: HistogramFrame, theme: PlotTheme): void {
-  const { values, peak } = smoothedRow(frame);
+/** Paints a histogram whose axis ends at `peak` and the headroom. One that lies behind is grey. */
+function paintHistogram(
+  context: CanvasRenderingContext2D,
+  rect: PlotRect,
+  frame: HistogramFrame,
+  peak: number,
+  theme: PlotTheme,
+  behind = false,
+): void {
+  const { values } = smoothedRow(frame);
   if (peak <= 0) return;
   const bottom = rect.top + rect.height;
   const right = rect.left + rect.width;
@@ -375,11 +419,11 @@ function paintHistogram(context: CanvasRenderingContext2D, rect: PlotRect, frame
   area.lineTo(rect.left, bottom);
   area.closePath();
   context.save();
-  context.globalAlpha = 0.42;
-  context.fillStyle = rampColour(theme.ramp, 120);
+  context.globalAlpha = behind ? 0.3 : 0.42;
+  context.fillStyle = behind ? theme.behind : rampColour(theme.ramp, 120);
   context.fill(area);
   context.restore();
-  context.strokeStyle = rampColour(theme.ramp, 215);
+  context.strokeStyle = behind ? theme.behind : rampColour(theme.ramp, 215);
   context.lineWidth = 1.5;
   context.lineJoin = "round";
   context.stroke(outline);
@@ -394,13 +438,14 @@ function crisp(value: number): number {
 export function plotAxes(
   frame: PlotFrame,
   histogramY: HistogramY,
+  behind: PlotFrame | null = null,
 ): { x: { title: string; ticks: Tick[] }; y: { title: string; ticks: Tick[] } } {
   return {
     x: { title: axisTitle(frame.header.x), ticks: frame.header.x.ticks },
     y:
       frame.header.kind === "grid"
         ? { title: axisTitle(frame.header.y), ticks: frame.header.y.ticks }
-        : histogramAxis(frame as HistogramFrame, histogramY),
+        : histogramAxis(frame as HistogramFrame, histogramY, behind?.header.kind === "histogram" ? (behind as HistogramFrame) : null),
   };
 }
 
@@ -417,7 +462,9 @@ export function paintPlot(
   options: PaintOptions,
 ): void {
   const rect = plotRect(width, height, options.compact);
-  const { x, y } = plotAxes(frame, options.histogramY);
+  // What lies behind must be the same kind of plot.
+  const behind = options.behind?.header.kind === frame.header.kind ? options.behind : null;
+  const { x, y } = plotAxes(frame, options.histogramY, behind);
   const right = rect.left + rect.width;
   const bottom = rect.top + rect.height;
 
@@ -442,10 +489,17 @@ export function paintPlot(
   }
   context.stroke();
 
+  if (behind !== null && behind.header.kind === "grid") paintBehind(context, rect, behind as GridFrame, theme.behind);
+
   // The data. A grid is drawn as an image stretched over the rectangle,
   // with hard edges so a bin looks like a bin.
   if (frame.header.kind === "histogram") {
-    paintHistogram(context, rect, frame as HistogramFrame, theme);
+    const front = frame as HistogramFrame;
+    const back = behind as HistogramFrame | null;
+    // As percent of peak each is measured by its own tallest bin.
+    const shared = options.histogramY === "count" ? tallest(front, back) : null;
+    if (back !== null) paintHistogram(context, rect, back, shared ?? smoothedRow(back).peak, theme, true);
+    paintHistogram(context, rect, front, shared ?? smoothedRow(front).peak, theme);
   } else if (options.kind === "contour") {
     paintContours(context, rect, frame as GridFrame, theme, options.contourStep ?? 0.1);
   } else if (options.kind === "dot") {

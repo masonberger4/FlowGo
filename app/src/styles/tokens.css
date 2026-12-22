@@ -32,6 +32,7 @@
   --plot-surface: #ffffff;
   --plot-ink: #5b6975;
   --plot-grid: #eef1f4;
+  --plot-behind: #b4bcc4;
   --plot-crosshair: rgb(20 33 43 / 55%);
 }
 
@@ -60,6 +61,7 @@
     --plot-surface: #10171c;
     --plot-ink: #93a2ae;
     --plot-grid: #1a242c;
+    --plot-behind: #6b7883;
     --plot-crosshair: rgb(231 238 242 / 60%);
   }
 }

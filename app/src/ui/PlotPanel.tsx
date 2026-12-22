@@ -20,6 +20,7 @@ import { editsOf, freshName, type PlotAxes, type PlotGate, plotGates, type Shape
 import { parameterSections, stainOf } from "../state/markers";
 import { type PlotMode, type TileSize, useAppState, useStore } from "../state/store";
 import { childrenOf, lineage, pathOf } from "../state/tree";
+import { CompareLegend, CompareSelect, useControl } from "./Compare";
 import { TOOLS } from "./gateTools";
 import { plainKey } from "./keys";
 import { MovedGate, useMovedGate } from "./MovedGate";
@@ -189,6 +190,7 @@ function Plot({ sample }: { sample: SampleRow }) {
 
   const frame = loaded.state === "ready" ? loaded.frame : null;
   const header = frame?.header ?? null;
+  const control = useControl(sample, frame, mode === "one" && !sample.missing ? x : undefined, single ? null : y, view);
   const plotAxes = useMemo<PlotAxes | null>(
     () => (header === null ? null : { x: header.x, y: header.kind === "grid" ? header.y : null }),
     [header],
@@ -526,6 +528,7 @@ function Plot({ sample }: { sample: SampleRow }) {
             </option>
           ))}
         </select>
+        {mode === "one" && <CompareSelect sample={sample} />}
       </div>
       {mode === "path" && <GatingPath sample={sample} />}
       {mode === "wells" && chosen !== null && parameters !== null && (
@@ -569,6 +572,7 @@ function Plot({ sample }: { sample: SampleRow }) {
           <div className="plot-body" data-frame-ms={loaded.state === "ready" ? loaded.ms.toFixed(1) : undefined}>
             <PlotSurface
               frame={frame}
+              behind={control?.frame}
               kind={kind}
               histogramY={histogramY}
               gates={gates}
@@ -633,6 +637,7 @@ function Plot({ sample }: { sample: SampleRow }) {
             ) : (
               header !== null && tool !== "select" && activeTool !== undefined && <span className="plot-hint">{activeTool.hint}</span>
             )}
+            {control !== null && <CompareLegend sample={sample} control={control} />}
           </div>
         </>
       )}
