@@ -17,6 +17,7 @@ import type { HistogramY, PlotKind, Probe } from "../plot/paint";
 import { PlotSurface, type Tool } from "../plot/PlotSurface";
 import { ScaleEditor } from "../plot/ScaleEditor";
 import { editsOf, freshName, type PlotAxes, type PlotGate, plotGates, type Shape, shapeOf, specOf } from "../plot/shapes";
+import { parameterSections, stainOf } from "../state/markers";
 import { type PlotMode, type TileSize, useAppState, useStore } from "../state/store";
 import { childrenOf, lineage, pathOf } from "../state/tree";
 import { GatingPath, WellPlots } from "./MultiPlots";
@@ -61,6 +62,8 @@ const HEIGHTS: { value: HistogramY; title: string }[] = [
   { value: "peak", title: "% of peak" },
 ];
 
+const HEIGHT_SECTIONS = [{ choices: HEIGHTS }];
+
 /** One plot, or several at once. */
 const MODES: { mode: PlotMode; name: string; hint: string }[] = [
   { mode: "one", name: "One plot", hint: "One plot, to draw and change gates on" },
@@ -98,10 +101,9 @@ function Plot({ sample }: { sample: SampleRow }) {
   const [tool, setTool] = useState<Tool>("select");
   // A gate that has been drawn and waits for its name.
   const [pending, setPending] = useState<{ shape: Shape; anchor: { left: number; top: number } } | null>(null);
-  // The axis whose scale editor is open: 0 for x, 1 for y.
-  const [editing, setEditing] = useState<0 | 1 | null>(null);
-  // The axis whose title was clicked, and has its list of choices open.
-  const [picking, setPicking] = useState<0 | 1 | null>(null);
+  // What a click on an axis title has opened: the list of what the axis (0
+  // for x, 1 for y) can show, or from there the editor of its scale.
+  const [opened, setOpened] = useState<{ axis: 0 | 1; what: "list" | "scale" } | null>(null);
   // The auto gate tool's outline around what is under the pointer, with what it holds.
   const [candidate, setCandidate] = useState<{ shape: Shape; inside: number; of: number } | null>(null);
   // The point to ask about next, whether a question is on its way, and the plot the answers are for.
@@ -179,21 +181,20 @@ function Plot({ sample }: { sample: SampleRow }) {
   const chooseMode = (next: PlotMode) => {
     store.setPlot({ mode: next });
     setPending(null);
-    setEditing(null);
-    setPicking(null);
+    setOpened(null);
     setPlating(false);
     setTool("select");
   };
 
   const chooseKind = (next: PlotKind) => {
     store.setPlot({ kind: next });
-    setPicking(null);
+    setOpened(null);
   };
 
   // The plot type also changes from the gating tree: what does not fit the new one is put away.
   useEffect(() => {
     setTool((current) => (toolFits(current, kind) ? current : "select"));
-    if (kind === "histogram") setEditing((current) => (current === 1 ? null : current));
+    if (kind === "histogram") setOpened((current) => (current?.axis === 1 ? null : current));
   }, [kind]);
 
   const frame = loaded.state === "ready" ? loaded.frame : null;
@@ -289,38 +290,98 @@ function Plot({ sample }: { sample: SampleRow }) {
     return freshName(base, taken);
   };
 
-  const closeEditor = useCallback(() => setEditing(null), []);
-  const closePicker = useCallback(() => setPicking(null), []);
-  const choices = useMemo(
-    () => (parameters ?? []).map((parameter) => ({ value: parameter.index, title: parameterTitle(parameter) })),
+  const closeAxis = useCallback(() => setOpened(null), []);
+  const sections = useMemo(
+    () =>
+      parameterSections(parameters ?? []).map((section) => ({
+        title: section.title,
+        folded: section.folded,
+        choices: section.rows.map((row) => {
+          const stain = stainOf(row);
+          const title = parameterTitle(row);
+          return stain === null ? { value: row.index, title } : { value: row.index, title, name: stain, detail: row.name };
+        }),
+      })),
     [parameters],
   );
-  // What a click on an axis title opens: the parameters, or under a
-  // histogram's y axis the two ways to read its height.
-  const picker =
-    picking === null || chosen === null ? null : picking === 1 && single ? (
+  const axisOf = (side: 0 | 1) => (plotAxes === null ? null : side === 0 ? plotAxes.x : plotAxes.y);
+  const toggleAxis = (axis: 0 | 1) => setOpened(opened?.axis === axis ? null : { axis, what: "list" });
+
+  const axisPopup = () => {
+    if (opened === null || chosen === null) return null;
+    const side = opened.axis;
+    const name = side === 0 ? "X" : "Y";
+    const axis = axisOf(side);
+    if (side === 1 && single) {
+      return (
+        <AxisPicker
+          key="height"
+          label="Histogram height"
+          sections={HEIGHT_SECTIONS}
+          chosen={histogramY}
+          onChoose={(value) => {
+            store.setPlot({ histogramY: value });
+            setOpened(null);
+          }}
+          onClose={closeAxis}
+        />
+      );
+    }
+    if (opened.what === "scale" && axis !== null) {
+      return (
+        <ScaleEditor
+          key={`scale ${name}`}
+          side={name}
+          axis={axis}
+          onApply={(scale, all) => void store.setScale(axis.index, scale, all)}
+          shown={`${sample.id}|${view}`}
+          onFit={(type) =>
+            store.host.call<ScaleSpec>("scales.fit", { sample: sample.id, parameter: axis.index, type, population: view })
+          }
+          onClose={closeAxis}
+        />
+      );
+    }
+    return (
       <AxisPicker
-        label="Histogram height"
-        choices={HEIGHTS}
-        chosen={histogramY}
-        onChoose={(value) => {
-          store.setPlot({ histogramY: value });
-          setPicking(null);
-        }}
-        onClose={closePicker}
-      />
-    ) : (
-      <AxisPicker
-        label={`${picking === 0 ? "X" : "Y"} axis parameter`}
-        choices={choices}
-        chosen={chosen[picking]}
+        key={`list ${name}`}
+        label={`${name} axis parameter`}
+        sections={sections}
+        chosen={chosen[side]}
+        searched
         onChoose={(index) => {
-          choose(picking, index);
-          setPicking(null);
+          choose(side, index);
+          setOpened(null);
         }}
-        onClose={closePicker}
-      />
+        onClose={closeAxis}
+      >
+        {axis !== null && (
+          <div className="axis-scale">
+            <span>Scale</span>
+            <button
+              type="button"
+              className="scale-button"
+              aria-label={`${name} axis scale`}
+              title={`Change the ${name} axis scale`}
+              onClick={() => setOpened({ axis: side, what: "scale" })}
+            >
+              {scaleName(axis)} ›
+            </button>
+          </div>
+        )}
+      </AxisPicker>
     );
+  };
+  const popup = axisPopup();
+  const axisNames = useMemo<[string, string] | null>(() => {
+    if (chosen === null || parameters === null) return null;
+    const title = (index: number) => {
+      const row = parameters.find((other) => other.index === index);
+      return row === undefined ? "" : parameterTitle(row);
+    };
+    const height = HEIGHTS.find((entry) => entry.value === histogramY)?.title ?? "";
+    return [title(chosen[0]), single ? height : title(chosen[1])];
+  }, [chosen, parameters, single, histogramY]);
   const closePlate = useCallback(() => setPlating(false), []);
   // "The plate" is the samples recorded from the same plate with the same
   // parameters; a sample that names no plate stands for all of its panel.
@@ -335,109 +396,54 @@ function Plot({ sample }: { sample: SampleRow }) {
   const kindName = KINDS.find((entry) => entry.kind === (header?.kind === "histogram" ? "histogram" : kind))?.name ?? "";
   // On the gating path each gate says whether it is on a histogram.
   const kinds = mode === "path" ? KINDS.filter((entry) => entry.kind !== "histogram") : KINDS;
+  const eventCount = `${sample.events.toLocaleString("en-US")} events`;
   const activeTool = TOOLS.find((entry) => entry.tool === tool);
 
   return (
     <>
       <div className="plot-head">
-        <div className="plot-title">
+        <div className="plot-title" title={[sample.name, sample.well, sample.plate, eventCount].filter(Boolean).join(" · ")}>
           <h2 className="clip">{sample.name}</h2>
-          <span className="plot-sub">
-            {[sample.well, sample.plate, `${sample.events.toLocaleString("en-US")} events`].filter(Boolean).join(" · ")}
-          </span>
         </div>
-        {mode !== "path" && parameters !== null && chosen !== null && (
-          <div className="axes">
-            {(["X", "Y"] as const).map((name, index) => {
-              const side = index as 0 | 1;
-              const axis = plotAxes === null ? null : side === 0 ? plotAxes.x : plotAxes.y;
-              if (side === 1 && single) {
-                return (
-                  <label key={name} className="axis-pick">
-                    <span>{name}</span>
-                    <select
-                      aria-label="Histogram height"
-                      value={histogramY}
-                      onChange={(event) => store.setPlot({ histogramY: event.target.value as HistogramY })}
-                    >
-                      {HEIGHTS.map((height) => (
-                        <option key={height.value} value={height.value}>
-                          {height.title}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                );
-              }
-              return (
-                <div key={name} className="axis-pick">
-                  <label className="axis-pick">
-                    <span>{name}</span>
-                    <select
-                      aria-label={`${name} axis parameter`}
-                      value={chosen[side]}
-                      onChange={(event) => choose(side, Number(event.target.value))}
-                    >
-                      {parameters.map((parameter) => (
-                        <option key={parameter.index} value={parameter.index}>
-                          {parameterTitle(parameter)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {axis !== null && (
-                    <div className="axis-scale">
-                      <button
-                        type="button"
-                        className="scale-button"
-                        aria-label={`${name} axis scale`}
-                        aria-expanded={editing === side}
-                        title={`Change the ${name} axis scale`}
-                        onClick={() => setEditing(editing === side ? null : side)}
-                      >
-                        {scaleName(axis)}
-                      </button>
-                      {editing === side && (
-                        <ScaleEditor
-                          side={name}
-                          axis={axis}
-                          onApply={(scale, all) => void store.setScale(axis.index, scale, all)}
-                          shown={`${sample.id}|${view}`}
-                          onFit={(type) =>
-                            store.host.call<ScaleSpec>("scales.fit", {
-                              sample: sample.id,
-                              parameter: axis.index,
-                              type,
-                              population: view,
-                            })
-                          }
-                          onClose={closeEditor}
-                        />
-                      )}
-                    </div>
+        <nav className="plot-path" aria-label="Population shown">
+          {mode === "path" ? null : path.length === 0 ? (
+            <span className="here">All events</span>
+          ) : (
+            <>
+              <button type="button" onClick={() => store.showPopulation(null)}>
+                All events
+              </button>
+              {path.map((population, index) => (
+                <span key={population.id} style={{ display: "contents" }}>
+                  <span className="step">›</span>
+                  {index === path.length - 1 ? (
+                    <span className="here" aria-current="page">
+                      {population.name}
+                    </span>
+                  ) : (
+                    <button type="button" onClick={() => store.showPopulation(population.id)}>
+                      {population.name}
+                    </button>
                   )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+                </span>
+              ))}
+            </>
+          )}
+        </nav>
       </div>
       <div className="plot-tools">
-        <div className="tool-group" role="radiogroup" aria-label="Plots shown">
+        <select
+          aria-label="Plots shown"
+          title={MODES.find((entry) => entry.mode === mode)?.hint}
+          value={mode}
+          onChange={(event) => chooseMode(event.target.value as PlotMode)}
+        >
           {MODES.map((entry) => (
-            <button
-              key={entry.mode}
-              type="button"
-              role="radio"
-              className="tool"
-              aria-checked={mode === entry.mode}
-              title={entry.hint}
-              onClick={() => chooseMode(entry.mode)}
-            >
+            <option key={entry.mode} value={entry.mode}>
               {entry.name}
-            </button>
+            </option>
           ))}
-        </div>
+        </select>
         {mode === "one" ? (
           <>
             <div className="tool-group" role="radiogroup" aria-label="Gate tools">
@@ -461,13 +467,14 @@ function Plot({ sample }: { sample: SampleRow }) {
               <button
                 type="button"
                 className="tool"
+                aria-label="Auto gate plate"
                 aria-expanded={plating}
                 aria-haspopup="dialog"
                 title={`Place gates on ${plateWhere}, fitted to each sample's own events.`}
                 disabled={parameters === null || !known || busy !== null}
                 onClick={() => setPlating(!plating)}
               >
-                Auto gate plate
+                Auto gate
               </button>
               {plating && parameters !== null && (
                 <AutoPlate
@@ -499,45 +506,18 @@ function Plot({ sample }: { sample: SampleRow }) {
             ))}
           </div>
         )}
-        <nav className="plot-path" aria-label="Population shown">
-          {mode === "path" ? null : path.length === 0 ? (
-            <span className="here">All events</span>
-          ) : (
-            <>
-              <button type="button" onClick={() => store.showPopulation(null)}>
-                All events
-              </button>
-              {path.map((population, index) => (
-                <span key={population.id} style={{ display: "contents" }}>
-                  <span className="step">›</span>
-                  {index === path.length - 1 ? (
-                    <span className="here" aria-current="page">
-                      {population.name}
-                    </span>
-                  ) : (
-                    <button type="button" onClick={() => store.showPopulation(population.id)}>
-                      {population.name}
-                    </button>
-                  )}
-                </span>
-              ))}
-            </>
-          )}
-        </nav>
-        <div className="tool-group" role="radiogroup" aria-label="Plot type">
+        <select
+          aria-label="Plot type"
+          title="Plot type"
+          value={mode === "path" ? plot.grid : kind}
+          onChange={(event) => chooseKind(event.target.value as PlotKind)}
+        >
           {kinds.map((entry) => (
-            <button
-              key={entry.kind}
-              type="button"
-              role="radio"
-              className="tool"
-              aria-checked={(mode === "path" ? plot.grid : kind) === entry.kind}
-              onClick={() => chooseKind(entry.kind)}
-            >
+            <option key={entry.kind} value={entry.kind}>
               {entry.name}
-            </button>
+            </option>
           ))}
-        </div>
+        </select>
       </div>
       {mode === "path" && <GatingPath sample={sample} />}
       {mode === "wells" && chosen !== null && parameters !== null && (
@@ -546,6 +526,34 @@ function Plot({ sample }: { sample: SampleRow }) {
           x={parameters.find((row) => row.index === chosen[0])?.name ?? ""}
           y={single ? null : (parameters.find((row) => row.index === chosen[1])?.name ?? "")}
           population={tree === null || view === null ? [] : pathOf(tree.populations, view)}
+          titles={
+            axisNames !== null && (
+              <div className="axis-names">
+                {(["X", "Y"] as const).map((name, index) => {
+                  const side = index as 0 | 1;
+                  return (
+                    <div key={name} className="axis-title x">
+                      <span>{name}</span>
+                      <button
+                        type="button"
+                        aria-label={`${name} axis title: ${axisNames[side]}`}
+                        aria-haspopup="dialog"
+                        aria-expanded={opened?.axis === side}
+                        title={`Change the parameter or the scale of the ${name} axis`}
+                        onClick={() => toggleAxis(side)}
+                      >
+                        <span className="clip">{axisNames[side]}</span>
+                        <span className="caret" aria-hidden="true">
+                          ▾
+                        </span>
+                      </button>
+                      {opened?.axis === side && popup}
+                    </div>
+                  );
+                })}
+              </div>
+            )
+          }
         />
       )}
       {mode === "one" && (
@@ -568,8 +576,9 @@ function Plot({ sample }: { sample: SampleRow }) {
                 plotAxes === null ? undefined : store.editGates(editsOf(gate, shape, plotAxes), nudge)
               }
               onRemove={(id) => void store.removeGates([id])}
-              onAxisTitle={(axis) => setPicking(picking === axis ? null : axis)}
-              axisPopup={picking === null || picker === null ? null : { axis: picking, content: picker }}
+              onAxisTitle={toggleAxis}
+              axisNames={axisNames}
+              axisPopup={opened === null || popup === null ? null : { axis: opened.axis, content: popup }}
               label={
                 header === null
                   ? "Plot"

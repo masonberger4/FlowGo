@@ -1,6 +1,7 @@
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
+import { pickAxis } from "./axes";
 
 const here = dirname(fileURLToPath(import.meta.url));
 /** The public FCS files of the reader's tests. */
@@ -116,10 +117,7 @@ test("plots the selected sample without a graphics card", async ({ page }) => {
 
   // Another parameter on the y axis draws another plot.
   const before = await painted(page).getAttribute("data-painted");
-  const y = page.getByLabel("Y axis parameter");
-  const current = await y.inputValue();
-  const other = (await y.locator("option").count()) - (current === "0" ? 1 : 2);
-  await y.selectOption({ index: other === Number(current) ? 0 : other });
+  await pickAxis(page, "Y", "FSC-H");
   await expect(painted(page)).not.toHaveAttribute("data-painted", before ?? "");
   expect(await rampPixels(page)).toBeGreaterThan(100);
 

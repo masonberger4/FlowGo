@@ -4,6 +4,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+import { axisTitle, openScale, pickAxis } from "./axes";
 import { writeSyntheticFcs } from "./synthetic";
 
 const scratch = process.env.FLOWGO_E2E_DIR ?? "";
@@ -18,7 +19,7 @@ async function engine<T>(page: Page, command: string, args: Record<string, unkno
 }
 
 const tiles = (page: Page) => page.locator(".plot-tile");
-const mode = (page: Page, name: string) => page.getByRole("radio", { name, exact: true });
+const mode = (page: Page) => page.getByLabel("Plots shown");
 
 test.describe.configure({ mode: "serial" });
 
@@ -59,7 +60,7 @@ test("the gating path has a plot for each gate", async ({ page }) => {
 
   await page.goto("/");
   await page.getByRole("option", { name: /A01-made/ }).click();
-  await mode(page, "Gating path").click();
+  await mode(page).selectOption({ label: "Gating path" });
   // Nothing is picked: the first gate alone.
   await expect(tiles(page)).toHaveCount(1);
   await page.getByRole("treeitem", { name: /T cells/ }).click();
@@ -70,14 +71,14 @@ test("the gating path has a plot for each gate", async ({ page }) => {
   await expect(tiles(page).nth(1)).toContainText("Cells › T cells");
 
   await tiles(page).nth(0).click();
-  await expect(mode(page, "One plot")).toBeChecked();
+  await expect(mode(page)).toHaveValue("one");
   await expect(page.locator("canvas[data-painted]")).toHaveAttribute("data-painted", "FSC-A|SSC-A");
 });
 
 test("all wells repeats the plot across the plate, and a click opens a well", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("option", { name: /A01-made/ }).click();
-  await mode(page, "All wells").click();
+  await mode(page).selectOption({ label: "All wells" });
   await expect(tiles(page)).toHaveCount(96);
   await expect(tiles(page).first()).toHaveAttribute("data-state", "ready");
   await expect(tiles(page).first()).toContainText("2,000");
@@ -96,19 +97,29 @@ test("all wells repeats the plot across the plate, and a click opens a well", as
   const well = tiles(page).filter({ hasText: "H11" });
   await expect(well).toHaveAttribute("data-state", "ready");
   await well.click();
-  await expect(mode(page, "One plot")).toBeChecked();
+  await expect(mode(page)).toHaveValue("one");
   await expect(page.locator(".plot-title h2")).toHaveText(/^H11/);
   // Going back finds the well that was opened.
-  await mode(page, "All wells").click();
+  await mode(page).selectOption({ label: "All wells" });
   await expect(well).toBeInViewport();
   await expect(well).toHaveAttribute("aria-current", "true");
+
+  // The row under the wells changes the axes of all of them, and their scale.
+  await pickAxis(page, "Y", "R670-A");
+  await expect(well).toHaveAttribute("data-shows", "B530-A|R670-A");
+  await openScale(page, "Y");
+  const editor = page.getByRole("form", { name: "Y axis scale" });
+  await expect(editor.getByLabel("Scale", { exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(editor).toBeHidden();
+  await expect(axisTitle(page, "Y")).toBeFocused();
 });
 
 test("all wells can show the selected samples only", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("option", { name: /A01-made/ }).click();
   await page.getByRole("option", { name: /A03-made/ }).click({ modifiers: ["Control"] });
-  await mode(page, "All wells").click();
+  await mode(page).selectOption({ label: "All wells" });
   await expect(tiles(page)).toHaveCount(2);
   await page.getByLabel("Samples shown").selectOption("plate");
   await expect(tiles(page)).toHaveCount(96);

@@ -1,16 +1,26 @@
 // The list that opens from an axis title on the plot: what the axis can
-// show, to pick from with a click. A long list, such as the 120 parameters
-// of a spectral cytometer, has a box to type part of a name into.
+// show, to pick from with a click. The 120 parameters of a spectral
+// cytometer come in sections, some of them folded, with a box to type part
+// of a name into that looks through all of them.
 
-import { type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 export interface AxisChoice<T> {
   value: T;
+  /** The whole of its name, which is what is searched. */
   title: string;
+  /** What the list shows for it, where that is not the title. */
+  name?: string;
+  /** Beside the name, in grey. */
+  detail?: string;
 }
 
-/** A list is searched from this many choices on. */
-const SEARCHED_FROM = 9;
+export interface AxisSection<T> {
+  title?: string;
+  /** It starts closed, unless it holds what is chosen. */
+  folded?: boolean;
+  choices: readonly AxisChoice<T>[];
+}
 
 /** The choices whose title holds every word of `typed`, in any case. */
 export function matching<T>(choices: readonly AxisChoice<T>[], typed: string): AxisChoice<T>[] {
@@ -25,34 +35,69 @@ export function matching<T>(choices: readonly AxisChoice<T>[], typed: string): A
 export interface AxisPickerProps<T> {
   /** What is being picked, for screen readers: "X axis parameter". */
   label: string;
-  choices: readonly AxisChoice<T>[];
+  sections: readonly AxisSection<T>[];
   chosen: T;
+  /** With a box to type part of a name into. */
+  searched?: boolean;
   onChoose: (value: T) => void;
   onClose: () => void;
+  /** Under the list, such as the way to the axis's scale. */
+  children?: ReactNode;
 }
 
-export function AxisPicker<T extends string | number>({ label, choices, chosen, onChoose, onClose }: AxisPickerProps<T>) {
+export function AxisPicker<T extends string | number>(props: AxisPickerProps<T>) {
+  const { label, sections, chosen, searched = false, onChoose, onClose, children } = props;
   const root = useRef<HTMLDivElement>(null);
-  const list = useRef<HTMLUListElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const prefix = useId();
   const [typed, setTyped] = useState("");
-  const found = useMemo(() => matching(choices, typed), [choices, typed]);
-  // The choice the arrow keys are on.
-  const [active, setActive] = useState<T | null>(chosen);
-  const at = found.findIndex((choice) => choice.value === active);
-  const searched = choices.length >= SEARCHED_FROM;
+  const searching = typed.trim() !== "";
+  // The folded sections, by title, that are open.
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(
+    () =>
+      new Set(
+        sections
+          .filter((section) => section.choices.some((choice) => choice.value === chosen))
+          .map((section) => section.title ?? ""),
+      ),
+  );
+  // What is on show. A search looks into the folded sections too.
+  const shown = useMemo(
+    () =>
+      sections
+        .map((section) => {
+          const title = section.title ?? "";
+          const folds = section.folded === true && !searching;
+          const open = !folds || unfolded.has(title);
+          return { title, folds, open, choices: open ? matching(section.choices, typed) : [] };
+        })
+        .filter((section) => section.folds || section.choices.length > 0),
+    [sections, typed, searching, unfolded],
+  );
+  // What the arrow keys go through: the headings that fold, and the choices.
+  const stops = useMemo(
+    () =>
+      shown.flatMap((section) => [
+        ...(section.folds ? [{ key: `fold ${section.title}`, fold: section.title, value: null }] : []),
+        ...section.choices.map((choice) => ({ key: `choice ${choice.value}`, fold: null, value: choice.value })),
+      ]),
+    [shown],
+  );
+  const [active, setActive] = useState<string | null>(`choice ${chosen}`);
+  const at = stops.findIndex((stop) => stop.key === active);
 
   // Typing moves to the first match.
   useEffect(() => {
-    setActive((current) => (found.some((choice) => choice.value === current) ? current : (found[0]?.value ?? null)));
-  }, [found]);
+    setActive((current) => (stops.some((stop) => stop.key === current) ? current : (stops[0]?.key ?? null)));
+  }, [stops]);
 
   useLayoutEffect(() => {
-    root.current?.querySelector<HTMLElement>(searched ? "input" : "ul")?.focus();
+    (searched ? root.current?.querySelector("input") : list.current)?.focus();
   }, [searched]);
 
   useLayoutEffect(() => {
     list.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
-  }, [active, found]);
+  }, [active, stops]);
 
   useEffect(() => {
     // A press on the axis title is the title's own business: it closes the list.
@@ -70,30 +115,41 @@ export function AxisPicker<T extends string | number>({ label, choices, chosen, 
     leave();
     onChoose(value);
   };
+  const fold = (title: string) => {
+    const next = new Set(unfolded);
+    if (!next.delete(title)) next.add(title);
+    setUnfolded(next);
+  };
 
   const key = (event: KeyboardEvent) => {
-    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
-    if (step !== 0 && found.length > 0) {
-      event.preventDefault();
-      const next = at < 0 ? (step > 0 ? 0 : found.length - 1) : Math.min(found.length - 1, Math.max(0, at + step));
-      setActive(found[next]?.value ?? null);
-    } else if (event.key === "Home" || event.key === "End") {
-      if (event.target instanceof HTMLInputElement && typed !== "") return;
-      event.preventDefault();
-      setActive(found[event.key === "Home" ? 0 : found.length - 1]?.value ?? null);
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      const choice = found[at];
-      if (choice !== undefined) pick(choice.value);
-    } else if (event.key === "Escape") {
+    if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
       leave();
       onClose();
+      return;
+    }
+    // A button under the list has its own keys.
+    if (event.target instanceof HTMLButtonElement) return;
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    if (step !== 0 && stops.length > 0) {
+      event.preventDefault();
+      const next = at < 0 ? (step > 0 ? 0 : stops.length - 1) : Math.min(stops.length - 1, Math.max(0, at + step));
+      setActive(stops[next]?.key ?? null);
+    } else if (event.key === "Home" || event.key === "End") {
+      if (event.target instanceof HTMLInputElement && typed !== "") return;
+      event.preventDefault();
+      setActive(stops[event.key === "Home" ? 0 : stops.length - 1]?.key ?? null);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const stop = stops[at];
+      if (stop === undefined) return;
+      if (stop.fold !== null) fold(stop.fold);
+      else if (stop.value !== null) pick(stop.value);
     }
   };
 
-  const id = (value: T) => `axis-choice-${String(value).replace(/[^A-Za-z0-9_-]/g, "_")}`;
+  const id = (stop: string) => prefix + stop.replace(/[^A-Za-z0-9_-]/g, "_");
   return (
     <div ref={root} className="axis-picker" onKeyDown={key}>
       {searched && (
@@ -102,7 +158,7 @@ export function AxisPicker<T extends string | number>({ label, choices, chosen, 
           role="combobox"
           aria-label={`Find ${label}`}
           aria-expanded="true"
-          aria-controls="axis-choices"
+          aria-controls={`${prefix}list`}
           aria-activedescendant={active === null ? undefined : id(active)}
           placeholder="Find a parameter"
           autoComplete="off"
@@ -111,31 +167,61 @@ export function AxisPicker<T extends string | number>({ label, choices, chosen, 
           onChange={(event) => setTyped(event.target.value)}
         />
       )}
-      <ul
+      <div
         ref={list}
-        id="axis-choices"
+        id={`${prefix}list`}
+        className="axis-list"
         role="listbox"
         aria-label={label}
         tabIndex={searched ? -1 : 0}
         aria-activedescendant={searched || active === null ? undefined : id(active)}
       >
-        {found.map((choice) => (
-          <li
-            key={choice.value}
-            id={id(choice.value)}
-            role="option"
-            aria-selected={choice.value === chosen}
-            data-active={choice.value === active}
-            className="clip"
-            title={choice.title}
-            onPointerMove={() => setActive(choice.value)}
-            onClick={() => pick(choice.value)}
-          >
-            {choice.title}
-          </li>
+        {shown.map((section) => (
+          <div key={section.title} className="axis-section" role="group" aria-label={section.title || undefined}>
+            {section.folds ? (
+              <button
+                type="button"
+                id={id(`fold ${section.title}`)}
+                className="axis-heading"
+                tabIndex={-1}
+                aria-expanded={section.open}
+                data-active={active === `fold ${section.title}`}
+                // The keys stay in the search box.
+                onPointerDown={(event) => event.preventDefault()}
+                onMouseDown={(event) => event.preventDefault()}
+                onPointerMove={() => setActive(`fold ${section.title}`)}
+                onClick={() => fold(section.title)}
+              >
+                <span>{section.title}</span>
+                <span aria-hidden="true">{section.open ? "⌄" : "›"}</span>
+              </button>
+            ) : (
+              section.title !== "" && <div className="axis-heading">{section.title}</div>
+            )}
+            {section.choices.map((choice) => {
+              const stop = `choice ${choice.value}`;
+              return (
+                <div
+                  key={choice.value}
+                  id={id(stop)}
+                  className="axis-choice"
+                  role="option"
+                  aria-selected={choice.value === chosen}
+                  data-active={stop === active}
+                  title={choice.title}
+                  onPointerMove={() => setActive(stop)}
+                  onClick={() => pick(choice.value)}
+                >
+                  <span className="clip">{choice.name ?? choice.title}</span>{" "}
+                  {choice.detail !== undefined && <span className="axis-detail">{choice.detail}</span>}
+                </div>
+              );
+            })}
+          </div>
         ))}
-        {found.length === 0 && <li className="none">Nothing matches “{typed.trim()}”.</li>}
-      </ul>
+        {stops.length === 0 && <div className="none">Nothing matches “{typed.trim()}”.</div>}
+      </div>
+      {children}
     </div>
   );
 }
