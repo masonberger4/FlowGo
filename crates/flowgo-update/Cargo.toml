@@ -1,0 +1,26 @@
+[package]
+name = "flowgo-update"
+description = "Finds, downloads and checks a newer FlowGo installer among the project's published releases"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+# HTTPS through the system's own TLS and certificates, and the system's proxy
+# on Windows. The app's shell turns it on. Without it only plain HTTP works,
+# which the tests use, so that they need no TLS library.
+tls = ["ureq/native-tls-no-default", "ureq/win-system-proxy"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ureq = { version = "3.6", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -45,6 +45,9 @@ pub struct SessionConfig {
     pub cache_dir: PathBuf,
     /// The memory budget of the engine in bytes. FlowGo's default is 2 GiB.
     pub memory_limit: u64,
+    /// FlowGo's version, as shown and as written into reports. CI numbers
+    /// each installer it builds, and only the shell knows that number.
+    pub version: String,
 }
 
 impl SessionConfig {
@@ -56,6 +59,7 @@ impl SessionConfig {
             data_dir: dir.to_path_buf(),
             cache_dir: dir.join("cache"),
             memory_limit: 2 << 30,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
         }
     }
 }
@@ -195,7 +199,7 @@ impl From<BudgetStats> for MemoryReport {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AppInfo {
     /// FlowGo's version.
-    pub version: &'static str,
+    pub version: String,
     /// The extension of workspace files, without the dot.
     pub workspace_extension: &'static str,
     /// The extension of template files, without the dot.
@@ -420,7 +424,7 @@ impl Session {
     /// What the interface needs when it starts.
     pub fn info(&self) -> Result<AppInfo, AppError> {
         Ok(AppInfo {
-            version: env!("CARGO_PKG_VERSION"),
+            version: self.config.version.clone(),
             workspace_extension: WORKSPACE_EXTENSION,
             template_extension: crate::templates::TEMPLATE_EXTENSION,
             cache_dir: self.config.cache_dir.display().to_string(),

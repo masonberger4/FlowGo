@@ -136,6 +136,9 @@ export class Store {
   /** Counts the gating trees asked for, so a late answer is not shown. */
   private treeAsked = 0;
 
+  /** What closes the app once the question on closing is answered, when it is not the window. */
+  private leaving: (() => void) | null = null;
+
   constructor(readonly host: Host) {}
 
   get = (): AppState => this.state;
@@ -283,8 +286,16 @@ export class Store {
   /** The person answered the question on closing: close, or keep working. */
   finishClosing = (close: boolean): void => {
     this.set({ closing: false });
-    if (close) this.host.closeWindow();
+    const leave = this.leaving ?? (() => this.host.closeWindow());
+    this.leaving = null;
+    if (close) leave();
   };
+
+  /** Closes the app by way of `how`, after the same question as when the window is closed. */
+  async leave(how: () => Promise<void>): Promise<void> {
+    if (await this.mayClose()) await how();
+    else this.leaving = () => void how();
+  }
 
   private async refreshRecent(): Promise<void> {
     const info = await this.host.call<AppInfo>("app.info");

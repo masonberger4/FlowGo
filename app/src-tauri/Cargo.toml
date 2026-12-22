@@ -20,6 +20,7 @@ flowgo-app = { path = "../../crates/flowgo-app" }
 # look, install the libraries Tauri lists for Linux and set
 # RUSTFLAGS="--cfg flowgo_shell" (see app/README.md).
 [target.'cfg(any(windows, flowgo_shell))'.dependencies]
+flowgo-update = { path = "../../crates/flowgo-update", features = ["tls"] }
 serde_json = "1"
 tauri = { version = "2.13", features = [] }
 tauri-plugin-dialog = "2.9"

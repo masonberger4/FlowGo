@@ -1,10 +1,14 @@
-import type { Host } from "./host";
+import type { Host, Update } from "./host";
 
 /** What the test host hangs on the window for the browser tests. */
 interface DevWindow {
   flowgoRequestClose?: () => Promise<void>;
   flowgoClosed?: boolean;
   flowgoShownFile?: string;
+  /** The update the browser tests publish, and what they learn of it. */
+  flowgoUpdate?: Update | "offline";
+  flowgoDownload?: (onProgress: (received: number) => void) => Promise<void>;
+  flowgoInstalled?: boolean;
 }
 
 async function post(command: string, args: Record<string, unknown> | undefined): Promise<Response> {
@@ -79,6 +83,18 @@ export function devHost(): Host {
     },
     closeWindow() {
       (window as unknown as DevWindow).flowgoClosed = true;
+    },
+    // The test host cannot be updated, so there is only what a test sets up.
+    async checkForUpdate() {
+      const update = (window as unknown as DevWindow).flowgoUpdate;
+      if (update === "offline") throw new Error("FlowGo's download page could not be reached.");
+      return update ?? null;
+    },
+    async downloadUpdate(onProgress) {
+      await (window as unknown as DevWindow).flowgoDownload?.(onProgress);
+    },
+    async installUpdate() {
+      (window as unknown as DevWindow).flowgoInstalled = true;
     },
   };
 }

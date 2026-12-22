@@ -10,6 +10,8 @@ use flowgo_app::{AppError, Reply, Session, SessionConfig, WORKSPACE_EXTENSION, d
 use tauri::Manager;
 use tauri::ipc::Response;
 
+use crate::update::{self, Updates};
+
 /// Runs one engine command for the interface.
 ///
 /// The work is done off the window's thread, so the window keeps
@@ -77,12 +79,12 @@ fn launch_workspace() -> Option<PathBuf> {
 
 /// Records faults in a log file beside FlowGo's settings. The app has no
 /// console on Windows, so without this a fault would leave no trace.
-fn log_faults(dir: &Path) {
+fn log_faults(dir: &Path, version: String) {
     let log = dir.join("faults.log");
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log) {
-            let _ = writeln!(file, "FlowGo {}: {info}", env!("CARGO_PKG_VERSION"));
+            let _ = writeln!(file, "FlowGo {version}: {info}");
         }
         before(info);
     }));
@@ -97,9 +99,15 @@ pub fn run() -> ExitCode {
             // user's local app data, which is on a local drive.
             let dir = app.path().app_local_data_dir()?;
             fs::create_dir_all(&dir)?;
-            log_faults(&dir);
+            // The installer's version, which CI sets, not the crate's.
+            let version = app.package_info().version.to_string();
+            log_faults(&dir, version.clone());
+            app.manage(Arc::new(Updates::new(version.parse()?, dir.join("updates"))));
 
-            let session = Session::new(SessionConfig::under(&dir));
+            let session = Session::new(SessionConfig {
+                version,
+                ..SessionConfig::under(&dir)
+            });
             if let Some(path) = launch_workspace() {
                 // A workspace that does not open leaves the start screen,
                 // where it can be tried again and the reason is shown.
@@ -112,7 +120,13 @@ pub fn run() -> ExitCode {
             app.manage(session);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![engine, show_in_folder])
+        .invoke_handler(tauri::generate_handler![
+            engine,
+            show_in_folder,
+            update::update_check,
+            update::update_download,
+            update::update_install
+        ])
         .run(tauri::generate_context!());
     match result {
         Ok(()) => ExitCode::SUCCESS,

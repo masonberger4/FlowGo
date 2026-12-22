@@ -2,6 +2,7 @@ import { baseName, useFlowJo, useFlowJoState } from "../state/flowjo";
 import { useAppState } from "../state/store";
 import { savedForFlowJo, unsavedForFlowJo } from "../state/unsaved";
 import { CheckIcon } from "./icons";
+import { VersionButton } from "./Updates";
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
 
@@ -17,7 +18,7 @@ export function formatBytes(bytes: number): string {
 }
 
 export function StatusBar() {
-  const { workspace, memory, busy, info } = useAppState();
+  const { workspace, memory, busy } = useAppState();
   const flowjo = useFlowJo();
   // Drawn again when an import ends, which is when it is first known to match its FlowJo file.
   useFlowJoState();
@@ -77,7 +78,7 @@ export function StatusBar() {
           </span>
         </span>
       )}
-      {info !== null && <span className="status-item version">v{info.version}</span>}
+      <VersionButton />
     </footer>
   );
 }

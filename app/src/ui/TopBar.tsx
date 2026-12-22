@@ -6,6 +6,7 @@ import { keywordsStore } from "../state/keywords";
 import { exportGatingMl, importGatingMl } from "../state/gatingml";
 import { newFromTemplate, saveTemplate } from "../state/templates";
 import { useAppState, useStore } from "../state/store";
+import { updatesStore } from "../state/updates";
 import { FileIcon, FolderIcon, Mark, PlusIcon, RedoIcon, UndoIcon } from "./icons";
 import { LayoutsButton } from "./layouts/LayoutsButton";
 import { Menu } from "./Menu";
@@ -76,6 +77,10 @@ export function TopBar() {
                 run: () => void exportGatingMl(store),
               },
             ],
+          },
+          {
+            heading: "FlowGo",
+            items: [{ label: "Check for updates…", run: () => updatesStore(store).show() }],
           },
         ]}
       />
