@@ -149,8 +149,9 @@
 //! sample and group element of those three workspaces comes out byte for
 //! byte as FlowJo wrote it, an unedited save is identical to the file, and
 //! the workspaces saved with an edit or written whole give the same counts
-//! and statistics when read again. See `tests/private_save.rs`. **FlowJo
-//! itself has not opened a workspace FlowGo wrote.**
+//! and statistics when read again. See `tests/private_save.rs`. FlowJo opens
+//! both kinds of saved workspace without warnings, checked with polygon gates
+//! only.
 //!
 //! Read and written in FlowJo's format as described by open-source readers,
 //! but **not checked against FlowJo**, because no workspace on hand holds

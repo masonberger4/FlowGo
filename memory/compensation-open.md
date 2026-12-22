@@ -2,6 +2,7 @@
 
 ## FlowGo's choices, unverified against FlowJo
 - Absent channels are ignored for compensation matrices; a spectral matrix is refused when a detector is missing.
+- Unmixed values are stored as 32-bit floats by default.
 - A spectral matrix is applied as ordinary least squares, and a FlowJo weighting other than OLS is applied as OLS with a note. Outputs are named prefix + detector + suffix.
 - Matrices built from controls use medians of stained and unstained events and are not promised to equal FlowJo's wizard digit for digit. Autofluorescence is unmixed as an extra row built from unstained cells.
 - CacheSource applies the ZE5 x10000 rescale to compensated values after the matrix. The two commute except for rounding. FlowJo applies the rescale as a single-precision multiply (flowjo-gate-rule.md), as `flowgo_fcs::scale::flowjo_value` does.

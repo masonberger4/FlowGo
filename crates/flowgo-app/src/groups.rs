@@ -13,9 +13,9 @@
 //! "All Samples" is not stored: every sample is in it, and the interface
 //! shows it itself.
 //!
-//! Not here yet: groups are not read from or written to FlowJo workspaces,
-//! "Synchronize Gates" is stored but does nothing, and a rule can only name
-//! a keyword that the sample list keeps (see [`Session::group_keywords`]).
+//! Reading and writing groups in FlowJo workspaces is in `flowjo/groups.rs`.
+//! Not here yet: a rule can only name a keyword that the sample list keeps
+//! (see [`Session::group_keywords`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
