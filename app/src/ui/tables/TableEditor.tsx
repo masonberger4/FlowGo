@@ -137,7 +137,7 @@ export function TableEditor() {
                 className="derived-form"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (column !== null) void tables.addColumn(column).then(() => setDraft({ ...draft, keyword: "", formula: "", header: "" }));
+                  if (column !== null) void tables.addColumn(column).then(() => setDraft((now) => ({ ...now, keyword: "", formula: "", header: "" })));
                 }}
               >
                 <h3>Add a column</h3>

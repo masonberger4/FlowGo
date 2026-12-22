@@ -610,45 +610,15 @@ kbd {
 .plot-head {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 10px 14px;
+  gap: 10px;
+  min-height: 34px;
+  padding: 3px 14px;
   border-bottom: 1px solid var(--line);
 }
 
 .plot-title {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.plot-sub {
-  font-size: 12px;
-  color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
-}
-
-.axes {
-  display: flex;
-  gap: 12px;
-}
-
-.axis-pick {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-soft);
-  font-weight: 600;
-}
-
-.axis-pick select {
-  height: 28px;
-  max-width: 210px;
-  padding: 0 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
-  background: var(--panel);
-  font-weight: 400;
+  flex: 0 1 auto;
+  min-width: 80px;
 }
 
 .plot-body {

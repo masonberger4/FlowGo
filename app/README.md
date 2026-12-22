@@ -108,11 +108,18 @@ ids are a sample's own. The shapes of gates, scales and statistics are in
 
 An axis title on the plot is a button (`PlotSurface`'s `onAxisTitle`): a
 click opens `src/plot/AxisPicker.tsx`, the list of the sample's parameters,
-with a box to type part of a name into when the list is long. Under a
-histogram the y title lists count and percent of peak.
+with a box to type part of a name into and, under the list, the way to the
+axis's scale. The sections of the list, two of them folded, are worked out by
+`parameterSections` in `src/state/markers.ts`; a search looks into all of
+them. Under a histogram the y title lists count and percent of peak. All
+wells, whose plots are too small for titles, has the two in a row under them.
 
-Above the plot, **One plot**, **Gating path** and **All wells** choose what
-the panel shows (`plot.mode` in the store). The gating path has a plot for
+The edges between the plot and the panels beside it are dragged to resize
+them (`src/ui/PanelEdge.tsx`). The widths are kept on the computer, not in the
+workspace.
+
+Above the plot, a list with **One plot**, **Gating path** and **All wells**
+chooses what the panel shows (`plot.mode` in the store). The gating path has a plot for
 each gate from all events down to the population picked in the tree, on the
 parameters that gate was drawn on, then the gates drawn inside it. All wells
 repeats the plot, with its parameters and population, for every sample with

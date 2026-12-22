@@ -34,10 +34,19 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 14px;
-  padding: 6px 14px;
+  gap: 6px 10px;
+  padding: 5px 14px;
   border-bottom: 1px solid var(--line);
   background: var(--panel-soft);
+}
+
+.plot-tools > select {
+  height: 28px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
 }
 
 .tool-group {
@@ -90,7 +99,7 @@
 /* The population the plot shows, as a path from all events. */
 .plot-path {
   flex: 1;
-  min-width: 120px;
+  min-width: 80px;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -127,16 +136,6 @@
 
 /* ---- axis scales ---- */
 
-.axes {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.axis-scale {
-  position: relative;
-  display: inline-flex;
-}
-
 .scale-button {
   display: inline-flex;
   align-items: center;
@@ -161,9 +160,9 @@
 .scale-editor {
   position: absolute;
   z-index: 20;
-  top: calc(100% + 6px);
-  right: 0;
   width: 304px;
+  overflow-y: auto;
+  pointer-events: auto;
   padding: 12px;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-large);
@@ -334,19 +333,43 @@
 }
 
 /* Above the x axis's title, and beside the y axis's. */
-.axis-title.x > .axis-picker {
+.axis-title.x > .axis-picker,
+.axis-title.x > .scale-editor {
   bottom: calc(100% + 4px);
   left: 50%;
-  max-height: min(380px, var(--room, 380px));
+  max-height: min(420px, var(--room, 420px));
   transform: translateX(-50%);
 }
 
-.axis-title.y > .axis-picker {
+.axis-title.y > .axis-picker,
+.axis-title.y > .scale-editor {
   top: 50%;
   left: calc(100% + 4px);
   max-width: none;
-  max-height: min(380px, 100%);
+  max-height: min(420px, 100%);
   transform: translateY(-50%);
+}
+
+/* The titles of plots too small to have their own, in a row under them. */
+.axis-names {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  gap: 4px 20px;
+  padding: 3px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.axis-names .axis-title > :is(.axis-picker, .scale-editor) {
+  max-height: min(420px, 50vh);
+}
+
+.axis-names .axis-title {
+  position: static;
+  gap: 4px;
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: 12px;
 }
 
 .axis-picker input {
@@ -366,34 +389,77 @@
   outline-offset: -1px;
 }
 
-.axis-picker ul {
+.axis-list {
   flex: 1;
   min-height: 0;
-  margin: 0;
   padding: 6px;
   overflow-y: auto;
-  list-style: none;
   outline: none;
 }
 
-.axis-picker li {
+.axis-section + .axis-section {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.axis-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+}
+
+button.axis-heading {
+  cursor: pointer;
+}
+
+.axis-choice {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
   padding: 5px 8px;
   border-radius: var(--radius);
   cursor: pointer;
 }
 
-.axis-picker li[data-active="true"] {
+.axis-detail {
+  flex: none;
+  color: var(--text-soft);
+}
+
+.axis-list [data-active="true"] {
   background: var(--accent-soft);
   color: var(--accent-strong);
 }
 
-.axis-picker li[aria-selected="true"] {
+.axis-choice[aria-selected="true"] {
   font-weight: 600;
 }
 
-.axis-picker li.none {
+.axis-list .none {
+  padding: 5px 8px;
   color: var(--text-faint);
-  cursor: default;
+}
+
+/* The way from an axis's parameters to its scale. */
+.axis-scale {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--text-soft);
 }
 
 /* ---- a new gate's name ---- */
@@ -435,10 +501,6 @@
   color: var(--text-faint);
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.axis-pick > .axis-pick {
-  gap: 6px;
 }
 
 /* ---- auto gate plate ---- */

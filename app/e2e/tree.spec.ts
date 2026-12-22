@@ -1,6 +1,7 @@
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { axisTitle } from "./axes";
 
 // The gating tree and statistics panels, against the real engine. The
 // gates are made through the engine's own commands, so these tests do not
@@ -159,7 +160,7 @@ test("a click shows a population's gate and a double-click plots its events", as
   await expect(line(page, "Singlets")).toHaveAttribute("aria-selected", "true");
   await expect(stats(page).locator(".inspector-sub")).toHaveText("Cells / Singlets");
   // The plot turns to the gate: the events it was gated from, on the axes it was drawn on.
-  const axis = (name: string) => page.getByLabel(`${name} axis parameter`).locator("option:checked");
+  const axis = (side: "X" | "Y") => axisTitle(page, side);
   await expect(line(page, "Cells").locator(".shown-mark")).toBeVisible();
   await expect(axis("X")).toHaveText(/^FSC-A/);
   await expect(axis("Y")).toHaveText(/^FSC-H/);
@@ -168,19 +169,19 @@ test("a click shows a population's gate and a double-click plots its events", as
   await line(page, "Singlets").dblclick();
   await expect(line(page, "Singlets").locator(".shown-mark")).toBeVisible();
   await expect(line(page, "Cells").locator(".shown-mark")).toHaveCount(0);
-  await expect(page.getByRole("radio", { name: "Histogram" })).toBeChecked();
+  await expect(page.getByLabel("Plot type")).toHaveValue("histogram");
   await expect(axis("X")).toHaveText(/^FITC-A/);
 
   // The plot is as it was after a look at another screen.
   await page.getByRole("button", { name: "Analyze", exact: true }).click();
   await page.getByRole("menuitem", { name: "Heat map", exact: true }).click();
   await page.getByRole("button", { name: "Samples", exact: true }).click();
-  await expect(page.getByRole("radio", { name: "Histogram" })).toBeChecked();
+  await expect(page.getByLabel("Plot type")).toHaveValue("histogram");
   await expect(axis("X")).toHaveText(/^FITC-A/);
 
   // A gate on two parameters goes back to the plot type from before the histogram.
   await line(page, "Large").click();
-  await expect(page.getByRole("radio", { name: "Density" })).toBeChecked();
+  await expect(page.getByLabel("Plot type")).toHaveValue("density");
   await expect(axis("Y")).toHaveText(/^SSC-A/);
   await expect(line(page, "All events").locator(".shown-mark")).toBeVisible();
   await line(page, "Singlets").click();

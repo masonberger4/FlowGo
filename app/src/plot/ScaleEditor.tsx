@@ -204,7 +204,10 @@ export function ScaleEditor({ side, axis, onApply, onFit, shown: events, onClose
       aria-label={`${side} axis scale`}
       onSubmit={apply}
       onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
+        if (event.key !== "Escape") return;
+        // The keys go back to the axis title.
+        root.current?.parentElement?.querySelector<HTMLElement>(":scope > button")?.focus();
+        onClose();
       }}
     >
       <h3 className="clip">

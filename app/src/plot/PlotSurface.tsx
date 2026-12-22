@@ -71,6 +71,8 @@ export interface PlotSurfaceProps {
    * buttons over the plot and not part of its picture.
    */
   onAxisTitle?: (axis: 0 | 1) => void;
+  /** What the titles say while there is no picture, so that the axes can still be changed. */
+  axisNames?: readonly [string, string] | null;
   /** What an axis title has opened, shown next to that title. */
   axisPopup?: { axis: 0 | 1; content: ReactNode } | null;
   /** A name for screen readers. */
@@ -168,6 +170,7 @@ export function PlotSurface({
   onEdit,
   onRemove,
   onAxisTitle,
+  axisNames = null,
   axisPopup,
   label,
   children,
@@ -232,10 +235,11 @@ export function PlotSurface({
   // The axis titles are buttons when a click on one does something.
   const titled = onAxisTitle !== undefined;
   const titles = useMemo(() => {
-    if (frame === null || !titled) return null;
+    if (!titled) return null;
+    if (frame === null) return axisNames;
     const { x, y } = plotAxes(frame, histogramY);
     return [x.title, y.title] as const;
-  }, [frame, histogramY, titled]);
+  }, [frame, histogramY, titled, axisNames]);
 
   // The plot itself.
   useLayoutEffect(() => {
@@ -570,9 +574,9 @@ export function PlotSurface({
               <button
                 type="button"
                 aria-label={`${name} axis title: ${titles[axis]}`}
-                aria-haspopup="listbox"
+                aria-haspopup="dialog"
                 aria-expanded={open}
-                title={`Change what the ${name} axis shows`}
+                title={`Change the parameter or the scale of the ${name} axis`}
                 onClick={() => onAxisTitle?.(axis)}
               >
                 <span className="clip">{titles[axis]}</span>

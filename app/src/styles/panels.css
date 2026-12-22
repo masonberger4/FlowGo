@@ -4,7 +4,64 @@
    selector, never by order. Colours come from tokens.css only. */
 
 .workbench:has(> .inspector) {
-  grid-template-columns: clamp(240px, 22vw, 320px) minmax(0, 1fr) clamp(300px, 27vw, 400px);
+  /* A width set by dragging an edge gives way in a smaller window. */
+  grid-template-columns:
+    min(var(--samples-width, clamp(240px, 22vw, 320px)), 38vw)
+    minmax(0, 1fr)
+    min(var(--inspector-width, clamp(300px, 27vw, 400px)), 38vw);
+}
+
+/* The edges to drag lie in the gaps beside the plot. */
+.workbench > .samples {
+  grid-area: 1 / 1;
+}
+
+.workbench > .plot-panel {
+  grid-area: 1 / 2;
+}
+
+.workbench > .inspector {
+  grid-area: 1 / 3;
+}
+
+.panel-edge {
+  position: relative;
+  z-index: 5;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.panel-edge.samples-edge {
+  grid-area: 1 / 1;
+  justify-self: end;
+  margin-right: -10px;
+}
+
+.panel-edge.inspector-edge {
+  grid-area: 1 / 3;
+  justify-self: start;
+  margin-left: -10px;
+}
+
+.panel-edge::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 18px);
+  left: 3px;
+  width: 4px;
+  height: 36px;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+
+.panel-edge:hover::after,
+.panel-edge:focus-visible::after,
+.panel-edge.dragged::after {
+  top: 0;
+  height: 100%;
+  background: var(--accent);
 }
 
 .inspector {

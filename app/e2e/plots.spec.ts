@@ -7,6 +7,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type APIRequestContext, expect, type Page, test } from "@playwright/test";
+import { axisTitle, openScale, pickAxis } from "./axes";
 import { PARAMETERS, writeSyntheticFcs } from "./synthetic";
 
 // A public sample with eleven parameters, enough for a list that is searched.
@@ -108,9 +109,8 @@ async function showSample(page: Page, name: RegExp): Promise<void> {
 }
 
 async function chooseAxes(page: Page, x: string, y: string): Promise<void> {
-  const index = (name: string) => String(PARAMETERS.findIndex((parameter) => parameter.name === name));
-  await page.getByLabel("X axis parameter").selectOption(index(x));
-  await page.getByLabel("Y axis parameter").selectOption(index(y));
+  await pickAxis(page, "X", x);
+  await pickAxis(page, "Y", y);
   await expect(painted(page)).toHaveAttribute("data-painted", `${x}|${y}`);
 }
 
@@ -153,30 +153,32 @@ test("draws dot, density and contour plots from one frame, and a histogram", asy
   expect(density.colours).toBeGreaterThan(20);
 
   // A dot plot is the same bins in one colour.
-  await page.getByRole("radio", { name: "Dot", exact: true }).click();
+  await page.getByLabel("Plot type").selectOption("dot");
   await expect(painted(page)).toHaveAttribute("data-kind", "dot");
   const dots = await dataColours(page);
   expect(dots.colours).toBe(1);
   expect(dots.pixels).toBeGreaterThan(density.pixels * 0.9);
   expect(dots.pixels).toBeLessThan(density.pixels * 1.1);
 
-  await page.getByRole("radio", { name: "Contour" }).click();
+  await page.getByLabel("Plot type").selectOption("contour");
   await expect(painted(page)).toHaveAttribute("data-kind", "contour");
   expect((await dataColours(page)).colours).toBeGreaterThan(5);
-  await page.getByRole("radio", { name: "Density" }).click();
+  await page.getByLabel("Plot type").selectOption("density");
   await expect(painted(page)).toHaveAttribute("data-kind", "density");
   // None of that asked the engine for anything.
   expect(frames).toBe(0);
 
   // A histogram is the engine's row of bins for the x parameter.
-  await page.getByRole("radio", { name: "Histogram" }).click();
+  await page.getByLabel("Plot type").selectOption("histogram");
   await expect(painted(page)).toHaveAttribute("data-kind", "histogram");
   await expect(painted(page)).toHaveAttribute("data-painted", "FSC-A|");
   expect(frames).toBe(1);
   expect((await dataColours(page)).pixels).toBeGreaterThan(2000);
   await expect(page.locator(".plot-foot")).toContainText(/20,000 events · FSC-A linear$/);
   const counted = await painted(page).screenshot();
-  await page.getByLabel("Histogram height").selectOption("peak");
+  await axisTitle(page, "Y").click();
+  await page.getByRole("option", { name: "% of peak" }).click();
+  await page.mouse.move(4, 4);
   await expect.poll(async () => (await painted(page).screenshot()).equals(counted)).toBe(false);
   expect(frames).toBe(1);
 
@@ -197,7 +199,7 @@ async function scaleOf(page: Page, sample: number, name: string) {
 }
 
 test("changes an axis scale for this sample or for all of them", async ({ page }) => {
-  await page.getByRole("button", { name: "X axis scale" }).click();
+  await openScale(page, "X");
   const editor = page.getByRole("form", { name: "X axis scale" });
   await expect(editor).toBeVisible();
   await expect(editor.getByLabel("Scale", { exact: true })).toHaveValue("linear");
@@ -213,7 +215,6 @@ test("changes an axis scale for this sample or for all of them", async ({ page }
   await editor.getByLabel("Scale", { exact: true }).selectOption("biex");
   await expect(editor.getByRole("status")).toHaveText("Fitted to the events shown.");
   await expect(page.locator(".plot-foot")).toContainText("FSC-A biexponential");
-  await expect(page.getByRole("button", { name: "X axis scale" })).toHaveText("biexponential");
   expect((await scaleOf(page, small, "FSC-A"))?.scale).toMatchObject({ type: "biex", neg: 0 });
   expect((await scaleOf(page, large, "FSC-A"))?.scale.type).toBe("linear");
 
@@ -249,7 +250,7 @@ test("fits an axis scale to the events shown, with Auto scale or by picking a ki
   // Until it is fitted the axis covers the detector's range, far above the events.
   expect(await scaleOf(page, small, "B530-A")).toMatchObject({ stored: false, scale: { type: "biex", max_range: 262144 } });
 
-  await page.getByRole("button", { name: "X axis scale" }).click();
+  await openScale(page, "X");
   const editor = page.getByRole("form", { name: "X axis scale" });
   await editor.getByRole("button", { name: "Auto scale" }).click();
   await expect(editor.getByRole("status")).toHaveText("Fitted to the events shown.");
@@ -278,38 +279,44 @@ test("fits an axis scale to the events shown, with Auto scale or by picking a ki
   }
   await page.getByRole("button", { name: "Undo" }).click();
   await expect.poll(async () => (await scaleOf(page, small, "B530-A"))?.stored).toBe(false);
-  await expect(page.getByRole("button", { name: "X axis scale" })).toHaveText("biexponential");
+  await axisTitle(page, "X").click();
+  await expect(page.getByRole("button", { name: "X axis scale" })).toContainText("biexponential");
 });
 
 test("changes what an axis shows from its title on the plot", async ({ page }) => {
-  const title = (side: "X" | "Y") => page.getByRole("button", { name: new RegExp(`^${side} axis title: `) });
-  const picker = (side: "X" | "Y") => page.getByRole("combobox", { name: `${side} axis parameter`, exact: true });
+  const title = (side: "X" | "Y") => axisTitle(page, side);
   await expect(title("X")).toHaveText(/^FSC-A/);
   await expect(title("Y")).toHaveText(/^SSC-A/);
 
-  // A click on the title lists the parameters, with the one shown marked.
+  // A click on the title lists the stains first, by name, then scatter, with
+  // the one shown marked. The heights and widths are folded.
   await title("X").click();
   const list = page.getByRole("listbox", { name: "X axis parameter" });
-  await expect(list.getByRole("option")).toHaveText(
-    PARAMETERS.map((entry) => (entry.label === "" ? entry.name : `${entry.name} · ${entry.label}`)),
-  );
+  await expect(list.getByRole("option")).toHaveText(["CD3 FITC B530-A", "CD4 APC R670-A", "CD8 BV421 V450-A", "FSC-A", "SSC-A"]);
   await expect(list.getByRole("option", { selected: true })).toHaveText("FSC-A");
-  await list.getByRole("option", { name: "B530-A · CD3 FITC" }).click();
+  const heights = list.getByRole("button", { name: "Height and width (-H, -W)" });
+  await expect(heights).toHaveAttribute("aria-expanded", "false");
+  await heights.click();
+  await expect(list.getByRole("option")).toHaveCount(PARAMETERS.length);
+  await list.getByRole("option", { name: "CD3 FITC" }).click();
   await expect(list).toBeHidden();
   await expect(painted(page)).toHaveAttribute("data-painted", "B530-A|SSC-A");
   await expect(title("X")).toHaveText(/^B530-A · CD3 FITC/);
-  await expect(picker("X")).toHaveValue("3");
 
-  // The keys work in the list, and the title, Escape and a click elsewhere close it.
+  // The keys work in the list and open a folded section, and the title,
+  // Escape and a click elsewhere close it.
   await title("Y").click();
   const other = page.getByRole("listbox", { name: "Y axis parameter" });
-  await expect(other).toBeFocused();
+  await expect(page.getByRole("combobox", { name: "Find Y axis parameter" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(other.getByRole("option")).toHaveCount(PARAMETERS.length);
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(painted(page)).toHaveAttribute("data-painted", "B530-A|FSC-H");
-  await expect(picker("Y")).toHaveValue("2");
+  // The section that holds the parameter shown is open.
   await title("Y").click();
-  await expect(other).toBeVisible();
+  await expect(other.getByRole("option", { selected: true })).toHaveText("FSC-H");
   await page.keyboard.press("Escape");
   await expect(other).toBeHidden();
   await expect(title("Y")).toBeFocused();
@@ -324,12 +331,39 @@ test("changes what an axis shows from its title on the plot", async ({ page }) =
   await expect(painted(page)).toHaveAttribute("data-painted", "B530-A|FSC-H");
 
   // Under a histogram the y title lists the two ways to read its height.
-  await page.getByRole("radio", { name: "Histogram" }).click();
+  await page.getByLabel("Plot type").selectOption("histogram");
   await expect(title("Y")).toHaveText(/^Count/);
   await title("Y").click();
   await page.getByRole("listbox", { name: "Histogram height" }).getByRole("option", { name: "% of peak" }).click();
   await expect(title("Y")).toHaveText(/^% of peak/);
-  await expect(page.getByRole("combobox", { name: "Histogram height" })).toHaveValue("peak");
+});
+
+test("the edges beside the plot resize the panels, and stay where they were put", async ({ page }) => {
+  const width = async (panel: string) => (await page.locator(panel).boundingBox())?.width ?? 0;
+  for (const [panel, label, sign] of [
+    [".samples", "Width of the sample list", 1],
+    [".inspector", "Width of the gating tree", -1],
+  ] as const) {
+    const edge = page.getByRole("separator", { name: label });
+    const usual = await width(panel);
+    const plot = await width(".plot-panel");
+    const box = await edge.boundingBox();
+    if (box === null) throw new Error("The edge has no place.");
+    const from: [number, number] = [box.x + box.width / 2, box.y + 200];
+    await drag(page, from, [from[0] + sign * 40, from[1]]);
+    await expect.poll(() => width(panel)).toBeCloseTo(usual + 40, 0);
+    expect(await width(".plot-panel")).toBeCloseTo(plot - 40, 0);
+    // The plot is drawn again at its new size, and the width outlives the page.
+    await page.reload();
+    await showSample(page, /Synthetic 20K/);
+    expect(await width(panel)).toBeCloseTo(usual + 40, 0);
+    // The arrow keys move it too, and a double click puts it back.
+    await edge.focus();
+    await page.keyboard.press(sign === 1 ? "ArrowLeft" : "ArrowRight");
+    await expect.poll(() => width(panel)).toBeCloseTo(usual + 24, 0);
+    await edge.dblclick();
+    await expect.poll(() => width(panel)).toBeCloseTo(usual, 0);
+  }
 });
 
 test("finds a parameter in a long list by typing part of its name", async ({ page }) => {
@@ -341,7 +375,8 @@ test("finds a parameter in a long list by typing part of its name", async ({ pag
     const find = page.getByRole("combobox", { name: "Find Y axis parameter" });
     const list = page.getByRole("listbox", { name: "Y axis parameter" });
     await expect(find).toBeFocused();
-    await expect(list.getByRole("option")).toHaveCount(11);
+    // This file names no stains, so its detectors are not folded away; FSC-H, SSC-H and the like are.
+    await expect(list.getByRole("button", { name: "Height and width (-H, -W)" })).toHaveAttribute("aria-expanded", "false");
     await find.fill("cy5 perc");
     await expect(list.getByRole("option")).toHaveText(["PerCP-Cy5-5-A"]);
     await find.fill("no such");
@@ -497,8 +532,8 @@ test("looks inside a gate, splits it into quadrants and moves the split", async 
 });
 
 test("draws a range gate on a histogram and changes its ends", async ({ page }) => {
-  await page.getByLabel("X axis parameter").selectOption(String(PARAMETERS.findIndex((parameter) => parameter.name === "B530-A")));
-  await page.getByRole("radio", { name: "Histogram" }).click();
+  await pickAxis(page, "X", "B530-A");
+  await page.getByLabel("Plot type").selectOption("histogram");
   await expect(painted(page)).toHaveAttribute("data-painted", "B530-A|");
   const at = await plotPoint(page);
   await page.getByRole("radio", { name: "Range gate" }).click();
@@ -521,8 +556,8 @@ test("draws a range gate on a histogram and changes its ends", async ({ page }) 
 });
 
 test("splits a histogram and a dot plot in two with the bisector gate", async ({ page }) => {
-  await page.getByLabel("X axis parameter").selectOption(String(PARAMETERS.findIndex((parameter) => parameter.name === "B530-A")));
-  await page.getByRole("radio", { name: "Histogram" }).click();
+  await pickAxis(page, "X", "B530-A");
+  await page.getByLabel("Plot type").selectOption("histogram");
   await expect(painted(page)).toHaveAttribute("data-painted", "B530-A|");
   await expect(overlay(page)).toHaveAttribute("data-gates", "1");
   let at = await plotPoint(page);
@@ -550,7 +585,7 @@ test("splits a histogram and a dot plot in two with the bisector gate", async ({
   await expect(overlay(page)).toHaveAttribute("data-gates", "1");
 
   // On a dot plot, Shift-click splits top from bottom.
-  await page.getByRole("radio", { name: "Dot" }).click();
+  await page.getByLabel("Plot type").selectOption("dot");
   await chooseAxes(page, "B530-A", "R670-A");
   at = await plotPoint(page);
   const before = Number(await overlay(page).getAttribute("data-gates"));
@@ -570,9 +605,14 @@ test("splits a histogram and a dot plot in two with the bisector gate", async ({
 });
 
 test("offers a sample's compensated parameters on the axes, and gates on them", async ({ page }) => {
-  const x = page.getByLabel("X axis parameter");
-  const y = page.getByLabel("Y axis parameter");
-  await expect(x.locator("option")).toHaveCount(PARAMETERS.length);
+  const compensated = async (): Promise<number> => {
+    await axisTitle(page, "X").click();
+    await page.getByRole("combobox", { name: "Find X axis parameter" }).fill("comp-");
+    const count = await page.getByRole("listbox", { name: "X axis parameter" }).getByRole("option").count();
+    await page.keyboard.press("Escape");
+    return count;
+  };
+  expect(await compensated()).toBe(0);
 
   // A matrix for the small sample only: its results are parameters after the file's own.
   const stains = PARAMETERS.filter((parameter) => parameter.label !== "");
@@ -590,11 +630,8 @@ test("offers a sample's compensated parameters on the axes, and gates on them", 
   // The matrix was given behind the interface's back, so it is told to look again.
   await page.reload();
   await showSample(page, /Synthetic 20K/);
-  await expect(x.locator("option")).toHaveCount(PARAMETERS.length + stains.length);
-  const valueOf = async (name: string) => (await x.locator("option", { hasText: name }).first().getAttribute("value")) ?? "";
-  await x.selectOption(await valueOf("Comp-B530-A"));
-  await y.selectOption(await valueOf("Comp-R670-A"));
-  await expect(painted(page)).toHaveAttribute("data-painted", "Comp-B530-A|Comp-R670-A");
+  expect(await compensated()).toBe(stains.length);
+  await chooseAxes(page, "Comp-B530-A", "Comp-R670-A");
   await page.mouse.move(4, 4);
   await expect(page.locator(".plot-foot")).toContainText(/^20,000 events · Comp-B530-A biexponential/);
   expect((await dataColours(page)).pixels).toBeGreaterThan(1000);
@@ -611,8 +648,8 @@ test("offers a sample's compensated parameters on the axes, and gates on them", 
 
   // A sample without the matrix does not have them: its plot goes back to the usual axes.
   await showSample(page, /Synthetic 1M/);
-  await expect(x.locator("option")).toHaveCount(PARAMETERS.length);
   await expect(painted(page)).toHaveAttribute("data-painted", "FSC-A|SSC-A");
+  expect(await compensated()).toBe(0);
   // And the choice is remembered for the samples that do.
   await showSample(page, /Synthetic 20K/);
   await expect(painted(page)).toHaveAttribute("data-painted", "Comp-B530-A|Comp-R670-A");
@@ -639,13 +676,13 @@ test("redraws a million events well inside a tenth of a second", async ({ page }
   }
   // The other pictures of the same frame.
   for (const kind of ["Dot", "Contour", "Density"] as const) {
-    await page.getByRole("radio", { name: kind, exact: true }).click();
+    await page.getByLabel("Plot type").selectOption({ label: kind });
     await expect(painted(page)).toHaveAttribute("data-kind", kind.toLowerCase());
     const { paint } = await read();
     paints.push(paint);
     lines.push(`${kind.toLowerCase()}: paint ${paint} ms`);
   }
-  await page.getByRole("radio", { name: "Histogram" }).click();
+  await page.getByLabel("Plot type").selectOption("histogram");
   await expect(painted(page)).toHaveAttribute("data-kind", "histogram");
   const histogram = await read();
   paints.push(histogram.paint);

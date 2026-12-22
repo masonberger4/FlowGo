@@ -1,5 +1,5 @@
 import "../styles/tiles.css";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { decodePlot } from "../engine/frame";
 import type { SampleRow, ScaleRow, TreeReply } from "../engine/types";
 import { PlotTile, type TileContent } from "../plot/PlotTile";
@@ -88,7 +88,20 @@ export function GatingPath({ sample }: { sample: SampleRow }) {
 }
 
 /** The same plot, on the same parameters and population, for every well. */
-export function WellPlots({ sample, x, y, population }: { sample: SampleRow; x: string; y: string | null; population: string[] }) {
+export function WellPlots({
+  sample,
+  x,
+  y,
+  population,
+  titles,
+}: {
+  sample: SampleRow;
+  x: string;
+  y: string | null;
+  population: string[];
+  /** The axis titles, which the small plots have no room for. */
+  titles: ReactNode;
+}) {
   const store = useStore();
   const { samples, selected, workspace, plot } = useAppState();
   const [scope, setScope] = useState<"plate" | "selected">(() => (selected.size > 1 ? "selected" : "plate"));
@@ -176,6 +189,7 @@ export function WellPlots({ sample, x, y, population }: { sample: SampleRow; x: 
           </div>
         )}
       </div>
+      {titles}
       <div className="plot-foot">
         {selected.size > 1 && (
           <select aria-label="Samples shown" value={chosen} onChange={(event) => setScope(event.target.value as typeof scope)}>

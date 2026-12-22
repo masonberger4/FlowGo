@@ -21,6 +21,7 @@ import { FlowJoImport } from "./flowjo/FlowJoImport";
 import { GateTreePanel } from "./GateTreePanel";
 import { HeatmapScreen } from "./heatmap/HeatmapScreen";
 import { LayoutsScreen } from "./layouts/LayoutsScreen";
+import { PanelEdge } from "./PanelEdge";
 import { PlotPanel } from "./PlotPanel";
 import { SampleList } from "./SampleList";
 import { SaveOnClose } from "./SaveOnClose";
@@ -87,6 +88,8 @@ export function App() {
             <GateTreePanel />
             <StatsPanel />
           </aside>
+          <PanelEdge side="samples" label="Width of the sample list" />
+          <PanelEdge side="inspector" label="Width of the gating tree" />
         </main>
       ) : (
         <Welcome />
