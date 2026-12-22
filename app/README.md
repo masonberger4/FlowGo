@@ -131,6 +131,35 @@ only when it is scrolled near, four plots at a time, on a coarser grid
 (`bins` of `plot.frame`), and has a canvas only while it is near. Tests:
 `tests/steps.test.ts` and `e2e/tiles.spec.ts`.
 
+The **Compare** list of One plot chooses a control (`plot.control` in the
+store): its events lie in grey behind the sample's, or its histogram behind
+the sample's, and the line under the plot gives both percents of the picked
+gate. `src/ui/Compare.tsx` asks `plot.frame` for the sample in focus with
+`control` naming the other sample. The engine then counts the control's events
+on the scales and in the gates of the sample in focus, whatever gates and
+scales the control has of its own, and finds the parameters by name. The
+choice stays while stepping through samples, and nothing is drawn while the
+control itself is in focus. Test: `e2e/compare.spec.ts`.
+
+The **Fit** size of All wells makes the plots as large as the panel has room
+for (`fitSize`), so a 96-well plate shows without scrolling. Plots that come
+out small have no heading, percent or sentence; hovering gives the well's
+name and its percent.
+
+While a population is picked in the gating tree, the sample list shows its
+percent of its parent and its count in every sample, in place of the events,
+and both columns sort. `src/state/shares.ts` asks the engine for them
+(`plate.heatmap`, eight samples at a time). A sample is marked, in the list
+and with an orange frame in All wells, when its percent is more than 3.5
+robust standard deviations (from the median absolute deviation) and more than
+2 percentage points from the median of the samples with its plate and
+parameters, of which there must be at least five.
+
+After a gate is moved, the line under the plot says that it changed on this
+sample only and offers to apply the sample's gates to its plate or to other
+samples (`src/ui/MovedGate.tsx`; `moved` in the store). Samples of a
+synchronized group get no offer, since their gates have moved together.
+
 The scale editor (`src/plot/ScaleEditor.tsx`) asks the engine for a scale
 fitted to the events the plot shows (`scales.fit`: a sample, a parameter, a
 kind of scale and the population) when a kind of scale is picked or "Auto

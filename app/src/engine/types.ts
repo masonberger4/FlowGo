@@ -156,6 +156,10 @@ interface PlotHeader {
   /** The largest count of any bin. */
   peak: number;
   x: Axis;
+  /** The other sample whose events were counted, when one was asked for. */
+  control?: number;
+  /** With a control: how many of its events are inside each gate of `sample`. */
+  gates?: { id: number; count: number | null; of_parent: number | null }[];
 }
 
 export interface GridHeader extends PlotHeader {

@@ -33,7 +33,8 @@ export interface Toast {
 }
 
 export type PlotMode = "one" | "path" | "wells";
-export type TileSize = "small" | "medium" | "large";
+/** `fit` makes the wells of a plate as large as the window has room for. */
+export type TileSize = "fit" | "small" | "medium" | "large";
 
 export interface PlotSetup {
   /** The parameters on the x and y axes, by panel and by name, so that stepping through a plate keeps them. */
@@ -46,9 +47,19 @@ export interface PlotSetup {
   mode: PlotMode;
   /** How large the plots are when there are several. */
   tiles: TileSize;
+  /** The sample whose events lie in grey behind the plot. It stays while stepping through samples. */
+  control: number | null;
 }
 
-const PLOT: PlotSetup = { axes: {}, kind: "density", grid: "density", histogramY: "count", mode: "one", tiles: "medium" };
+const PLOT: PlotSetup = {
+  axes: {},
+  kind: "density",
+  grid: "density",
+  histogramY: "count",
+  mode: "one",
+  tiles: "medium",
+  control: null,
+};
 
 export interface AppState {
   /** The first answer from the engine has arrived. */
@@ -67,6 +78,8 @@ export interface AppState {
   view: number | null;
   /** The population picked in the gating tree or on the plot. */
   picked: number | null;
+  /** The gate last moved, and the sample it was moved on, until it is applied to others or let be. */
+  moved: { sample: number; name: string } | null;
   /** How the plot is set up. It is kept while another screen is open. */
   plot: PlotSetup;
   /** What the engine is doing, when it takes long enough to say. */
@@ -108,6 +121,7 @@ export class Store {
     tree: null,
     view: null,
     picked: null,
+    moved: null,
     plot: PLOT,
     busy: null,
     toasts: [],
@@ -184,7 +198,7 @@ export class Store {
     const selected = new Set(sameFile ? [...this.state.selected].filter((id) => ids.has(id)) : []);
     const focus = sameFile && this.state.focus !== null && ids.has(this.state.focus) ? this.state.focus : null;
     // Another workspace starts with the usual plot.
-    this.set({ workspace, samples, selected, focus, ...(sameFile ? {} : { plot: PLOT }) });
+    this.set({ workspace, samples, selected, focus, ...(sameFile ? {} : { plot: PLOT, moved: null }) });
     this.host.setTitle(workspace.name ? `${workspace.name} - FlowGo` : "FlowGo");
     await this.loadTree();
   }
@@ -415,6 +429,7 @@ export class Store {
   private step(command: "history.undo" | "history.redo"): Promise<void> {
     return this.run(null, async () => {
       const report = await this.host.call<StepReport>(command);
+      this.dismissMoved();
       await this.follow(report.state);
     });
   }
@@ -464,7 +479,17 @@ export class Store {
   async editGates(edits: { id: number; gate: GateSpec }[], nudge = false): Promise<void> {
     const { focus } = this.state;
     if (focus === null || edits.length === 0) return;
-    await this.edit("gates.edit", { sample: focus, edits, nudge });
+    const names = new Set(
+      edits.map(({ id }) => this.current()?.populations.find((population) => population.id === id)?.name),
+    );
+    const [name] = names;
+    const report = await this.edit("gates.edit", { sample: focus, edits, nudge });
+    if (report !== null) this.set({ moved: { sample: focus, name: names.size === 1 && name ? name : "A gate" } });
+  }
+
+  /** Stops offering to apply the gate that was moved. */
+  dismissMoved(): void {
+    if (this.state.moved !== null) this.set({ moved: null });
   }
 
   async renameGate(id: number, name: string): Promise<void> {
@@ -483,6 +508,7 @@ export class Store {
     const { focus, samples } = this.state;
     if (focus === null) return;
     const report = await this.edit("gates.copy", { from: focus });
+    if (report !== null) this.dismissMoved();
     if (report?.done) this.toast("info", `Applied these gates to ${plural(samples.length - 1, "other sample", "other samples")}.`);
   }
 
@@ -495,6 +521,7 @@ export class Store {
     const others = to.filter((id) => id !== focus);
     if (focus === null || others.length === 0) return;
     const report = await this.edit("gates.copy", { from: focus, to: others });
+    if (report !== null) this.dismissMoved();
     if (report?.done) this.toast("info", `Applied these gates to ${plural(others.length, "sample", "samples")}.`);
   }
 

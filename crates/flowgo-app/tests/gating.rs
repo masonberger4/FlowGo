@@ -1001,3 +1001,90 @@ fn gates_are_copied_to_other_samples_and_kept_in_the_file() {
     assert_eq!(gone["populations"][0]["count"], Value::Null);
     assert!(gone["problem"].as_str().unwrap().contains("copy.fcs"));
 }
+
+#[test]
+fn a_control_is_counted_in_the_gates_and_on_the_scales_of_the_sample() {
+    let (s, dir, sample) = workspace("control");
+    // The control is the same file with one bit changed, so it must count
+    // as the sample does wherever the sample's gates and scales are used.
+    let mut bytes = fs::read(fixture(SAMPLE)).unwrap();
+    let data_end: usize = std::str::from_utf8(&bytes[34..42])
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    bytes[data_end] ^= 1;
+    fs::write(dir.join("control.fcs"), bytes).unwrap();
+    let report = call(&s, "samples.add", json!({ "paths": [dir.join("control.fcs")] }));
+    let control = report["added"][0].as_u64().unwrap();
+    let data = columns();
+    let (linear, biex_x, biex_y) = parameters(&s, sample);
+    let add = |of: u64, name: &str, parent: Option<u64>, gate: Value| {
+        call(
+            &s,
+            "gates.add",
+            json!({ "sample": of, "name": name, "parent": parent, "gate": gate }),
+        )["ids"][0]
+            .as_u64()
+            .unwrap()
+    };
+    let cells = add(sample, "Cells", None, middle(&data, linear, biex_x, 0.2, 0.8));
+    let bright = add(
+        sample,
+        "Bright",
+        Some(cells),
+        json!({ "type": "range", "x": biex_y, "range": { "min": quantile(&data[biex_y], 0.5) } }),
+    );
+    // The control has a gate of the same name in another place, and another
+    // scale on the plot's axis. Neither is used.
+    add(control, "Cells", None, middle(&data, linear, biex_x, 0.45, 0.55));
+    let own_scale = json!({ "type": "linear", "min": 0.0, "max": 1000.0 });
+    call(
+        &s,
+        "scales.set",
+        json!({ "sample": control, "parameter": biex_y, "scale": own_scale }),
+    );
+    let before = listed_counts(&s, control);
+
+    for y in [Some(biex_y), None] {
+        let plot = json!({ "sample": sample, "x": biex_x, "y": y, "population": cells });
+        let (front, counts) = frame(&s, plot.clone());
+        let mut asked = plot;
+        asked["control"] = control.into();
+        let (behind, control_counts) = frame(&s, asked);
+        assert_eq!(control_counts, counts);
+        for part in ["sample", "population", "revision", "kind", "bins", "shown"] {
+            assert_eq!(behind[part], front[part], "{part}");
+        }
+        for axis in ["x", "y"] {
+            assert_eq!(behind[axis]["scale"], front[axis]["scale"]);
+        }
+        assert_eq!(behind["control"], control);
+        assert!(front.get("control").is_none());
+        let inside: HashMap<u64, u64> = behind["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["id"].as_u64().unwrap(), row["count"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(inside, listed_counts(&s, sample));
+        let share = inside[&bright] as f64 / inside[&cells] as f64 * 100.0;
+        let row = behind["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == bright);
+        assert!((row.unwrap()["of_parent"].as_f64().unwrap() - share).abs() < 1e-9);
+    }
+    // The control's own gates and counts are as they were.
+    assert_eq!(listed_counts(&s, control), before);
+
+    assert_eq!(
+        code(
+            &s,
+            "plot.frame",
+            json!({ "sample": sample, "x": biex_x, "control": 999_999 })
+        ),
+        "not_found"
+    );
+}

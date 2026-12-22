@@ -20,8 +20,10 @@ import { editsOf, freshName, type PlotAxes, type PlotGate, plotGates, type Shape
 import { parameterSections, stainOf } from "../state/markers";
 import { type PlotMode, type TileSize, useAppState, useStore } from "../state/store";
 import { childrenOf, lineage, pathOf } from "../state/tree";
+import { CompareLegend, CompareSelect, useControl } from "./Compare";
 import { TOOLS } from "./gateTools";
 import { plainKey } from "./keys";
+import { MovedGate, useMovedGate } from "./MovedGate";
 import { GatingPath, WellPlots } from "./MultiPlots";
 
 function parameterTitle(parameter: { name: string; label?: string }): string {
@@ -59,6 +61,7 @@ const MODES: { mode: PlotMode; name: string; hint: string }[] = [
 ];
 
 const TILES: { size: TileSize; name: string }[] = [
+  { size: "fit", name: "Fit" },
   { size: "small", name: "Small" },
   { size: "medium", name: "Medium" },
   { size: "large", name: "Large" },
@@ -85,6 +88,7 @@ function Plot({ sample }: { sample: SampleRow }) {
   const [listed, setListed] = useState<{ sample: number; rows: ScaleRow[] } | null>(null);
   const [loaded, setLoaded] = useState<Loaded>({ state: "idle" });
   const [probe, setProbe] = useState<Probe | null>(null);
+  const moved = useMovedGate();
   const [tool, setTool] = useState<Tool>("select");
   // A gate that has been drawn and waits for its name.
   const [pending, setPending] = useState<{ shape: Shape; anchor: { left: number; top: number } } | null>(null);
@@ -186,6 +190,7 @@ function Plot({ sample }: { sample: SampleRow }) {
 
   const frame = loaded.state === "ready" ? loaded.frame : null;
   const header = frame?.header ?? null;
+  const control = useControl(sample, frame, mode === "one" && !sample.missing ? x : undefined, single ? null : y, view);
   const plotAxes = useMemo<PlotAxes | null>(
     () => (header === null ? null : { x: header.x, y: header.kind === "grid" ? header.y : null }),
     [header],
@@ -496,13 +501,14 @@ function Plot({ sample }: { sample: SampleRow }) {
           </>
         ) : (
           <div className="tool-group" role="radiogroup" aria-label="Plot size">
-            {TILES.map((entry) => (
+            {TILES.filter((entry) => mode === "wells" || entry.size !== "fit").map((entry) => (
               <button
                 key={entry.size}
                 type="button"
                 role="radio"
                 className="tool"
-                aria-checked={plot.tiles === entry.size}
+                aria-checked={(mode === "path" && plot.tiles === "fit" ? "medium" : plot.tiles) === entry.size}
+                title={entry.size === "fit" ? "The whole plate at once, without scrolling" : undefined}
                 onClick={() => store.setPlot({ tiles: entry.size })}
               >
                 {entry.name}
@@ -522,6 +528,7 @@ function Plot({ sample }: { sample: SampleRow }) {
             </option>
           ))}
         </select>
+        {mode === "one" && <CompareSelect sample={sample} />}
       </div>
       {mode === "path" && <GatingPath sample={sample} />}
       {mode === "wells" && chosen !== null && parameters !== null && (
@@ -565,6 +572,7 @@ function Plot({ sample }: { sample: SampleRow }) {
           <div className="plot-body" data-frame-ms={loaded.state === "ready" ? loaded.ms.toFixed(1) : undefined}>
             <PlotSurface
               frame={frame}
+              behind={control?.frame}
               kind={kind}
               histogramY={histogramY}
               gates={gates}
@@ -604,7 +612,9 @@ function Plot({ sample }: { sample: SampleRow }) {
             {loaded.state === "failed" && <div className="plot-note failed">{loaded.message}</div>}
           </div>
           <div className="plot-foot">
-            {header !== null && probe !== null ? (
+            {moved !== null ? (
+              <MovedGate {...moved} />
+            ) : header !== null && probe !== null ? (
               <span className="tabular" data-testid="probe">
                 {header.x.name} {readable(probe.x)}
                 {header.kind === "grid" && probe.y !== null ? ` · ${header.y.name} ${readable(probe.y)}` : ""} ·{" "}
@@ -619,7 +629,7 @@ function Plot({ sample }: { sample: SampleRow }) {
             ) : (
               <span />
             )}
-            {header !== null && tool === "auto" && candidate !== null ? (
+            {moved !== null ? null : header !== null && tool === "auto" && candidate !== null ? (
               <span className="plot-hint" data-testid="auto-candidate">
                 Click to keep: {candidate.inside.toLocaleString("en-US")} of {candidate.of.toLocaleString("en-US")} events
                 {candidate.of > 0 ? ` (${((100 * candidate.inside) / candidate.of).toFixed(1)}%)` : ""}
@@ -627,6 +637,7 @@ function Plot({ sample }: { sample: SampleRow }) {
             ) : (
               header !== null && tool !== "select" && activeTool !== undefined && <span className="plot-hint">{activeTool.hint}</span>
             )}
+            {control !== null && <CompareLegend sample={sample} control={control} />}
           </div>
         </>
       )}

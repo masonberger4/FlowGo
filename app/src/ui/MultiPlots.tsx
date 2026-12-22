@@ -1,18 +1,28 @@
 import "../styles/tiles.css";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { decodePlot } from "../engine/frame";
 import type { SampleRow, ScaleRow, TreeReply } from "../engine/types";
 import { PlotTile, type TileContent } from "../plot/PlotTile";
 import { type PlotAxes, plotGates } from "../plot/shapes";
-import { gateSteps, wellGrid, wellOf } from "../plot/steps";
+import { fitColumns, fitSize, gateSteps, wellGrid, wellOf } from "../plot/steps";
 import type { PlotFrame } from "../engine/frame";
+import { useShares } from "../state/shares";
 import { type TileSize, useAppState, useStore } from "../state/store";
 import { findPath } from "../state/tree";
+import { formatPercent } from "./gateTree";
 import { rowLetter } from "./heatmap/plate";
 
 /** Of a plot with its axes written out, and of one of the many on a plate, in CSS pixels. */
-const STEP_SIZES: Record<TileSize, number> = { small: 220, medium: 280, large: 380 };
-const WELL_SIZES: Record<TileSize, number> = { small: 84, medium: 128, large: 200 };
+const STEP_SIZES: Record<TileSize, number> = { fit: 280, small: 220, medium: 280, large: 380 };
+const WELL_SIZES: Record<Exclude<TileSize, "fit">, number> = { small: 84, medium: 128, large: 200 };
+
+/** The letters beside a plate that fits, the numbers over it, and the space around both, in CSS pixels. */
+const FIT_LETTERS = 18;
+const FIT_NUMBERS = 16;
+const FIT_PADDING = 8;
+/** From this size on a plot that fits has its heading and percent, for which it gives up some of its height. */
+const FIT_HEADED = 110;
+const HEADING = 20;
 
 const axesOf = ({ header }: PlotFrame): PlotAxes => ({ x: header.x, y: header.kind === "grid" ? header.y : null });
 
@@ -122,7 +132,37 @@ export function WellPlots({
     const plates = new Set(shown.map((other) => other.plate));
     return plates.size > 1 ? null : wellGrid(shown);
   }, [shown]);
-  const size = WELL_SIZES[plot.tiles];
+  const { path, shares, odd } = useShares(store);
+  const fits = plot.tiles === "fit";
+  const box = useRef<HTMLDivElement>(null);
+  const [space, setSpace] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (element === null) return;
+    // The border box, which a scroll bar does not change.
+    const measure = () => setSpace({ width: element.offsetWidth, height: element.offsetHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const room = {
+    width: space.width - 2 * FIT_PADDING - (grid === null ? 0 : FIT_LETTERS + 2),
+    height: space.height - 2 * FIT_PADDING - (grid === null ? 0 : FIT_NUMBERS + 2),
+  };
+  const flow = fits && grid === null ? fitColumns(room, shown.length) : 1;
+  const [down, across] = grid === null ? [Math.ceil(shown.length / flow), flow] : [grid.rows, grid.columns];
+  const bare = plot.tiles === "fit" ? fitSize(room, down, across) : 0;
+  const headed = plot.tiles !== "fit" || bare >= FIT_HEADED;
+  const size =
+    plot.tiles !== "fit"
+      ? WELL_SIZES[plot.tiles]
+      : headed
+        ? fitSize({ width: room.width, height: room.height - HEADING * down }, down, across)
+        : bare;
+  const picked = path?.[path.length - 1] ?? null;
+  const share = (id: number) =>
+    picked === null || !shares.has(id) ? null : `${picked} ${formatPercent(shares.get(id)?.percent)}%`;
   const where = population.length === 0 ? "All events" : population.join(" › ");
 
   const tile = (other: SampleRow, place?: { row: number; column: number }) => (
@@ -136,9 +176,11 @@ export function WellPlots({
       width={size}
       height={size}
       compact
+      tiny={!headed}
+      odd={odd.has(other.id)}
       caption={(place === undefined ? null : wellOf(other)) ?? other.name}
       detail={events}
-      title={[other.name, other.well, other.plate].filter(Boolean).join(" · ")}
+      title={[other.name, other.well, other.plate, share(other.id)].filter(Boolean).join(" · ")}
       current={other.id === sample.id}
       style={place === undefined ? undefined : { gridRow: place.row + 2, gridColumn: place.column + 2 }}
       onOpen={() => store.openSample(other.id)}
@@ -173,11 +215,11 @@ export function WellPlots({
 
   return (
     <>
-      <div className="plot-tiles" role="group" aria-label="Plots of every well">
+      <div className={fits ? "plot-tiles fit" : "plot-tiles"} role="group" aria-label="Plots of every well" ref={box}>
         {grid === null ? (
-          <div className="tile-flow">{shown.map((other) => tile(other))}</div>
+          <div className="tile-flow" style={fits ? { width: flow * (size + 4) } : undefined}>{shown.map((other) => tile(other))}</div>
         ) : (
-          <div className="tile-plate" style={{ gridTemplateColumns: `auto repeat(${grid.columns}, ${size + 2}px)` }}>
+          <div className="tile-plate" style={{ gridTemplateColumns: `${fits ? `${FIT_LETTERS}px` : "auto"} repeat(${grid.columns}, ${size + 2}px)` }}>
             {Array.from({ length: grid.columns }, (_, column) => (
               <span key={column} className="tile-column" style={{ gridRow: 1, gridColumn: column + 2 }}>
                 {grid.column + column + 1}
@@ -205,7 +247,9 @@ export function WellPlots({
         <span>
           {shown.length.toLocaleString("en-US")} {shown.length === 1 ? "sample" : "samples"} · {where}
         </span>
-        <span className="plot-hint">Click a plot to open it.</span>
+        <span className="plot-hint">
+          {shown.some((other) => odd.has(other.id)) ? `Orange: ${picked} % far from the rest. ` : ""}Click a plot to open it.
+        </span>
       </div>
     </>
   );

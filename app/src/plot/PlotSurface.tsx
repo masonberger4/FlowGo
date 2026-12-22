@@ -45,6 +45,8 @@ export type Tool = "select" | "polygon" | "rectangle" | "ellipse" | "quadrant" |
 
 export interface PlotSurfaceProps {
   frame: PlotFrame | null;
+  /** Another sample's counts on the same axes, to show in grey behind the plot. */
+  behind?: PlotFrame | null;
   kind: PlotKind;
   histogramY: HistogramY;
   /** The gates to show, from `plotGates`. */
@@ -100,6 +102,7 @@ export function readTheme(element: Element, name: ThemeName): PlotTheme {
     ink: token("--plot-ink"),
     inkStrong: token("--text"),
     grid: token("--plot-grid"),
+    behind: token("--plot-behind"),
     ramp: buildRamp(RAMP_STOPS[name]),
     font: style.fontFamily,
   };
@@ -156,6 +159,7 @@ function drawnShape(action: Extract<Action, { type: "draw" }>): Shape {
 
 export function PlotSurface({
   frame,
+  behind = null,
   kind,
   histogramY,
   gates,
@@ -255,15 +259,18 @@ export function PlotSurface({
       canvas.dataset.painted = "empty";
       delete canvas.dataset.kind;
       delete canvas.dataset.revision;
+      delete canvas.dataset.behind;
     } else {
-      paintPlot(context, size.width, size.height, frame, theme, { kind, histogramY, titles: !titled });
+      paintPlot(context, size.width, size.height, frame, theme, { kind, histogramY, titles: !titled, behind });
       const { header } = frame;
       canvas.dataset.painted = `${header.x.name}|${header.kind === "grid" ? header.y.name : ""}`;
       canvas.dataset.kind = header.kind === "grid" ? (kind === "histogram" ? "density" : kind) : "histogram";
       canvas.dataset.revision = String(header.revision);
+      if (behind === null) delete canvas.dataset.behind;
+      else canvas.dataset.behind = String(behind.header.control);
     }
     canvas.dataset.paintMs = (performance.now() - started).toFixed(1);
-  }, [frame, kind, histogramY, size, themeName, titled]);
+  }, [frame, behind, kind, histogramY, size, themeName, titled]);
 
   // What is drawn over it.
   useLayoutEffect(() => {

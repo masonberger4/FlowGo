@@ -46,6 +46,10 @@ export interface PlotTileProps {
   width: number;
   height: number;
   compact?: boolean;
+  /** Too small for a heading, a percent or a sentence: the plot alone. */
+  tiny?: boolean;
+  /** Far from the others. */
+  odd?: boolean;
   caption: string;
   detail?: (content: TileContent | null) => string;
   /** The whole of what a short caption stands for. */
@@ -61,7 +65,7 @@ export interface PlotTileProps {
 type Loaded = { request: string; content: TileContent | null; problem: string | null };
 
 export function PlotTile(props: PlotTileProps) {
-  const { request, load, note, kind, histogramY, width, height, compact = false, current = false, onQuiet } = props;
+  const { request, load, note, kind, histogramY, width, height, compact = false, tiny = false, odd = false, current = false, onQuiet } = props;
   const box = useRef<HTMLButtonElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [near, setNear] = useState(false);
@@ -133,34 +137,37 @@ export function PlotTile(props: PlotTileProps) {
       gates.map((gate) => ({
         shape: gate.shape,
         // A small plot has room for the percent alone.
-        labels: compact ? gate.parts.map((part) => percentText(part.percent)) : gateLabels(gate),
+        labels: tiny ? [] : compact ? gate.parts.map((part) => percentText(part.percent)) : gateLabels(gate),
         picked: false,
         dashed: gate.inverted,
       })),
     );
-  }, [content, drawn, kind, histogramY, width, height, compact, themeName]);
+  }, [content, drawn, kind, histogramY, width, height, compact, tiny, themeName]);
 
   const header = content?.frame.header ?? null;
   return (
     <button
       ref={box}
       type="button"
-      className="plot-tile"
+      className={odd ? "plot-tile odd" : "plot-tile"}
       style={{ ...props.style, width: width + 2 }}
       aria-current={current ? "true" : undefined}
-      title={props.title}
+      title={problem === null ? props.title : `${props.title} · ${problem}`}
+      aria-label={tiny ? props.title : undefined}
       data-state={problem !== null ? "problem" : settled ? "ready" : "loading"}
       data-shows={header === null ? undefined : `${header.x.name}|${header.kind === "grid" ? header.y.name : ""}`}
       data-gates={content?.gates.length ?? 0}
       onClick={props.onOpen}
     >
-      <span className="tile-head">
-        <span className="clip">{props.caption}</span>
-        <span className="tile-detail">{props.detail?.(problem === null ? content : null)}</span>
-      </span>
+      {!tiny && (
+        <span className="tile-head">
+          <span className="clip">{props.caption}</span>
+          <span className="tile-detail">{props.detail?.(problem === null ? content : null)}</span>
+        </span>
+      )}
       <span className="tile-plot" style={{ height }}>
         {drawn && problem === null && <canvas ref={canvas} style={{ width, height }} />}
-        {problem !== null && <span className="tile-note">{problem}</span>}
+        {problem !== null && <span className="tile-note">{tiny ? "–" : problem}</span>}
       </span>
     </button>
   );

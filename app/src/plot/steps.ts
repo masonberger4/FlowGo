@@ -57,6 +57,30 @@ export function wellOf(sample: Pick<SampleRow, "name" | "well">): string | null 
   return wellPosition(start) === null ? null : start;
 }
 
+/** What a small plot has around it: its border, and the gap to the next one. */
+const AROUND = 2;
+const GAP = 2;
+/** A plot smaller than this shows nothing. */
+const SMALLEST = 20;
+
+/**
+ * The side of the square plots that show `rows` by `columns` of them in a
+ * space, all at once unless they would be too small to read.
+ */
+export function fitSize(space: { width: number; height: number }, rows: number, columns: number): number {
+  const side = (length: number, count: number) => (length - GAP * (count - 1)) / count - AROUND;
+  return Math.max(SMALLEST, Math.floor(Math.min(side(space.width, columns), side(space.height, rows))));
+}
+
+/** The number of columns that makes `count` plots, one after the other, the largest in a space. */
+export function fitColumns(space: { width: number; height: number }, count: number): number {
+  let best = 1;
+  for (let columns = 2; columns <= count; columns++) {
+    if (fitSize(space, Math.ceil(count / columns), columns) > fitSize(space, Math.ceil(count / best), best)) best = columns;
+  }
+  return best;
+}
+
 export interface WellGrid {
   /** The first row and column used, from 0. */
   row: number;

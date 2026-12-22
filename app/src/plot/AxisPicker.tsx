@@ -39,6 +39,8 @@ export interface AxisPickerProps<T> {
   chosen: T;
   /** With a box to type part of a name into. */
   searched?: boolean;
+  /** What the empty box says. */
+  hint?: string;
   onChoose: (value: T) => void;
   onClose: () => void;
   /** Under the list, such as the way to the axis's scale. */
@@ -46,7 +48,7 @@ export interface AxisPickerProps<T> {
 }
 
 export function AxisPicker<T extends string | number>(props: AxisPickerProps<T>) {
-  const { label, sections, chosen, searched = false, onChoose, onClose, children } = props;
+  const { label, sections, chosen, searched = false, hint = "Find a parameter", onChoose, onClose, children } = props;
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const prefix = useId();
@@ -83,13 +85,11 @@ export function AxisPicker<T extends string | number>(props: AxisPickerProps<T>)
       ]),
     [shown],
   );
-  const [active, setActive] = useState<string | null>(`choice ${chosen}`);
+  const [pointed, setActive] = useState<string | null>(`choice ${chosen}`);
+  // Typing moves to the first match. It is worked out here and not set
+  // afterwards, so that Enter right after the last letter finds it.
+  const active = stops.some((stop) => stop.key === pointed) ? pointed : (stops[0]?.key ?? null);
   const at = stops.findIndex((stop) => stop.key === active);
-
-  // Typing moves to the first match.
-  useEffect(() => {
-    setActive((current) => (stops.some((stop) => stop.key === current) ? current : (stops[0]?.key ?? null)));
-  }, [stops]);
 
   useLayoutEffect(() => {
     (searched ? root.current?.querySelector("input") : list.current)?.focus();
@@ -160,7 +160,7 @@ export function AxisPicker<T extends string | number>(props: AxisPickerProps<T>)
           aria-expanded="true"
           aria-controls={`${prefix}list`}
           aria-activedescendant={active === null ? undefined : id(active)}
-          placeholder="Find a parameter"
+          placeholder={hint}
           autoComplete="off"
           spellCheck={false}
           value={typed}

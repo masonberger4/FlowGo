@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { groupStore, useGroupState } from "../state/groups";
 import { keywordsStore } from "../state/keywords";
+import { useShares } from "../state/shares";
 import { useAppState, useStore } from "../state/store";
-import { applyTargets, formatCount } from "./gateTree";
+import { applyTargets, formatCount, formatPercent } from "./gateTree";
 import { type GroupsForm, GroupsPanel } from "./groups/GroupsPanel";
 import { SearchIcon, WarningIcon } from "./icons";
 import { type PopupItem, PopupMenu } from "./PopupMenu";
@@ -11,7 +12,14 @@ import { plainKey } from "./keys";
 
 const ROW_HEIGHT = 30;
 
-const COLUMNS: { key: SortKey; label: string; className: string }[] = [
+interface Column {
+  key: SortKey;
+  label: string;
+  className: string;
+  title?: string;
+}
+
+const COLUMNS: Column[] = [
   { key: "name", label: "Name", className: "col-name" },
   { key: "well", label: "Well", className: "col-well" },
   { key: "events", label: "Events", className: "col-events" },
@@ -35,6 +43,24 @@ export function SampleList() {
   const [viewport, setViewport] = useState(400);
 
   // The group picked in the groups panel narrows the list to its samples.
+  // With a population picked in the gating tree, its percent and count take the place of the events.
+  const { path, shares, odd } = useShares(store);
+  const picked = path?.[path.length - 1] ?? null;
+  const columns = useMemo<Column[]>(() => {
+    if (path === null || picked === null) return COLUMNS;
+    const where = path.join(" / ");
+    const back = "Click All events in the gating tree to see the samples' events again.";
+    return [
+      ...COLUMNS.slice(0, 2),
+      { key: "percent", label: `${picked} %`, className: "col-percent", title: `${where}: percent of its parent. ${back}` },
+      { key: "count", label: "Count", className: "col-count", title: `${where}: events in it. ${back}` },
+    ];
+  }, [path, picked]);
+  // A column that is not shown does not sort.
+  const sorted = useMemo<Sort>(
+    () => (sort.key === "added" || columns.some((column) => column.key === sort.key) ? sort : { key: "added", descending: false }),
+    [columns, sort],
+  );
   const { groups, active } = useGroupState(groupStore(store));
   const members = useMemo(() => {
     const group = groups.find((row) => row.id === active);
@@ -42,8 +68,8 @@ export function SampleList() {
   }, [groups, active]);
   const rows = useMemo(() => {
     const listed = members === null ? samples : samples.filter((sample) => members.has(sample.id));
-    return sortSamples(filterSamples(listed, filter), sort);
-  }, [samples, members, filter, sort]);
+    return sortSamples(filterSamples(listed, filter), sorted, shares);
+  }, [samples, members, filter, sorted, shares]);
   const order = useMemo(() => rows.map((row) => row.id), [rows]);
 
   useLayoutEffect(() => {
@@ -173,17 +199,18 @@ export function SampleList() {
           onChange={(event) => setFilter(event.target.value)}
         />
       </label>
-      <div className="sample-columns" role="row">
-        {COLUMNS.map((column) => (
+      <div className={`sample-columns${picked === null ? "" : " shares"}`} role="row">
+        {columns.map((column) => (
           <button
             key={column.key}
             type="button"
             className={`column ${column.className}`}
-            aria-sort={sort.key !== column.key ? "none" : sort.descending ? "descending" : "ascending"}
+            title={column.title}
+            aria-sort={sorted.key !== column.key ? "none" : sorted.descending ? "descending" : "ascending"}
             onClick={() => header(column.key)}
           >
-            {column.label}
-            {sort.key === column.key && <span className="sort-arrow">{sort.descending ? "↓" : "↑"}</span>}
+            <span className="clip">{column.label}</span>
+            {sorted.key === column.key && <span className="sort-arrow">{sorted.descending ? "↓" : "↑"}</span>}
           </button>
         ))}
       </div>
@@ -221,7 +248,7 @@ export function SampleList() {
                 key={row.id}
                 role="option"
                 aria-selected={selected.has(row.id)}
-                className={`sample-row${selected.has(row.id) ? " selected" : ""}${focus === row.id ? " focus" : ""}`}
+                className={`sample-row${picked === null ? "" : " shares"}${selected.has(row.id) ? " selected" : ""}${focus === row.id ? " focus" : ""}`}
                 style={{ top: (first + offset) * ROW_HEIGHT, height: ROW_HEIGHT }}
                 title={row.missing ? `The file is no longer at ${row.path}` : row.path}
                 onClick={(event) =>
@@ -242,7 +269,20 @@ export function SampleList() {
                   <span className="clip">{row.name}</span>
                 </span>
                 <span className="col-well">{row.well ?? ""}</span>
-                <span className="col-events tabular">{row.events.toLocaleString("en-US")}</span>
+                {picked === null ? (
+                  <span className="col-events tabular">{row.events.toLocaleString("en-US")}</span>
+                ) : (
+                  <>
+                    <span
+                      className={`col-percent tabular${odd.has(row.id) ? " odd" : ""}`}
+                      title={odd.has(row.id) ? `${picked} is far from the rest of the plate here` : undefined}
+                    >
+                      {odd.has(row.id) && <WarningIcon />}
+                      {formatPercent(shares.get(row.id)?.percent)}
+                    </span>
+                    <span className="col-count tabular">{formatCount(shares.get(row.id)?.count)}</span>
+                  </>
+                )}
               </div>
             ))}
           </div>

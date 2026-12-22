@@ -147,6 +147,11 @@ pub struct PlotArgs {
     /// Bins along each axis.
     #[serde(default)]
     pub bins: Option<u32>,
+    /// Another sample whose events to count in place of the sample's own.
+    /// The parameters are found in it by name. The scales, the population
+    /// and the gates stay those of `sample`.
+    #[serde(default)]
+    pub control: Option<u64>,
 }
 
 /// The arguments of `stats.compute`.
@@ -178,6 +183,43 @@ pub(crate) struct Counted {
     pub(crate) counts: Counts,
     /// The sample's events.
     pub(crate) events: u64,
+}
+
+impl Counted {
+    /// The counts as a frame of a plot of `sample`.
+    fn frame(self, sample: &Sampled, population: Option<u64>) -> Result<Frame, AppError> {
+        let Counted {
+            x: x_axis,
+            y,
+            bins,
+            counts,
+            events,
+        } = self;
+        let mut header = serde_json::json!({
+            "sample": sample.id,
+            "population": population,
+            "revision": sample.revision,
+            "events": events,
+        });
+        match &y {
+            Some(y_axis) => {
+                header["kind"] = "grid".into();
+                header["bins"] = serde_json::json!([bins, bins]);
+                header["y"] = serde_json::to_value(y_axis)?;
+            }
+            None => {
+                header["kind"] = "histogram".into();
+                header["bins"] = serde_json::json!([bins]);
+            }
+        }
+        header["x"] = serde_json::to_value(&x_axis)?;
+        header["shown"] = counts.shown.into();
+        header["peak"] = counts.peak().into();
+        Ok(Frame {
+            header,
+            data: counts.to_bytes(),
+        })
+    }
 }
 
 /// What the engine needs of one sample to gate and plot it, copied out of
@@ -304,6 +346,22 @@ impl Sampled {
             rescale,
             mates,
         })
+    }
+
+    /// This sample's events under the gates and scales of `other`, to lie
+    /// behind a plot of `other`. What is stored for this sample itself is
+    /// left out.
+    fn gated_as(mut self, other: &Sampled) -> Sampled {
+        // The evaluation is kept apart from the sample's own, so that the
+        // two do not take turns replacing each other.
+        self.key = format!("{}|control", self.key);
+        self.resolved = other
+            .def
+            .as_ref()
+            .map(|def| def.resolve(&self.names))
+            .unwrap_or_default();
+        self.def = other.def.clone();
+        self
     }
 
     /// The label and the range of the parameter at `position`, which must
@@ -1161,46 +1219,65 @@ impl Session {
     ///
     /// Each axis is on the parameter's scale, stored or default, and the
     /// frame's header carries the axes ready to draw.
+    ///
+    /// With a control the events are that sample's, on the scales and in
+    /// the gates of `sample`, and the header also gives how many of them
+    /// are inside each of those gates.
     pub fn plot_frame(&self, arguments: &PlotArgs) -> Result<Frame, AppError> {
         let sample = self.sampled(arguments.sample)?;
-        let Counted {
-            x: x_axis,
-            y,
-            bins,
-            counts,
-            events,
-        } = self.plot_counts(
+        if let Some(control) = arguments.control {
+            return self.control_frame(&sample, control, arguments);
+        }
+        let counted = self.plot_counts(
             &sample,
             arguments.x,
             arguments.y,
             arguments.population,
             arguments.bins,
         )?;
+        counted.frame(&sample, arguments.population)
+    }
 
-        let mut header = serde_json::json!({
-            "sample": sample.id,
-            "population": arguments.population,
-            "revision": sample.revision,
-            "events": events,
-        });
-        match &y {
-            Some(y_axis) => {
-                header["kind"] = "grid".into();
-                header["bins"] = serde_json::json!([bins, bins]);
-                header["y"] = serde_json::to_value(y_axis)?;
-            }
-            None => {
-                header["kind"] = "histogram".into();
-                header["bins"] = serde_json::json!([bins]);
+    /// The frame of a control's events behind a plot of `sample`.
+    fn control_frame(&self, sample: &Sampled, control: u64, arguments: &PlotArgs) -> Result<Frame, AppError> {
+        let mut behind = self.sampled(control)?.gated_as(sample);
+        // An axis with no stored scale is on the default of the sample in
+        // front, which may differ from the control's.
+        let mut place = |position: usize| -> Result<usize, AppError> {
+            let (scale, _) = self.scale_at(sample, position)?;
+            let name = &sample.names[position];
+            let at = behind.position(name).ok_or_else(|| {
+                AppError::invalid(format!("{} has no parameter {name}.", behind.record.name))
+            })?;
+            behind.resolved.scales.set(at, scale);
+            Ok(at)
+        };
+        let x = place(arguments.x)?;
+        let y = arguments.y.map(&mut place).transpose()?;
+        let counted = self.plot_counts(&behind, x, y, arguments.population, arguments.bins)?;
+        let mut frame = counted.frame(sample, arguments.population)?;
+
+        let mut gates: Vec<serde_json::Value> = Vec::new();
+        if let Some(def) = &behind.def
+            && !behind.resolved.tree.is_empty()
+        {
+            let (held, _) = self.evaluate(&behind, &[])?;
+            for (id, stored) in def.populations() {
+                let count = held.count(id);
+                let parent = match stored.parent {
+                    Some(parent) => held.count(parent),
+                    None => Some(behind.record.events),
+                };
+                gates.push(serde_json::json!({
+                    "id": id.0,
+                    "count": count,
+                    "of_parent": percent(count, parent),
+                }));
             }
         }
-        header["x"] = serde_json::to_value(&x_axis)?;
-        header["shown"] = counts.shown.into();
-        header["peak"] = counts.peak().into();
-        Ok(Frame {
-            header,
-            data: counts.to_bytes(),
-        })
+        frame.header["control"] = control.into();
+        frame.header["gates"] = gates.into();
+        Ok(frame)
     }
 
     /// Statistics of populations of a sample, in request order.
