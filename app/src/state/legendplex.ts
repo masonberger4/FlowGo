@@ -3,6 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 import { errorMessage, type WorkspaceState } from "../engine/types";
+import { EditQueue } from "./editQueue";
 import type { Store } from "./store";
 
 export type BeadSet = "A" | "B";
@@ -298,6 +299,9 @@ export class LegendplexStore {
   private state: LegendplexState = START;
   private listeners = new Set<() => void>();
   private asked = 0;
+  private edits = new EditQueue();
+  /** An edit was stored since the analysis last followed the setup. */
+  private changed = false;
 
   constructor(readonly main: Store) {}
 
@@ -327,7 +331,8 @@ export class LegendplexStore {
     const asked = ++this.asked;
     try {
       const view = await this.main.host.call<LegendplexView>("legendplex.get");
-      if (asked !== this.asked) return;
+      // An edit on its way is newer than what was read, and shows its own answer.
+      if (asked !== this.asked || this.edits.waiting) return;
       if (this.state.kits.length === 0) {
         const kits = await this.main.host.call<Kit[]>("legendplex.kits");
         if (asked !== this.asked) return;
@@ -347,13 +352,20 @@ export class LegendplexStore {
 
   /** Stores a changed setup, as one step of undo, and runs the analysis again. */
   change = async (config: LegendplexConfig, label: string): Promise<void> => {
-    const view = await this.main.command<LegendplexView & { state: WorkspaceState }>("legendplex.set", {
-      config,
-      label,
-    });
-    if (view === null) return;
-    this.set({ view });
-    if (view.done && this.state.run !== null) await this.runAnalysis();
+    // Shown at once, so that the next edit is made on top of this one.
+    const shown = this.state.view;
+    if (shown !== null) this.set({ view: { ...shown, config } });
+    const view = await this.edits.add(() =>
+      this.main.command<LegendplexView & { state: WorkspaceState }>("legendplex.set", { config, label }),
+    );
+    if (view?.done) this.changed = true;
+    // The last edit has the earlier ones in it, so its answer is the one to show.
+    if (this.edits.waiting) return;
+    const changed = this.changed;
+    this.changed = false;
+    if (view === null) await this.load();
+    else this.set({ view });
+    if (changed && this.state.run !== null) await this.runAnalysis();
   };
 
   runAnalysis = async (): Promise<void> => {
