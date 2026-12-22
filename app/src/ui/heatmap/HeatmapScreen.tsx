@@ -21,6 +21,7 @@ import {
   rowLetter,
   type HeatCell,
 } from "./plate";
+import { useEscape } from "../keys";
 
 /** The separator of a population's path inside an option's value. */
 const SEPARATOR = "\u001f";
@@ -41,6 +42,8 @@ export function HeatmapScreen() {
   const source = sources.find((row) => row.key === state.source) ?? sources[0];
   const ids = source?.samples ?? [];
   const idsKey = ids.join(",");
+
+  useEscape(true, heat.hide);
 
   // The plate is computed again when its samples or the workspace change.
   useEffect(() => {
@@ -81,7 +84,7 @@ export function HeatmapScreen() {
   return (
     <main className="heat-screen">
       <header className="heat-head">
-        <button type="button" className="button quiet" onClick={heat.hide}>
+        <button type="button" className="button quiet" title="Back to the samples (Esc)" onClick={heat.hide}>
           <BackIcon />
           <span>Samples</span>
         </button>

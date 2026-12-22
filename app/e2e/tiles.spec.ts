@@ -75,6 +75,107 @@ test("the gating path has a plot for each gate", async ({ page }) => {
   await expect(page.locator("canvas[data-painted]")).toHaveAttribute("data-painted", "FSC-A|SSC-A");
 });
 
+test("the empty gating path leads to One plot", async ({ page }) => {
+  await page.goto("/");
+  await page.getByPlaceholder("Filter by name, well or plate").fill("H12");
+  await page.getByRole("option", { name: /H12-made/ }).click();
+  await mode(page).selectOption({ label: "Gating path" });
+  await expect(page.locator(".plot-empty")).toContainText("No gates yet");
+  await page.getByRole("button", { name: "Go to One plot" }).click();
+  await expect(mode(page)).toHaveValue("one");
+});
+
+test("letters pick the gate tools, N changes the sample and ? lists the keys", async ({ page }) => {
+  await page.goto("/");
+  const sample = (name: string) => page.getByRole("option", { name: new RegExp(`${name}-made`) });
+  const tool = (name: string) => page.getByRole("radio", { name, exact: true });
+  await sample("A01").click();
+  await expect(tool("Polygon gate")).toBeEnabled();
+  const letters = { P: "Polygon gate", R: "Rectangle gate", E: "Ellipse gate", Q: "Quadrant gate", B: "Bisector gate", A: "Auto gate", S: "Select" };
+  for (const [key, name] of Object.entries(letters)) {
+    await page.keyboard.press(key.toLowerCase());
+    await expect(tool(name)).toBeChecked();
+  }
+  // The range gate is for histograms.
+  await page.keyboard.press("h");
+  await expect(tool("Select")).toBeChecked();
+  await page.getByLabel("Plot type").selectOption({ label: "Histogram" });
+  await page.getByLabel("Plot type").blur();
+  await expect(tool("Range gate")).toBeEnabled();
+  await page.keyboard.press("h");
+  await expect(tool("Range gate")).toBeChecked();
+  await page.getByLabel("Plot type").selectOption({ label: "Density" });
+  await page.getByLabel("Plot type").blur();
+
+  await page.keyboard.press("n");
+  await expect(sample("A02")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Shift+N");
+  await expect(sample("A01")).toHaveAttribute("aria-selected", "true");
+
+  // Letters do nothing in a field, or under the list of keys.
+  const filter = page.getByPlaceholder("Filter by name, well or plate");
+  await filter.pressSequentially("p?n");
+  await expect(filter).toHaveValue("p?n");
+  await filter.fill("");
+  await filter.blur();
+  const list = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect(list).toBeHidden();
+  await expect(sample("A01")).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("?");
+  await expect(list).toContainText("Polygon gate");
+  await page.keyboard.press("p");
+  await page.keyboard.press("n");
+  await page.keyboard.press("Escape");
+  await expect(list).toBeHidden();
+  await expect(tool("Select")).toBeChecked();
+  await expect(sample("A01")).toHaveAttribute("aria-selected", "true");
+});
+
+test("Esc closes every full screen, after what is open or typed in on it", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("option", { name: /A01-made/ }).click();
+  const workbench = page.locator(".workbench");
+  // On a screen of its own the button also names it.
+  const analyze = page.getByRole("button", { name: /^Analyze/ });
+  for (const [item, screen] of [
+    [/Compensation/, ".comp-screen"],
+    [/qFACS/, ".qfacs-screen"],
+    [/LEGENDplex/, ".legendplex-screen"],
+    [/Heat map/, ".heat-screen"],
+  ] as const) {
+    await analyze.click();
+    await page.getByRole("menuitem", { name: item }).click();
+    await expect(page.locator(screen)).toBeVisible();
+    // An open menu goes first.
+    await analyze.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toBeHidden();
+    await expect(page.locator(screen)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(workbench).toBeVisible();
+  }
+
+  await page.getByRole("button", { name: "Layouts" }).click();
+  await expect(page.locator(".layouts-screen")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(workbench).toBeVisible();
+
+  // A dialog on a screen, with text in its filter: the field, the dialog, then the screen.
+  await analyze.click();
+  await page.getByRole("menuitem", { name: /Compensation/ }).click();
+  await page.getByRole("button", { name: "Add controls…" }).click();
+  const picker = page.getByRole("dialog", { name: "Add control samples" });
+  await picker.getByRole("textbox").fill("A0");
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeHidden();
+  await expect(page.locator(".comp-screen")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(workbench).toBeVisible();
+});
+
 test("all wells repeats the plot across the plate, and a click opens a well", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("option", { name: /A01-made/ }).click();

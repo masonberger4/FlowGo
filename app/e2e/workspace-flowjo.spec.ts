@@ -191,6 +191,8 @@ test("closing with changes not saved for FlowJo asks to save them first", async 
   await page.getByRole("button", { name: "Redo" }).click();
   await expect(rows(page)).toHaveCount(files.length);
 
+  const status = page.locator(".statusbar");
+  await expect(status).toContainText("Every change is saved");
   // Never saved for FlowJo: every change is in the FlowGo workspace, so it just closes.
   expect(await closeWindow(page)).toBe(true);
 
@@ -199,6 +201,7 @@ test("closing with changes not saved for FlowJo asks to save them first", async 
   answerPrompt(page, closeTest);
   await page.getByRole("menuitem", { name: "Save for FlowJo…" }).click();
   await expect(page.locator(".toast").filter({ hasText: "Saved Close test.wsp" })).toBeVisible();
+  await expect(status).toContainText("Saved in FlowGo and for FlowJo");
   // Nothing changed since the save.
   expect(await closeWindow(page)).toBe(true);
   await expect(ask).toBeHidden();
@@ -211,6 +214,19 @@ test("closing with changes not saved for FlowJo asks to save them first", async 
   await ask.getByRole("button", { name: "Cancel" }).click();
   await expect(ask).toBeHidden();
   expect(await page.evaluate(() => (window as unknown as { flowgoClosed?: boolean }).flowgoClosed)).toBe(false);
+
+  // The status bar says the same, and a click on it saves.
+  await page.getByRole("button", { name: "Redo" }).click();
+  await expect(rows(page)).toHaveCount(files.length);
+  const behind = status.getByRole("button", { name: "Not yet saved for FlowJo" });
+  await expect(behind).toBeVisible();
+  answerPrompt(page, closeTest);
+  await behind.click();
+  await expect(status).toContainText("Saved in FlowGo and for FlowJo");
+  await expect(behind).toBeHidden();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(rows(page)).toHaveCount(0);
+  await expect(behind).toBeVisible();
 
   // Save… writes the FlowJo file again, offering the last one, then closes.
   await page.getByRole("button", { name: "Redo" }).click();

@@ -14,6 +14,7 @@ import { CheckIcon, WarningIcon } from "../icons";
 import { BackIcon } from "../comp/icons";
 import { BeadChart, BindingChart, PlateMap } from "./charts";
 import { flagText, sig3, short, whole } from "./format";
+import { useEscape } from "../keys";
 import "../../styles/qfacs.css";
 
 const SERIES = 8;
@@ -38,6 +39,8 @@ export function QfacsScreen() {
   const state = useQfacsState(qfacs);
   const { workspace, samples, busy } = useAppState();
 
+  useEscape(true, qfacs.hide);
+
   // An undo, a redo or samples added or removed anywhere: read the setup again.
   useEffect(() => {
     void qfacs.load();
@@ -49,7 +52,7 @@ export function QfacsScreen() {
   return (
     <main className="qfacs-screen">
       <header className="qfacs-head">
-        <button type="button" className="button quiet" onClick={qfacs.hide}>
+        <button type="button" className="button quiet" title="Back to the samples (Esc)" onClick={qfacs.hide}>
           <BackIcon />
           <span>Samples</span>
         </button>

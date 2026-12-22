@@ -72,6 +72,19 @@
   white-space: nowrap;
 }
 
+/* A gate tool, with the key that picks it under its icon. */
+.tool.keyed {
+  gap: 1px;
+  align-content: center;
+  height: 34px;
+}
+
+.tool-key {
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+}
+
 .tool:hover:not(:disabled) {
   background: var(--panel-soft);
   color: var(--text);

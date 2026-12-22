@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { SampleRow } from "../../engine/types";
 import { CloseIcon, SearchIcon } from "../icons";
 import { filterSamples } from "../samples";
+import { useEscape } from "../keys";
 
 /** The most rows the list draws. A longer workspace is narrowed by typing. */
 const SHOWN = 400;
@@ -27,12 +28,8 @@ export function SamplePicker({
 
   useEffect(() => {
     input.current?.focus();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
+  useEscape(true, onClose);
 
   const toggle = (id: number) => {
     const next = new Set(picked);

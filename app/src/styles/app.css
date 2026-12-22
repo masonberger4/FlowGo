@@ -711,6 +711,26 @@ kbd {
   color: var(--good);
 }
 
+.status-behind {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-strong);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.status-behind span:last-child {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.status-behind:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .version {
   color: var(--text-faint);
 }

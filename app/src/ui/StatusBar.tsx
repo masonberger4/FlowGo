@@ -1,4 +1,6 @@
+import { baseName, useFlowJo, useFlowJoState } from "../state/flowjo";
 import { useAppState } from "../state/store";
+import { savedForFlowJo, unsavedForFlowJo } from "../state/unsaved";
 import { CheckIcon } from "./icons";
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
@@ -16,6 +18,12 @@ export function formatBytes(bytes: number): string {
 
 export function StatusBar() {
   const { workspace, memory, busy, info } = useAppState();
+  const flowjo = useFlowJo();
+  // Drawn again when an import ends, which is when it is first known to match its FlowJo file.
+  useFlowJoState();
+  // Only a workspace opened from a FlowJo file or saved as one can be behind it.
+  const matched = workspace.open ? savedForFlowJo(workspace.path) : null;
+  const behind = unsavedForFlowJo(workspace);
   const fraction = memory === null || memory.limit === 0 ? 0 : Math.min(1, memory.used / memory.limit);
 
   return (
@@ -26,10 +34,23 @@ export function StatusBar() {
           {busy}…
         </span>
       ) : workspace.open ? (
-        <span className="status-item saved" title="FlowGo writes every change to the workspace file as you make it.">
-          <CheckIcon />
-          Every change is saved
-        </span>
+        <>
+          <span className="status-item saved" title="FlowGo writes every change to the workspace file as you make it.">
+            <CheckIcon />
+            {matched === null ? "Every change is saved" : behind === null ? "Saved in FlowGo and for FlowJo" : "Saved in FlowGo"}
+          </span>
+          {behind !== null && (
+            <button
+              type="button"
+              className="status-item status-behind"
+              title={`The workspace has changed since it last matched ${baseName(behind.wsp)}. Click to save it for FlowJo.`}
+              onClick={() => void flowjo.save()}
+            >
+              <span aria-hidden="true">●</span>
+              <span>Not yet saved for FlowJo</span>
+            </button>
+          )}
+        </>
       ) : (
         <span className="status-item">No workspace open</span>
       )}

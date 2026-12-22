@@ -5,6 +5,7 @@ import { usePlatformState } from "../../state/platformStore";
 import { proliferationStore, type ProliferationResult } from "../../state/proliferation";
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
+import { useEscape } from "../keys";
 
 const number = (value: number, digits = 0) =>
   value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -180,14 +181,7 @@ export function Proliferation() {
     platform.reset();
   }, [platform, workspace.path]);
 
-  useEffect(() => {
-    if (!state.open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") platform.hide();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [platform, state.open]);
+  useEscape(state.open, platform.hide);
 
   if (!state.open) return null;
   const { result, settings } = state;

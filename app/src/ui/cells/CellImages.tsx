@@ -4,6 +4,7 @@ import { cellImagesStore, useCellImagesState, type ImageList } from "../../state
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
 import { decodeCell, ownRange, sharedRanges, toRgba, type CellImage, type Range } from "./cellPixels";
+import { useEscape } from "../keys";
 
 const number = (value: number) => value.toLocaleString("en-US");
 
@@ -84,13 +85,13 @@ export function CellImages() {
   useEffect(() => {
     if (!state.open) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") cells.hide();
-      else if (event.key === "PageDown") void cells.page(1);
+      if (event.key === "PageDown") void cells.page(1);
       else if (event.key === "PageUp") void cells.page(-1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [cells, state.open]);
+  useEscape(state.open, cells.hide);
 
   if (!state.open) return null;
   const { list } = state;

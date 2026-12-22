@@ -87,8 +87,10 @@
   white-space: nowrap;
 }
 
+/* The close button is always in the top right corner. */
 .fj-head .icon-button {
   align-self: flex-start;
+  margin-left: auto;
   flex: none;
 }
 

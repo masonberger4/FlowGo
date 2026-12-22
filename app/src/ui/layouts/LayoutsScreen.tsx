@@ -5,6 +5,7 @@ import { CloseIcon, PlusIcon, WarningIcon } from "../icons";
 import { BackIcon, ExportIcon, PencilIcon } from "./icons";
 import { PlotInspector, TextInspector } from "./Inspector";
 import { PageView } from "./PageView";
+import { useEscape } from "../keys";
 import "../../styles/layouts.css";
 
 const ZOOMS = [0.5, 0.75, 1, 1.5, 2];
@@ -21,6 +22,8 @@ export function LayoutsScreen() {
   const [zoom, setZoom] = useState(1);
   const [renaming, setRenaming] = useState<number | null>(null);
 
+  useEscape(true, layouts.hide);
+
   // An undo, a redo or a change made anywhere else: follow the workspace.
   useEffect(() => {
     layouts.workspaceChanged();
@@ -36,7 +39,7 @@ export function LayoutsScreen() {
   return (
     <main className="layouts-screen">
       <header className="layouts-head">
-        <button type="button" className="button quiet" onClick={layouts.hide}>
+        <button type="button" className="button quiet" title="Back to the samples (Esc)" onClick={layouts.hide}>
           <BackIcon />
           <span>Samples</span>
         </button>
