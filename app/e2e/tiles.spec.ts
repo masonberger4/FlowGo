@@ -229,3 +229,58 @@ test("all wells can show the selected samples only", async ({ page }) => {
   await tiles(page).first().click();
   await expect(page.getByText("2 samples selected")).toBeVisible();
 });
+
+test("Fit shows the whole plate, and the list the picked population's percent and count", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("option", { name: /A01-made/ }).click();
+  await expect(page.locator(".sample-columns")).toContainText("Events");
+  await page.getByRole("treeitem", { name: /Cells/ }).first().click();
+  await expect(page.locator(".sample-columns")).toContainText("Cells %");
+  const cells = page.locator('.gate-tree [role="treeitem"]').filter({ hasText: "Cells" }).first();
+  const row = page.getByRole("option", { name: /A01-made/ });
+  await expect(row.locator(".col-percent")).toHaveText(/\d/);
+  await expect(cells).toContainText(await row.locator(".col-percent").innerText());
+  await expect(cells).toContainText(await row.locator(".col-count").innerText());
+
+  await mode(page).selectOption({ label: "All wells" });
+  await page.getByRole("radio", { name: "Fit" }).click();
+  await expect(tiles(page)).toHaveCount(96);
+  const overflow = () =>
+    page.locator(".plot-tiles").evaluate((box) => [box.scrollWidth - box.clientWidth, box.scrollHeight - box.clientHeight]);
+  await expect.poll(overflow).toEqual([0, 0]);
+  await expect(page.locator('.plot-tile[data-state="ready"]')).toHaveCount(96);
+  await expect(tiles(page).first()).toHaveAttribute("title", /A01-made.*Cells \d/);
+  await page.getByRole("treeitem", { name: /All events/ }).click();
+  await expect(page.locator(".sample-columns")).toContainText("Events");
+  // The gating path has no Fit.
+  await mode(page).selectOption({ label: "Gating path" });
+  await expect(page.getByRole("radio", { name: "Fit" })).toHaveCount(0);
+  await mode(page).selectOption({ label: "One plot" });
+});
+
+test("a moved gate is offered to the other wells, and marks the one it left behind", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("option", { name: /A01-made/ }).click();
+  await page.getByRole("treeitem", { name: /Cells/ }).first().click();
+  const offer = page.locator(".moved-gate");
+  await expect(offer).toHaveCount(0);
+  const surface = page.locator(".plot-overlay");
+  const nudge = async () => {
+    await surface.focus();
+    for (let step = 0; step < 12; step++) await page.keyboard.press("Shift+ArrowRight");
+  };
+  await nudge();
+  await expect(offer).toContainText("Cells changed on A01");
+  // Undo takes the offer away with the change.
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(offer).toHaveCount(0);
+
+  await nudge();
+  const percent = (name: RegExp) => page.getByRole("option", { name }).locator(".col-percent");
+  await expect(percent(/A01-made/)).toHaveClass(/odd/);
+  await expect(percent(/B02-made/)).not.toHaveClass(/odd/);
+  await offer.getByRole("button", { name: /^Apply to (plate|all)$/ }).click();
+  await expect(page.getByText(/Applied these gates to 95/)).toBeVisible();
+  await expect(offer).toHaveCount(0);
+  await expect(percent(/A01-made/)).not.toHaveClass(/odd/);
+});

@@ -505,6 +505,27 @@ button.axis-heading {
   flex: none;
 }
 
+/* The offer to apply a gate that was moved. It is as high as the line it takes the place of. */
+.moved-gate {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text);
+}
+
+.moved-gate > .clip {
+  margin-right: auto;
+}
+
+.moved-gate .button {
+  flex: none;
+  height: 24px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
 /* What the tool in hand does, at the end of that line. */
 .plot-hint {
   flex: 0 1 auto;
