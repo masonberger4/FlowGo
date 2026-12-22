@@ -10,6 +10,8 @@
 - The test host's pickSavePath is window.prompt; answer it with page.once("dialog", d => d.accept(path)).
 - devhost's /api/call takes {"command", "args"}; a wrong key is silently ignored.
 - page.mouse does not scroll, so call scrollIntoViewIfNeeded before boundingBox when dragging. A controlled checkbox with an async change needs click() then expect toBeChecked(), not check().
+- Browser specs can run in parallel locally with a config outside the repository that gives each group its own port, its own FLOWGO_E2E_DIR and the prebuilt target/debug/examples/devhost.
+- The repository has no prettier config, so prettier reformats existing files; use it on new files only.
 - A test that clicks at plot positions worked out earlier catches any layout shift of the plot.
 - The fixture cytek_header_only_fcs3.1.fcs says 20000 events and holds 0, so relink refuses it; add named fixtures, not the whole folder.
 

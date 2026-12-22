@@ -1,0 +1,27 @@
+---
+paths:
+  - "crates/flowgo-table/**"
+  - "crates/flowgo-layout/**"
+  - "crates/flowgo-app/src/tables.rs"
+  - "crates/flowgo-app/src/layout.rs"
+  - "crates/flowgo-app/src/templates.rs"
+  - "crates/flowgo-app/src/template_layouts.rs"
+  - "app/src/ui/tables/**"
+  - "app/src/ui/layouts/**"
+  - "app/src/ui/heatmap/**"
+  - "app/src/state/tables.ts"
+  - "app/src/state/layouts.ts"
+  - "app/src/state/heatmap.ts"
+  - "app/src/state/templates.ts"
+---
+
+# Tables, layouts, heat maps and templates
+
+Notes in `memory/`. Read the ones that bear on your task:
+
+- `table-export.md`, `flowjo-table-export.md`: table export and FlowJo's format
+- `app-tables.md`, `app-tables-formulas.md`, `app-tables-tableau.md`: the table editor, formulas and Tableau
+- `layout-engine.md`: drawing and exporting layouts
+- `app-layouts.md`: the layouts screen
+- `app-heatmap.md`: plate heat maps
+- `app-templates.md`: workspace templates
