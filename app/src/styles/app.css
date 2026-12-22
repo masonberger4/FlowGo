@@ -228,6 +228,10 @@ select {
   border-top: 1px solid var(--line);
 }
 
+.menu-section .menu-label {
+  white-space: nowrap;
+}
+
 .menu-heading {
   padding: 4px 8px 2px;
   font-size: 12px;

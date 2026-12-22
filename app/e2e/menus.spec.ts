@@ -46,6 +46,9 @@ test("the workspace menu lists its entries in sections", async ({ page }) => {
   await page.getByRole("button", { name: "Menus test" }).click();
   await expect(page.locator(".menu-heading")).toHaveText(["Workspace", "FlowJo", "Sample data", "Templates", "Gating-ML"]);
   await expect(page.getByRole("menuitem")).toHaveCount(11);
+  // Every entry stays on one line.
+  const heights = await page.getByRole("menuitem").locator(".menu-label").evaluateAll((all) => all.map((one) => one.clientHeight));
+  expect(new Set(heights).size).toBe(1);
   await expect(page.getByRole("group", { name: "Gating-ML" }).getByRole("menuitem")).toHaveText(["Import gates…", "Export gates…"]);
 });
 
