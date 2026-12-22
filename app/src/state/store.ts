@@ -47,9 +47,19 @@ export interface PlotSetup {
   mode: PlotMode;
   /** How large the plots are when there are several. */
   tiles: TileSize;
+  /** The sample whose events lie in grey behind the plot. It stays while stepping through samples. */
+  control: number | null;
 }
 
-const PLOT: PlotSetup = { axes: {}, kind: "density", grid: "density", histogramY: "count", mode: "one", tiles: "medium" };
+const PLOT: PlotSetup = {
+  axes: {},
+  kind: "density",
+  grid: "density",
+  histogramY: "count",
+  mode: "one",
+  tiles: "medium",
+  control: null,
+};
 
 export interface AppState {
   /** The first answer from the engine has arrived. */
