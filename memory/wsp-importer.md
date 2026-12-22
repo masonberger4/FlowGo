@@ -7,5 +7,6 @@
 - Tests: `cargo test -p flowgo-wsp` (synthetic workspace only). Counts-only summary: `cargo run --release -p flowgo-wsp --example summary -- <wsp>`.
 - Private check: `FLOWGO_WSP=<wsp> FLOWGO_WSP_FCS="<folder>;<folder>" [FLOWGO_WSP_EXPECTED=<csv>] cargo test --release -p flowgo-wsp --test private_workspaces -- --nocapture`.
 - Measured (measure again before reuse): a 137 MB workspace is read in 0.63 s with a 20 MB process peak. Rewriting with no edits gives an identical file.
+- `private_workspaces` holds statistics to 1e-6; the exact comparison is in flowgo-gate's private check (gating-engine.md).
 - Not verified against FlowJo: ellipse, quadrant and inverted gates, NOT, AND and OR nodes and the path format of their Dependent names. CurlyQuad gates are kept but not evaluated. Namespaces are not resolved; elements are matched by local name.
 - Saving: wsp-save.md. Element layout: flowjo-wsp-format.md. Not built: a fuzz target for the reader.

@@ -24,7 +24,8 @@
 //! * Not yet: statistics added in FlowGo (the workspace file does not hold
 //!   any).
 //!
-//! FlowJo has not opened a file written here. See `flowgo_wsp`.
+//! FlowJo opens files written here with changed layouts and polygon gates;
+//! tables and groups made in FlowGo are unchecked. See `flowgo_wsp`.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};

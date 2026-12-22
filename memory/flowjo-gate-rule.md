@@ -9,4 +9,4 @@ Measured on private A8 and ZE5 workspaces from FlowJo 10.10.1, where it reproduc
 - The biex root must be fully converged. An open-source port that casts to integer in its convergence tests stops early and leaves counts off by 1 or 2. A 256-entry table is also wrong.
 - Reference code: tools/reference/gating/flowjo_gate.py. Geometric mean: flowjo-geomean-rule.md.
 
-Not settled, no such case in the data: edge clamping of off-axis events, biex on y, non-polygon gates, log axes, gateResolution other than 256, self-intersecting polygons, eventsInside="0", biex with neg above 0, other FlowJo versions; for the on-edge test, which endpoint anchors it, failing points on left or upper edges, vertical edges.
+Not settled, no such case in the data: edge clamping of off-axis events, biex on y, non-polygon gates, log axes, gateResolution other than 256, self-intersecting polygons, eventsInside="0", biex with neg above 0, other FlowJo versions; for the on-edge test, which endpoint anchors it (the second vertex, max-x and max-y all fit; the first vertex, min-x and min-y do not), failing points on left or upper edges, vertical edges, the lower channel end.

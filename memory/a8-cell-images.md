@@ -1,6 +1,6 @@
 # A8 cell image TIFFs (crates/flowgo-image, PR 19; gallery, PR 45)
 
-- One TIFF per event: classic little-endian, 6 pages, one per imaging channel, each 104 by 77, 32-bit float, uncompressed, one strip, each strip followed by its directory. The channel name is the PageName tag (285); fluorescence imaging channels are named by filter, not by marker. Pixel values are small floats and can be negative.
+- One TIFF per event: classic little-endian, 6 pages, one per imaging channel, each 104 by 77, 32-bit float, uncompressed, one strip, each strip followed by its directory. The channel name is the PageName tag (285), in the order light loss, FSC, SSC, then the three fluorescence imaging channels, which are named by filter ("Imaging_BP/534/46/LP/505"), not by marker. Pixel values are small floats and can be negative.
 - No event id or sample is inside the file. The link to an event is the file name: sample name, underscore, 8-digit event number. The resolution tags give pixel shape only.
 - Size: about 194 KB per event, so about 19 GB per 100,000 events.
 - Reader: `EventImage::open` reads the page directories only; read_channel reads one channel as f32; EventImageName takes the sample and event number from the file name; `Pixels::min_max` and to_gray8 are for display. It reads either byte order, u8, u16 and f32, and multi-strip pages; it refuses compression, tiles, color and BigTIFF.
