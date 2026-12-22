@@ -8,6 +8,7 @@
 ## Rust
 - serde_json's default number parsing can be one unit in the last place off. Enable its float_roundtrip feature wherever exact values matter.
 - clippy's MSRV is 1.85, so u64::is_multiple_of fails lint; use %.
+- On a fresh Windows CI machine the first start of Python can take over 20 s. A test with a time limit starts its clock once the process has said something, not when it is asked for.
 - Growing the crate-private Binner in flowgo-gate tripped clippy's large_enum_variant on Step in tree.rs. Boxing the Scale inside the new arm fixed it.
 - calamine 0.26 does not compile against the zip crate the lock file resolves to; calamine 0.40 does.
 - rust_xlsxwriter: call set_default_format before a sheet is added; a sheet from new_worksheet_with_constant_memory does not pick it up, add_worksheet_with_constant_memory does. With constant_memory every new sheet makes a temporary file and panics if it cannot; Workbook::set_tempdir turns that into an error.
