@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ChevronIcon } from "./icons";
+import { useEscape } from "./keys";
 
 export interface MenuItem {
   label: string;
@@ -42,17 +43,12 @@ export function Menu({
   useEffect(() => {
     if (!open) return;
     const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !root.current?.contains(event.target as Node)) {
-        setOpen(false);
-      }
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
     window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", close);
-    return () => {
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", close);
-    };
+    return () => window.removeEventListener("pointerdown", close);
   }, [open]);
+  useEscape(open, () => setOpen(false), true);
 
   const row = (item: MenuItem) => (
     <button

@@ -7,6 +7,7 @@ import { type GroupsForm, GroupsPanel } from "./groups/GroupsPanel";
 import { SearchIcon, WarningIcon } from "./icons";
 import { type PopupItem, PopupMenu } from "./PopupMenu";
 import { filterSamples, type Sort, type SortKey, sortSamples, visibleRange } from "./samples";
+import { plainKey } from "./keys";
 
 const ROW_HEIGHT = 30;
 
@@ -72,20 +73,36 @@ export function SampleList() {
     );
   };
 
+  /** Goes to the next or the previous sample of the list, and scrolls to it. */
+  const step = (by: 1 | -1) => {
+    const at = focus === null ? -1 : order.indexOf(focus);
+    const next = order[Math.min(order.length - 1, Math.max(0, at + by))];
+    if (next === undefined) return;
+    store.select(next, "one", order);
+    const index = order.indexOf(next);
+    const element = scroller.current;
+    if (element === null) return;
+    if (index * ROW_HEIGHT < element.scrollTop) element.scrollTop = index * ROW_HEIGHT;
+    else if ((index + 1) * ROW_HEIGHT > element.scrollTop + element.clientHeight) {
+      element.scrollTop = (index + 1) * ROW_HEIGHT - element.clientHeight;
+    }
+  };
+
+  // N and Shift+N change the sample from anywhere, such as the plot.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (plainKey(event) !== "n") return;
+      event.preventDefault();
+      step(event.shiftKey ? -1 : 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   const keyDown = (event: React.KeyboardEvent) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      const at = focus === null ? -1 : order.indexOf(focus);
-      const next = order[Math.min(order.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)))];
-      if (next === undefined) return;
-      store.select(next, "one", order);
-      const index = order.indexOf(next);
-      const element = scroller.current;
-      if (element === null) return;
-      if (index * ROW_HEIGHT < element.scrollTop) element.scrollTop = index * ROW_HEIGHT;
-      else if ((index + 1) * ROW_HEIGHT > element.scrollTop + element.clientHeight) {
-        element.scrollTop = (index + 1) * ROW_HEIGHT - element.clientHeight;
-      }
+      step(event.key === "ArrowDown" ? 1 : -1);
     } else if (event.key === "Delete" && selected.size > 0) {
       event.preventDefault();
       void store.removeSelected();

@@ -30,6 +30,7 @@ import { GatingReview } from "./GatingReview";
 import { decades, Frame, H, PAD, scale, W } from "../qfacs/charts";
 import { short } from "../qfacs/format";
 import { Choice, NumberField } from "../qfacs/QfacsScreen";
+import { useEscape } from "../keys";
 import "../../styles/qfacs.css";
 import "../../styles/legendplex.css";
 
@@ -41,6 +42,8 @@ export function LegendplexScreen() {
   const state = useLegendplexState(lp);
   const { workspace, busy } = useAppState();
 
+  useEscape(true, lp.hide);
+
   // An undo, a redo or samples added or removed anywhere: read the setup again.
   useEffect(() => {
     void lp.load();
@@ -50,7 +53,7 @@ export function LegendplexScreen() {
   return (
     <main className="qfacs-screen legendplex-screen">
       <header className="qfacs-head">
-        <button type="button" className="button quiet" onClick={lp.hide}>
+        <button type="button" className="button quiet" title="Back to the samples (Esc)" onClick={lp.hide}>
           <BackIcon />
           <span>Samples</span>
         </button>

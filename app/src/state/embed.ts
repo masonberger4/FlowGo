@@ -4,7 +4,7 @@
 // the main store. A run adds parameters to the sample, so the main store
 // follows the workspace state it reports.
 
-import { isMarker } from "./markers";
+import { isMarker, RESULT } from "./markers";
 import { useSyncExternalStore } from "react";
 import { errorMessage, type ScaleRow, type WorkspaceState } from "../engine/types";
 
@@ -155,8 +155,6 @@ export interface ShowEmbed {
   populationName: string;
   method: EmbedMethod;
 }
-
-const RESULT = /^(tsne_|umap_|flowsom_)/i;
 
 /**
  * The parameters a run is most likely wanted on: every marker

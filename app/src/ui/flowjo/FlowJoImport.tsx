@@ -1,11 +1,12 @@
 // The screen that opens a FlowJo workspace: what the file holds, where its
 // FCS files are, and after the import, FlowGo's counts beside FlowJo's.
 
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import type { WspPopulationRow, WspPreview, WspSampleRow } from "../../engine/types";
 import { baseName, type FlowJoState, useFlowJo, useFlowJoState } from "../../state/flowjo";
 import { useAppState } from "../../state/store";
 import { CheckIcon, CloseIcon, FolderIcon, WarningIcon } from "../icons";
+import { useEscape } from "../keys";
 
 function number(value: number | null | undefined): string {
   return value === null || value === undefined ? "–" : value.toLocaleString("en-US");
@@ -402,14 +403,7 @@ export function FlowJoImport() {
   const state = useFlowJoState();
   const { stage, preview, path } = state;
 
-  useEffect(() => {
-    if (stage === "closed") return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") flowjo.close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [stage, flowjo]);
+  useEscape(stage !== "closed", flowjo.close);
 
   if (stage === "closed") return null;
   const picked = preview?.samples.find((sample) => sample.id === state.picked) ?? preview?.samples[0];

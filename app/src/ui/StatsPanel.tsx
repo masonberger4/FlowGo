@@ -17,6 +17,7 @@ import {
   statRequests,
   toggleParameter,
 } from "./statistics";
+import { useEscape } from "./keys";
 
 const STORED = "flowgo.statistics.parameters";
 
@@ -287,23 +288,20 @@ function ParameterPicker({
   useEffect(() => {
     if (!open) return;
     const close = (event: Event) => {
-      if (event instanceof KeyboardEvent) {
-        if (event.key === "Escape") setOpen(false);
-      } else if (event.type === "resize" || !root.current?.contains(event.target as Node)) {
+      if (event.type === "resize" || !root.current?.contains(event.target as Node)) {
         setOpen(false);
       }
     };
     window.addEventListener("pointerdown", close);
     window.addEventListener("wheel", close);
-    window.addEventListener("keydown", close);
     window.addEventListener("resize", close);
     return () => {
       window.removeEventListener("pointerdown", close);
       window.removeEventListener("wheel", close);
-      window.removeEventListener("keydown", close);
       window.removeEventListener("resize", close);
     };
   }, [open]);
+  useEscape(open, () => setOpen(false), true);
 
   const toggle = () => {
     const box = root.current?.getBoundingClientRect();

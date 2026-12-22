@@ -85,3 +85,31 @@
 .tables-summary td {
   font-style: italic;
 }
+
+/* What is shown while there are no tables. */
+.tables-start {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(320px, 100%);
+  margin: auto;
+}
+
+.tables-start h3,
+.tables-start p {
+  margin: 0;
+}
+
+.tables-start p {
+  color: var(--text-soft);
+}
+
+.tables-start .button {
+  justify-content: flex-start;
+}
+
+.tables-starter:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+  font-weight: 600;
+}

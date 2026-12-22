@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { PopulationRow } from "../src/engine/types";
-import { populationPaths, tableStat } from "../src/state/tables";
+import type { PopulationRow, ScaleRow } from "../src/engine/types";
+import { populationPaths, starterColumns, tableStat } from "../src/state/tables";
 
 function row(id: number, name: string, parent: number | null): PopulationRow {
   return { id, name, parent, kind: "gate", gate: null, inverted: false, parameters: [], count: null } as unknown as PopulationRow;
@@ -10,6 +10,28 @@ describe("table editor", () => {
   it("names each population by its path from the top of the tree", () => {
     const rows = [row(1, "Cells", null), row(2, "Single", 1), row(3, "Live", 2), row(4, "Beads", null)];
     expect(populationPaths(rows)).toEqual([["Cells"], ["Cells", "Single"], ["Cells", "Single", "Live"], ["Beads"]]);
+  });
+
+  it("starts a table from the populations or the stained markers", () => {
+    const parameters = [
+      { index: 0, name: "FSC-A", label: "Size" },
+      { index: 1, name: "V450-A", label: "CD19" },
+      { index: 2, name: "V450-H", label: "CD19" },
+      { index: 3, name: "B530-A" },
+      { index: 4, name: "tSNE_1", label: "t-SNE 1" },
+      { index: 5, name: "Comp-V450-A", label: "CD19" },
+    ] as unknown as ScaleRow[];
+    const state = { paths: [["Cells"], ["Cells", "Live"]], picked: ["Cells"], parameters };
+    expect(starterColumns("percent", state)).toEqual([
+      { kind: "statistic", path: ["Cells"], stat: "freq_parent" },
+      { kind: "statistic", path: ["Cells", "Live"], stat: "freq_parent" },
+    ]);
+    expect(starterColumns("medians", state)).toEqual([
+      { kind: "statistic", path: ["Cells"], stat: "median", parameter: "Comp-V450-A" },
+    ]);
+    const bare = { paths: [], picked: [], parameters: [] };
+    expect(starterColumns("percent", bare)).toEqual([]);
+    expect(starterColumns("counts", bare)).toEqual([{ kind: "statistic", path: [], stat: "count" }]);
   });
 
   it("knows which statistics need a parameter", () => {

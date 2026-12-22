@@ -4,6 +4,7 @@ import { useAppState, useStore } from "../../state/store";
 import { ControlsPanel } from "./ControlsPanel";
 import { BackIcon } from "./icons";
 import { ResultPanel } from "./ResultPanel";
+import { useEscape } from "../keys";
 import "../../styles/comp.css";
 
 /**
@@ -15,6 +16,8 @@ export function CompScreen() {
   const state = useCompState(comp);
   const { workspace } = useAppState();
 
+  useEscape(true, comp.hide);
+
   // An undo, a redo or samples added or removed anywhere: follow the workspace.
   useEffect(() => {
     comp.workspaceChanged();
@@ -23,7 +26,7 @@ export function CompScreen() {
   return (
     <main className="comp-screen">
       <header className="comp-head">
-        <button type="button" className="button quiet" onClick={comp.hide}>
+        <button type="button" className="button quiet" title="Back to the samples (Esc)" onClick={comp.hide}>
           <BackIcon />
           <span>Samples</span>
         </button>

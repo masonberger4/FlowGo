@@ -32,6 +32,11 @@ export function GatingPath({ sample }: { sample: SampleRow }) {
       <div className="plot-empty">
         <p className="empty-title">No gates yet</p>
         <p>Draw a gate in One plot, and each step of the gating shows here.</p>
+        <div className="empty-actions">
+          <button type="button" className="button primary" onClick={() => store.setPlot({ mode: "one" })}>
+            Go to One plot
+          </button>
+        </div>
       </div>
     );
   }

@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AutoStepSpec, ScaleRow } from "../engine/types";
 import { type AutoRow, rowsProblem, stepsOf, usualRows } from "./plateGates";
+import { useEscape } from "../ui/keys";
 
 export interface AutoPlateProps {
   parameters: readonly ScaleRow[];
@@ -27,16 +28,10 @@ export function AutoPlate({ parameters, count, where, onRun, onClose }: AutoPlat
       const within = root.current?.parentElement;
       if (within && event.target instanceof Node && !within.contains(event.target)) onClose();
     };
-    const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
-    };
     document.addEventListener("pointerdown", outside);
-    document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("pointerdown", outside);
-      document.removeEventListener("keydown", key);
-    };
+    return () => document.removeEventListener("pointerdown", outside);
   }, [onClose]);
+  useEscape(true, onClose, true);
 
   const change = (at: number, patch: Partial<AutoRow>) =>
     setRows((current) => current.map((row, index) => (index === at ? { ...row, ...patch } : row)));

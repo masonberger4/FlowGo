@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { baseName, useFlowJo } from "../state/flowjo";
 import { useAppState, useStore } from "../state/store";
 import { unsavedForFlowJo } from "../state/unsaved";
+import { useEscape } from "./keys";
 
 /**
  * The box shown when the app is closed with changes that are not saved for
@@ -18,14 +19,7 @@ export function SaveOnClose() {
     if (closing) saveButton.current?.focus();
   }, [closing]);
 
-  useEffect(() => {
-    if (!closing) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") store.finishClosing(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [closing, store]);
+  useEscape(closing, () => store.finishClosing(false));
 
   if (!closing) return null;
 

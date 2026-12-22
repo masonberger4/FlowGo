@@ -1,0 +1,36 @@
+/* The list of keyboard shortcuts (ui/Shortcuts.tsx). */
+
+.fj-sheet.shortcuts {
+  width: min(520px, 100%);
+  height: auto;
+}
+
+.shortcuts h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.shortcuts-list {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px 32px;
+  margin: 0;
+  padding: 14px 20px 18px;
+}
+
+.shortcuts-list div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 0;
+}
+
+.shortcuts-list dd {
+  margin: 0;
+}
+
+.shortcuts-list kbd {
+  color: var(--accent-strong);
+  font: inherit;
+  font-weight: 600;
+}

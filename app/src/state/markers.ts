@@ -19,6 +19,22 @@ export function stainOf(parameter: { name: string; label?: string }): string | n
   return label === "" || label === parameter.name || !isMarker(parameter.name) ? null : label;
 }
 
+/** The name of a result FlowGo added to a sample, such as a t-SNE axis. */
+export const RESULT = /^(tsne_|umap_|flowsom_)/i;
+
+/**
+ * One parameter for each stained marker, in the order of the sample: its
+ * area, and the compensated parameter in place of the detector it is
+ * named after.
+ */
+export function stainedMarkers<T extends { name: string; label?: string }>(rows: readonly T[]): T[] {
+  const names = new Set(rows.map((row) => row.name));
+  return rows.filter(
+    (row) =>
+      stainOf(row) !== null && !/-[HW]$/i.test(row.name.trim()) && !RESULT.test(row.name) && !names.has(`Comp-${row.name}`),
+  );
+}
+
 export interface ParameterSection<T> {
   title: string;
   /** It starts closed: what is in it is seldom put on an axis. */

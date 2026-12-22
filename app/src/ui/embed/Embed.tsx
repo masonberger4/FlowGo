@@ -16,6 +16,7 @@ import {
 } from "../../state/embed";
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
+import { useEscape } from "../keys";
 
 const METHODS: EmbedMethod[] = ["tsne", "umap", "flowsom", "plugin"];
 
@@ -172,14 +173,7 @@ export function Embed() {
     embed.reset();
   }, [embed, workspace.path]);
 
-  useEffect(() => {
-    if (!state.open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") embed.hide();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [embed, state.open]);
+  useEscape(state.open, embed.hide);
 
   if (!state.open) return null;
   const plugin = chosenPlugin(state);

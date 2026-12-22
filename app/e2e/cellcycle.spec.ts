@@ -57,6 +57,10 @@ test("a cell cycle is fitted to a population and drawn", async ({ page }) => {
   await sheet.getByRole("checkbox", { name: /G2 = G1/ }).check();
   await expect(sheet.locator(".cc-facts dd").first()).toHaveText("2.000");
 
+  // The close button is in the top right corner of the window.
+  const corner = await page.locator(".fj-sheet").boundingBox();
+  const close = await page.locator(".fj-head").getByRole("button", { name: "Close" }).boundingBox();
+  expect((corner?.x ?? 0) + (corner?.width ?? 0) - (close?.x ?? 0) - (close?.width ?? 0)).toBeLessThan(30);
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
 });

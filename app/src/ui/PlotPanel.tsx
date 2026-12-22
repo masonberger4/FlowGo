@@ -20,6 +20,8 @@ import { editsOf, freshName, type PlotAxes, type PlotGate, plotGates, type Shape
 import { parameterSections, stainOf } from "../state/markers";
 import { type PlotMode, type TileSize, useAppState, useStore } from "../state/store";
 import { childrenOf, lineage, pathOf } from "../state/tree";
+import { TOOLS } from "./gateTools";
+import { plainKey } from "./keys";
 import { GatingPath, WellPlots } from "./MultiPlots";
 
 function parameterTitle(parameter: { name: string; label?: string }): string {
@@ -39,21 +41,6 @@ const KINDS: { kind: PlotKind; name: string }[] = [
   { kind: "dot", name: "Dot" },
   { kind: "contour", name: "Contour" },
   { kind: "histogram", name: "Histogram" },
-];
-
-const TOOLS: { tool: Tool; name: string; hint: string }[] = [
-  { tool: "select", name: "Select", hint: "Click a gate to pick it, drag to move or reshape it, double-click to look inside." },
-  { tool: "polygon", name: "Polygon gate", hint: "Click each corner. Double-click, or click the first corner, to finish." },
-  { tool: "rectangle", name: "Rectangle gate", hint: "Drag from one corner to the opposite one." },
-  { tool: "ellipse", name: "Ellipse gate", hint: "Drag across the events to enclose." },
-  { tool: "quadrant", name: "Quadrant gate", hint: "Click where the four quadrants meet." },
-  {
-    tool: "bisector",
-    name: "Bisector gate",
-    hint: "Click where to split the plot into two halves. On a dot plot, Shift-click splits top from bottom.",
-  },
-  { tool: "range", name: "Range gate", hint: "Drag across the part of the histogram to enclose." },
-  { tool: "auto", name: "Auto gate", hint: "Point at a population to see its outline, nearer its middle for a tighter one. Click to keep it." },
 ];
 
 /** What the y axis of a histogram can show. */
@@ -398,6 +385,21 @@ function Plot({ sample }: { sample: SampleRow }) {
   const kinds = mode === "path" ? KINDS.filter((entry) => entry.kind !== "histogram") : KINDS;
   const eventCount = `${sample.events.toLocaleString("en-US")} events`;
   const activeTool = TOOLS.find((entry) => entry.tool === tool);
+  const toolReady = (entry: Tool) => frame !== null && toolFits(entry, single ? "histogram" : "density");
+
+  // The letter of a tool picks it, as a click on its button does.
+  useEffect(() => {
+    if (mode !== "one") return;
+    const onKey = (event: KeyboardEvent) => {
+      const key = event.shiftKey ? null : plainKey(event)?.toUpperCase();
+      const entry = TOOLS.find((one) => one.key === key);
+      if (entry === undefined || !toolReady(entry.tool)) return;
+      event.preventDefault();
+      setTool(entry.tool);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   return (
     <>
@@ -452,14 +454,16 @@ function Plot({ sample }: { sample: SampleRow }) {
                   key={entry.tool}
                   type="button"
                   role="radio"
-                  className="tool"
+                  className="tool keyed"
                   aria-checked={tool === entry.tool}
                   aria-label={entry.name}
-                  title={`${entry.name}. ${entry.hint}`}
-                  disabled={frame === null || !toolFits(entry.tool, single ? "histogram" : "density")}
+                  aria-keyshortcuts={entry.key}
+                  title={`${entry.name} (${entry.key}). ${entry.hint} Press ? for every shortcut.`}
+                  disabled={!toolReady(entry.tool)}
                   onClick={() => setTool(entry.tool)}
                 >
                   <ToolIcon tool={entry.tool} />
+                  <span className="tool-key">{entry.key}</span>
                 </button>
               ))}
             </div>

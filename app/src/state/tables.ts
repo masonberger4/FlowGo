@@ -7,6 +7,7 @@
 
 import { useSyncExternalStore } from "react";
 import type { PopulationRow, ScaleRow, TreeReply, WorkspaceState } from "../engine/types";
+import { stainedMarkers } from "./markers";
 import type { Store } from "./store";
 
 /** What a column shows: a statistic of a population, a keyword, or a FlowJo formula over other columns. */
@@ -121,8 +122,32 @@ export function populationPaths(populations: readonly PopulationRow[]): string[]
   return populations.map(pathOf);
 }
 
+/** The tables on offer when there are none, each with one row per sample. */
+export type StarterTable = "percent" | "counts" | "medians";
+
+/** The columns a starter table begins with. None when the sample has nothing to put in it. */
+export function starterColumns(
+  kind: StarterTable,
+  state: Pick<TablesState, "paths" | "picked" | "parameters">,
+): ColumnRecord[] {
+  if (kind === "medians") {
+    return stainedMarkers(state.parameters).map((row) => ({
+      kind: "statistic",
+      path: state.picked,
+      stat: "median",
+      parameter: row.name,
+    }));
+  }
+  const stat = kind === "percent" ? "freq_parent" : "count";
+  // Without gates the count of all events still says something.
+  const paths = kind === "counts" && state.paths.length === 0 ? [[]] : state.paths;
+  return paths.map((path) => ({ kind: "statistic", path, stat }));
+}
+
 export interface TablesState {
   open: boolean;
+  /** The tables and populations have been read since the editor was opened. */
+  ready: boolean;
   tables: TableRow[];
   /** The table being edited. */
   current: number | null;
@@ -131,6 +156,8 @@ export interface TablesState {
   group: number | null;
   /** The populations to choose from, as paths of names. */
   paths: string[][];
+  /** The population picked in the gating tree; empty for all events. */
+  picked: string[];
   parameters: ScaleRow[];
   preview: TablePreview | null;
   loading: boolean;
@@ -138,11 +165,13 @@ export interface TablesState {
 
 const EMPTY: TablesState = {
   open: false,
+  ready: false,
   tables: [],
   current: null,
   groups: [],
   group: null,
   paths: [],
+  picked: [],
   parameters: [],
   preview: null,
   loading: false,
@@ -168,7 +197,7 @@ export class TablesStore {
   }
 
   show = (): void => {
-    this.set({ open: true });
+    this.set({ open: true, ready: false });
     void this.load();
   };
 
@@ -188,16 +217,18 @@ export class TablesStore {
     const current = tables.some((table) => table.id === this.state.current) ? this.state.current : (tables[0]?.id ?? null);
     const group = groups.some((row) => row.id === this.state.group) ? this.state.group : null;
     // Populations and parameters from the sample in focus, or else the first.
-    const { focus, samples } = this.main.get();
+    const { focus, samples, picked: pickedId } = this.main.get();
     const sample = focus ?? samples[0]?.id ?? null;
     let paths: string[][] = [];
+    let picked: string[] = [];
     let parameters: ScaleRow[] = [];
     if (sample !== null) {
       const tree = await host.call<TreeReply>("gates.tree", { sample }).catch(() => null);
       paths = tree ? populationPaths(tree.populations) : [];
+      picked = paths[tree?.populations.findIndex((row) => row.id === pickedId) ?? -1] ?? [];
       parameters = await host.call<ScaleRow[]>("scales.list", { sample }).catch(() => [] as ScaleRow[]);
     }
-    this.set({ tables, groups, current, group, paths, parameters });
+    this.set({ ready: true, tables, groups, current, group, paths, picked, parameters });
     await this.refresh();
   }
 
@@ -236,8 +267,9 @@ export class TablesStore {
     await this.refresh();
   }
 
-  async create(): Promise<void> {
-    const report = await this.main.command<TableReport>("tables.create", {});
+  /** Makes a table, empty or with these columns, as one step of undo. */
+  async create(start: { name?: string; columns?: ColumnRecord[] } = {}): Promise<void> {
+    const report = await this.main.command<TableReport>("tables.create", start);
     await this.adopt(report, report?.ids[0]);
   }
 

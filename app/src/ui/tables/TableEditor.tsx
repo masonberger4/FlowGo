@@ -1,15 +1,19 @@
 import { useEffect, useState } from "react";
 import "../../styles/tables.css";
 import {
+  starterColumns,
   TABLE_STATS,
   tablesStore,
   tableStat,
   useTablesState,
   type ColumnRecord,
+  type StarterTable,
   type TableRow,
+  type TablesState,
 } from "../../state/tables";
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
+import { useEscape } from "../keys";
 
 interface Draft {
   kind: "statistic" | "keyword" | "formula";
@@ -62,6 +66,50 @@ function columnOf(draft: Draft): ColumnRecord | null {
   return column;
 }
 
+const STARTERS: { kind: StarterTable; name: string; without: string }[] = [
+  { kind: "percent", name: "Percent of parent", without: "Draw a gate first: this table has a column for each population." },
+  { kind: "counts", name: "Event counts", without: "" },
+  { kind: "medians", name: "Median of each stained marker", without: "The sample's file names no stained markers." },
+];
+
+/** What the editor shows while there are no tables: a few to start from. */
+function Starters({
+  state,
+  idle,
+  onCreate,
+}: {
+  state: TablesState;
+  idle: boolean;
+  onCreate: (start: { name?: string; columns?: ColumnRecord[] }) => void;
+}) {
+  const inside = state.picked.length === 0 ? "all events" : state.picked.join(" / ");
+  return (
+    <div className="tables-start">
+      <h3>No tables yet</h3>
+      <p>Start with one row per sample and:</p>
+      {STARTERS.map(({ kind, name, without }) => {
+        const columns = starterColumns(kind, state);
+        const what = kind === "medians" ? `A column for each stained marker, in ${inside}.` : "A column for each population.";
+        return (
+          <button
+            key={kind}
+            type="button"
+            className="button tables-starter"
+            title={columns.length === 0 ? without : what}
+            disabled={!idle || columns.length === 0}
+            onClick={() => onCreate({ name, columns })}
+          >
+            {name}
+          </button>
+        );
+      })}
+      <button type="button" className="button" disabled={!idle} onClick={() => onCreate({})}>
+        Empty table
+      </button>
+    </div>
+  );
+}
+
 /**
  * The table editor: tables of statistics and keywords, one row per sample
  * of a group, previewed as FlowJo would export them and written to Excel
@@ -79,14 +127,7 @@ export function TableEditor() {
     if (state.open) void tables.load();
   }, [tables, state.open, workspace.revision]);
 
-  useEffect(() => {
-    if (!state.open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") tables.hide();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [tables, state.open]);
+  useEscape(state.open, tables.hide);
 
   if (!state.open) return null;
 
@@ -289,7 +330,7 @@ export function TableEditor() {
           </aside>
           <section className="tables-main">
             {table === null ? (
-              <p className="derived-none">Make a table to start.</p>
+              state.ready && <Starters state={state} idle={idle} onCreate={(start) => void tables.create(start)} />
             ) : (
               <>
                 <div className="tables-bar">

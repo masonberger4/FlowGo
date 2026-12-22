@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { compStore, useCompState } from "../state/comp";
 import { legendplexStore, useLegendplexState } from "../state/legendplex";
 import { qfacsStore, useQfacsState } from "../state/qfacs";
@@ -25,6 +25,8 @@ import { PanelEdge } from "./PanelEdge";
 import { PlotPanel } from "./PlotPanel";
 import { SampleList } from "./SampleList";
 import { SaveOnClose } from "./SaveOnClose";
+import { plainKey } from "./keys";
+import { Shortcuts } from "./Shortcuts";
 import { StatsPanel } from "./StatsPanel";
 import { StatusBar } from "./StatusBar";
 import { Toasts } from "./Toasts";
@@ -40,8 +42,16 @@ export function App() {
   const layouts = useLayoutState(layoutStore(store));
   const heat = useHeatmapState(heatmapStore(store));
 
+  const [shortcuts, setShortcuts] = useState(false);
+  const closeShortcuts = useCallback(() => setShortcuts(false), []);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (plainKey(event) === "?" && store.get().workspace.open) {
+        event.preventDefault();
+        setShortcuts(true);
+        return;
+      }
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
       // Typing in a field keeps the field's own undo.
       const target = event.target;
@@ -104,6 +114,7 @@ export function App() {
       {workspace.open && <DerivedParameters />}
       {workspace.open && <KeywordEditor />}
       {workspace.open && <TableEditor />}
+      {workspace.open && shortcuts && <Shortcuts onClose={closeShortcuts} />}
       <AssistantPanel />
       <Toasts />
       <SaveOnClose />

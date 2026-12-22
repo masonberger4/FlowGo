@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { keywordsStore, useKeywordsState, type KeywordEntry } from "../../state/keywords";
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
+import { useEscape } from "../keys";
 
 interface Draft {
   name: string;
@@ -30,14 +31,7 @@ export function KeywordEditor() {
     if (state.open) void keywords.load();
   }, [keywords, state.open, workspace.revision, focus]);
 
-  useEffect(() => {
-    if (!state.open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") keywords.hide();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [keywords, state.open]);
+  useEscape(state.open, keywords.hide);
 
   const shown = useMemo(() => {
     const text = filter.trim().toLowerCase();

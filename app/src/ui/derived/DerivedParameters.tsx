@@ -3,6 +3,7 @@ import { errorMessage } from "../../engine/types";
 import { derivedStore, useDerivedState, type DerivedEdit, type DerivedRow } from "../../state/derived";
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
+import { useEscape } from "../keys";
 
 const BLANK: DerivedEdit = { id: null, name: "", formula: "", min: 0, max: 262144 };
 
@@ -30,14 +31,7 @@ export function DerivedParameters() {
     if (state.open) void derived.load();
   }, [derived, state.open, workspace.revision]);
 
-  useEffect(() => {
-    if (!state.open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") derived.hide();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [derived, state.open]);
+  useEscape(state.open, derived.hide);
 
   // The formula is read as it is typed, against the sample in focus.
   useEffect(() => {
