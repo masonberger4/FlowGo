@@ -1,0 +1,19 @@
+---
+paths:
+  - "app/src/**"
+  - "app/src-tauri/**"
+---
+
+# The app: shell and interface
+
+Notes in `memory/`. Read the ones that bear on your task:
+
+- `app-shell.md`: the Tauri shell and the engine commands
+- `app-menus.md`: menus
+- `app-axis-picker.md`: parameter list, scale editor button and panel widths
+- `app-multi-plots.md`: several plots at once
+- `app-plot-drawing.md`: plot types and gate drawing
+- `app-panels.md`: gating tree and statistics panels
+- `app-save-bisector.md`: save prompt and bisector gate
+- `app-branding.md`: logos
+- `lessons-app-tests.md`: traps in the interface code
