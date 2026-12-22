@@ -41,12 +41,18 @@
 }
 
 .plot-tools > select {
+  /* Widths of their own, so that a wider system font does not start a second row. */
+  width: 94px;
   height: 28px;
   padding: 0 4px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--panel);
   color: var(--text);
+}
+
+.plot-tools > select[aria-label="Plots shown"] {
+  width: 104px;
 }
 
 .tool-group {
@@ -510,7 +516,7 @@ button.axis-heading {
 .compare {
   position: relative;
   /* It takes the room left on the row, so that a long name does not start a second one. */
-  flex: 1 1 76px;
+  flex: 1 1 60px;
   min-width: 0;
   max-width: 170px;
 }

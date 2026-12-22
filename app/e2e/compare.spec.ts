@@ -134,4 +134,7 @@ test("the tools stay on one row at 1366 px", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(button).toHaveText(/H12-control/);
   await sameRow();
+  // The system's font differs between computers, and this one is wide.
+  await page.addStyleTag({ content: '* { font-family: "DejaVu Sans", Verdana !important }' });
+  await sameRow();
 });
