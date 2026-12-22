@@ -34,6 +34,7 @@ test("a cell cycle is fitted to a population and drawn", async ({ page }) => {
   await expect(page.getByRole("tree")).toHaveAttribute("aria-busy", "false");
 
   await page.getByRole("treeitem").first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Analyze" }).click();
   await page.getByRole("menuitem", { name: "Cell cycle…" }).click();
 
   const sheet = page.getByRole("dialog", { name: "Cell cycle" });

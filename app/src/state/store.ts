@@ -636,12 +636,22 @@ export class Store {
     }
   }
 
-  /** Opens one sample of several in the single plot. A selection that holds it stays. */
-  openSample(id: number): void {
+  /** Puts a sample in focus. A selection that holds it stays. */
+  focusSample(id: number): void {
     const { selected, focus } = this.state;
     this.set({ selected: selected.has(id) ? selected : new Set([id]), focus: id });
-    this.setPlot({ mode: "one" });
     if (id !== focus) void this.loadTree();
+  }
+
+  /** Opens one sample of several in the single plot. A selection that holds it stays. */
+  openSample(id: number): void {
+    this.focusSample(id);
+    this.setPlot({ mode: "one" });
+  }
+
+  /** Shows a sample's FCS file in the system's file manager. */
+  showInFolder(sample: SampleRow): Promise<void> {
+    return this.run(null, () => this.host.showInFolder(sample.path));
   }
 
   selectAll(order: number[]): void {

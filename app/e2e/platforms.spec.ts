@@ -34,6 +34,7 @@ test.beforeEach(async ({ page }, info) => {
 
 test("a proliferation model is fitted to a population and drawn", async ({ page }) => {
   await page.getByRole("treeitem").first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Analyze" }).click();
   await page.getByRole("menuitem", { name: "Proliferation…" }).click();
 
   const sheet = page.getByRole("dialog", { name: "Proliferation" });
@@ -59,6 +60,7 @@ test("a proliferation model is fitted to a population and drawn", async ({ page 
 
 test("a kinetics curve is drawn and a dragged range is summarised", async ({ page }) => {
   await page.getByRole("treeitem").first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Analyze" }).click();
   await page.getByRole("menuitem", { name: "Kinetics…" }).click();
 
   const sheet = page.getByRole("dialog", { name: "Kinetics" });

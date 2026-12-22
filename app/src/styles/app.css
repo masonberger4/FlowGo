@@ -222,6 +222,18 @@ select {
   right: 0;
 }
 
+.menu-section + .menu-section {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.menu-heading {
+  padding: 4px 8px 2px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
 .menu-item {
   display: flex;
   align-items: center;

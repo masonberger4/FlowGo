@@ -158,7 +158,7 @@ test("removes a sample, and a closed workspace reopens as it was left", async ({
   await expect(rows(page)).toHaveCount(count - 1);
 
   await page.getByRole("button", { name: "Browser test" }).click();
-  await page.getByRole("menuitem", { name: "Close workspace" }).click();
+  await page.getByRole("menuitem", { name: "Close" }).click();
   await expect(page.getByRole("heading", { name: "FlowGo" })).toBeVisible();
 
   // It is on the recent list, and it comes back with its undo history.
@@ -173,7 +173,7 @@ test("says what went wrong instead of failing silently", async ({ page }) => {
   // A workspace is never replaced by a new one of the same name.
   answerPrompt(page, workspace);
   await page.getByRole("button", { name: "Browser test" }).click();
-  await page.getByRole("menuitem", { name: "New workspace…" }).click();
+  await page.getByRole("menuitem", { name: "New…" }).click();
   await expect(page.locator(".toast.error")).toContainText("already exists");
   await page.locator(".toast.error").getByRole("button", { name: "Dismiss" }).click();
 

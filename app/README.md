@@ -186,6 +186,14 @@ panels' styles are in `src/styles/panels.css`, which the panels import
 themselves; it loads before `app.css`, so it wins by selector, not by
 order.
 
+## Menus
+
+Right-click menus are `src/ui/PopupMenu.tsx`: a short list whose groups open in place, one at a time (click, or the right and left arrow keys). The gating tree's has Show in the plot, Rename, Apply gates to, Export, Analyze and Delete.
+
+A right-click on a sample (`src/ui/SampleList.tsx`) puts it in focus and keeps a selection that holds it. "Apply its gates to" and "Keywords" are about that sample; "Add to group" and "Remove from workspace" act on the whole selection. "Show in folder" is the shell's own command (`show_in_folder` in `src-tauri/src/shell.rs`), as it reaches Explorer and not the engine.
+
+The workspace menu lists its entries under headings (`MenuSection` in `src/ui/Menu.tsx`).
+
 ## Sample groups
 
 Named groups like FlowJo's, above the sample list (`src/ui/groups/`, `src/state/groups.ts`; the engine's side is `crates/flowgo-app/src/groups.rs`).

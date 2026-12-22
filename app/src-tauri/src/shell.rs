@@ -1,9 +1,9 @@
-//! The Tauri window and its one command.
+//! The Tauri window and its commands.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::sync::Arc;
 
 use flowgo_app::{AppError, Reply, Session, SessionConfig, WORKSPACE_EXTENSION, dispatch};
@@ -29,6 +29,41 @@ async fn engine(
         Reply::Json(value) => Response::new(value.to_string()),
         Reply::Frame(frame) => Response::new(frame.to_bytes()),
     })
+}
+
+/// Shows a file in the system's file manager: selected in Explorer on
+/// Windows, and its folder opened elsewhere.
+#[tauri::command(async)]
+fn show_in_folder(path: PathBuf) -> Result<(), AppError> {
+    if !path.is_file() {
+        return Err(AppError::not_found(format!(
+            "The file is no longer at {}.",
+            path.display()
+        )));
+    }
+    file_manager(&path)
+        .spawn()
+        .map(drop)
+        .map_err(|e| AppError::internal(format!("The folder could not be opened: {e}")))
+}
+
+#[cfg(windows)]
+fn file_manager(path: &Path) -> Command {
+    use std::os::windows::process::CommandExt;
+    // Explorer reads its own command line: the quotes go around the path
+    // alone, which the usual quoting of an argument would not do, and only
+    // backslashes will do. A Windows file name cannot hold a quote.
+    let path = path.display().to_string().replace('/', "\\");
+    let mut command = Command::new("explorer.exe");
+    command.raw_arg(format!("/select,\"{path}\""));
+    command
+}
+
+#[cfg(not(windows))]
+fn file_manager(path: &Path) -> Command {
+    let mut command = Command::new("xdg-open");
+    command.arg(path.parent().unwrap_or(path));
+    command
 }
 
 /// The workspace FlowGo was started with, as when a workspace file is
@@ -77,7 +112,7 @@ pub fn run() -> ExitCode {
             app.manage(session);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![engine])
+        .invoke_handler(tauri::generate_handler![engine, show_in_folder])
         .run(tauri::generate_context!());
     match result {
         Ok(()) => ExitCode::SUCCESS,
