@@ -1,0 +1,20 @@
+# Lessons: app browser tests and fixtures
+
+- The browser tests serve app/dist, so run `npm run build` before `npm run e2e`. The build runs tsc over e2e/*.ts too, so check its output.
+- All spec files share one test host and run in file-name order, and the engine outlives page loads. Each spec opens its own workspace and closes it at the end; one left open breaks the first test of shell.spec.ts.
+- Playwright's Locator.count() does not wait. Wait first (expect(first row).toBeVisible()) or use an expect that retries, such as toHaveCount.
+- In headless Chromium Ctrl+N does not reach the page; create a workspace from the top bar menu.
+- The interface refetches on its own store's revision, so a change made straight through the engine is not shown until the page reloads.
+- shell.spec.ts reads page.locator(".count") in strict mode, so a new panel must not reuse the class "count".
+- The workspace menu button carries the workspace name, so getByRole("button", { name: "Layouts" }) needs exact: true when the workspace is named similarly.
+- The test host's pickSavePath is window.prompt; answer it with page.once("dialog", d => d.accept(path)).
+- devhost's /api/call takes {"command", "args"}; a wrong key is silently ignored.
+- page.mouse does not scroll, so call scrollIntoViewIfNeeded before boundingBox when dragging. A controlled checkbox with an async change needs click() then expect toBeChecked(), not check().
+- A test that clicks at plot positions worked out earlier catches any layout shift of the plot.
+- The fixture cytek_header_only_fcs3.1.fcs says 20000 events and holds 0, so relink refuses it; add named fixtures, not the whole folder.
+
+## Interface code
+- A box that takes focus must open on pointer up, not pointer down, or the canvas takes focus back on mousedown.
+- Two interface files whose names differ only in case build on Linux and fail the Windows CI job with TS1261.
+- Read store state after an await, not before, or a click made meanwhile is undone.
+- The top bar has no spare width at 1280 px. Put new tools in the Analyze menu.

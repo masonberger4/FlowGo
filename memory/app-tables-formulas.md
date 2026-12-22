@@ -1,0 +1,5 @@
+# Table formula columns (PR 66)
+
+- crates/flowgo-table/src/formula.rs (parse, fill, check); `ColumnValue::Formula`. TableRun holds the rows of a table with formulas and writes them at finish (others still stream); add_full_row lets formulas read hidden columns. App: ColumnSpec kind "formula". FlowJo import and Save for FlowJo carry formula columns.
+- Source: FlowJo docs "Formulas in Tables" (flowjo.com/docs/flowjo10/tabular-reports/te-columninfo/te-scripting): `<Cell column="Header"/>`, [1] first row, [-1]/[+1]; + - * / %; comparisons and && || ! give 1 or 0; + joins text; the listed functions and Ifthen. Unverified against FlowJo output.
+- Choices: empty, division by zero or non-finite gives an empty cell; a row outside the table is empty; find gives 0 if absent; round halves away from zero; Mean and SD rows include formula columns; a new TColumn has valueType="formula"; an unrenamed header is the formula; text Max and Min follow the docs literally (Max = alphabetically first); unreadable formulas are kept.
