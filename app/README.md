@@ -111,6 +111,19 @@ click opens `src/plot/AxisPicker.tsx`, the list of the sample's parameters,
 with a box to type part of a name into when the list is long. Under a
 histogram the y title lists count and percent of peak.
 
+Above the plot, **One plot**, **Gating path** and **All wells** choose what
+the panel shows (`plot.mode` in the store). The gating path has a plot for
+each gate from all events down to the population picked in the tree, on the
+parameters that gate was drawn on, then the gates drawn inside it. All wells
+repeats the plot, with its parameters and population, for every sample with
+the same plate and parameters, or for the samples selected, at their places
+on the plate when each names a well of its own. A click on a plot opens it in
+One plot. What to show is worked out in `src/plot/steps.ts`; `src/ui/MultiPlots.tsx`
+lays it out; `src/plot/PlotTile.tsx` is one plot, which asks for its events
+only when it is scrolled near, four plots at a time, on a coarser grid
+(`bins` of `plot.frame`), and has a canvas only while it is near. Tests:
+`tests/steps.test.ts` and `e2e/tiles.spec.ts`.
+
 The scale editor (`src/plot/ScaleEditor.tsx`) asks the engine for a scale
 fitted to the events the plot shows (`scales.fit`: a sample, a parameter, a
 kind of scale and the population) when a kind of scale is picked or "Auto

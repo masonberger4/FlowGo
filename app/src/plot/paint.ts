@@ -23,6 +23,8 @@ export interface PaintOptions {
   contourStep?: number;
   /** False leaves the axis titles out, for a surface that shows them as buttons. */
   titles?: boolean;
+  /** A small plot among many: thin margins, and ticks without numbers or titles. */
+  compact?: boolean;
 }
 
 export interface PlotTheme {
@@ -47,13 +49,15 @@ export interface PlotRect {
 }
 
 const MARGIN = { left: 62, right: 16, top: 14, bottom: 46 };
+const COMPACT_MARGIN = { left: 9, right: 4, top: 4, bottom: 9 };
 
-export function plotRect(width: number, height: number): PlotRect {
+export function plotRect(width: number, height: number, compact = false): PlotRect {
+  const margin = compact ? COMPACT_MARGIN : MARGIN;
   return {
-    left: MARGIN.left,
-    top: MARGIN.top,
-    width: Math.max(1, width - MARGIN.left - MARGIN.right),
-    height: Math.max(1, height - MARGIN.top - MARGIN.bottom),
+    left: margin.left,
+    top: margin.top,
+    width: Math.max(1, width - margin.left - margin.right),
+    height: Math.max(1, height - margin.top - margin.bottom),
   };
 }
 
@@ -412,7 +416,7 @@ export function paintPlot(
   theme: PlotTheme,
   options: PaintOptions,
 ): void {
-  const rect = plotRect(width, height);
+  const rect = plotRect(width, height, options.compact);
   const { x, y } = plotAxes(frame, options.histogramY);
   const right = rect.left + rect.width;
   const bottom = rect.top + rect.height;
@@ -467,6 +471,7 @@ export function paintPlot(
   }
   context.stroke();
 
+  if (options.compact) return;
   // Tick labels.
   context.fillStyle = theme.ink;
   context.font = `11px ${theme.font}`;

@@ -34,3 +34,15 @@ export function findPath(populations: readonly PopulationRow[], path: readonly s
 export function childrenOf(populations: readonly PopulationRow[], parent: number | null): PopulationRow[] {
   return populations.filter((population) => population.parent === parent);
 }
+
+/** The populations from the top of the tree down to `id`. */
+export function lineage(populations: readonly PopulationRow[], id: number | null): PopulationRow[] {
+  const byId = new Map(populations.map((population) => [population.id, population]));
+  const path: PopulationRow[] = [];
+  let next = id === null ? undefined : byId.get(id);
+  for (let steps = 0; next !== undefined && steps <= populations.length; steps++) {
+    path.unshift(next);
+    next = next.parent === null ? undefined : byId.get(next.parent);
+  }
+  return path;
+}
