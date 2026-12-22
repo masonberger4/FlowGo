@@ -4,7 +4,6 @@ import { decodePlot, type PlotFrame } from "../engine/frame";
 import {
   type AutoPreview,
   errorMessage,
-  type PopulationRow,
   type SampleRow,
   type ScaleRow,
   type ScaleSpec,
@@ -18,8 +17,9 @@ import type { HistogramY, PlotKind, Probe } from "../plot/paint";
 import { PlotSurface, type Tool } from "../plot/PlotSurface";
 import { ScaleEditor } from "../plot/ScaleEditor";
 import { editsOf, freshName, type PlotAxes, type PlotGate, plotGates, type Shape, shapeOf, specOf } from "../plot/shapes";
-import { useAppState, useStore } from "../state/store";
-import { childrenOf } from "../state/tree";
+import { type PlotMode, type TileSize, useAppState, useStore } from "../state/store";
+import { childrenOf, lineage, pathOf } from "../state/tree";
+import { GatingPath, WellPlots } from "./MultiPlots";
 
 function parameterTitle(parameter: { name: string; label?: string }): string {
   return parameter.label && parameter.label !== parameter.name
@@ -61,21 +61,22 @@ const HEIGHTS: { value: HistogramY; title: string }[] = [
   { value: "peak", title: "% of peak" },
 ];
 
+/** One plot, or several at once. */
+const MODES: { mode: PlotMode; name: string; hint: string }[] = [
+  { mode: "one", name: "One plot", hint: "One plot, to draw and change gates on" },
+  { mode: "path", name: "Gating path", hint: "Every gate on the way to the population picked in the gating tree" },
+  { mode: "wells", name: "All wells", hint: "This plot for every sample of the plate" },
+];
+
+const TILES: { size: TileSize; name: string }[] = [
+  { size: "small", name: "Small" },
+  { size: "medium", name: "Medium" },
+  { size: "large", name: "Large" },
+];
+
 /** Whether a tool draws on this kind of plot. */
 function toolFits(tool: Tool, kind: PlotKind): boolean {
   return tool === "select" || tool === "bisector" || (tool === "range") === (kind === "histogram");
-}
-
-/** The populations from the top of the tree down to `id`. */
-function lineage(populations: readonly PopulationRow[], id: number | null): PopulationRow[] {
-  const byId = new Map(populations.map((population) => [population.id, population]));
-  const path: PopulationRow[] = [];
-  let next = id === null ? undefined : byId.get(id);
-  for (let steps = 0; next !== undefined && steps <= populations.length; steps++) {
-    path.unshift(next);
-    next = next.parent === null ? undefined : byId.get(next.parent);
-  }
-  return path;
 }
 
 type Loaded =
@@ -88,7 +89,7 @@ type Loaded =
 function Plot({ sample }: { sample: SampleRow }) {
   const store = useStore();
   const { workspace, view, picked, tree, samples, busy, plot } = useAppState();
-  const { axes, kind, histogramY } = plot;
+  const { axes, kind, histogramY, mode } = plot;
   // What can go on an axis: the file's parameters, then the compensated or
   // unmixed ones of the sample's matrix. The list is the sample's own.
   const [listed, setListed] = useState<{ sample: number; rows: ScaleRow[] } | null>(null);
@@ -173,6 +174,15 @@ function Plot({ sample }: { sample: SampleRow }) {
     const name = (at: number) => parameters.find((row) => row.index === at)?.name ?? "";
     const next: [string, string] = axis === 0 ? [name(index), name(chosen[1])] : [name(chosen[0]), name(index)];
     store.setAxes(sample.panel, next);
+  };
+
+  const chooseMode = (next: PlotMode) => {
+    store.setPlot({ mode: next });
+    setPending(null);
+    setEditing(null);
+    setPicking(null);
+    setPlating(false);
+    setTool("select");
   };
 
   const chooseKind = (next: PlotKind) => {
@@ -323,6 +333,8 @@ function Plot({ sample }: { sample: SampleRow }) {
   );
   const plateWhere = sample.plate === null ? "the samples with these parameters" : `plate ${sample.plate}`;
   const kindName = KINDS.find((entry) => entry.kind === (header?.kind === "histogram" ? "histogram" : kind))?.name ?? "";
+  // On the gating path each gate says whether it is on a histogram.
+  const kinds = mode === "path" ? KINDS.filter((entry) => entry.kind !== "histogram") : KINDS;
   const activeTool = TOOLS.find((entry) => entry.tool === tool);
 
   return (
@@ -334,7 +346,7 @@ function Plot({ sample }: { sample: SampleRow }) {
             {[sample.well, sample.plate, `${sample.events.toLocaleString("en-US")} events`].filter(Boolean).join(" · ")}
           </span>
         </div>
-        {parameters !== null && chosen !== null && (
+        {mode !== "path" && parameters !== null && chosen !== null && (
           <div className="axes">
             {(["X", "Y"] as const).map((name, index) => {
               const side = index as 0 | 1;
@@ -411,50 +423,84 @@ function Plot({ sample }: { sample: SampleRow }) {
         )}
       </div>
       <div className="plot-tools">
-        <div className="tool-group" role="radiogroup" aria-label="Gate tools">
-          {TOOLS.map((entry) => (
+        <div className="tool-group" role="radiogroup" aria-label="Plots shown">
+          {MODES.map((entry) => (
             <button
-              key={entry.tool}
+              key={entry.mode}
               type="button"
               role="radio"
               className="tool"
-              aria-checked={tool === entry.tool}
-              aria-label={entry.name}
-              title={`${entry.name}. ${entry.hint}`}
-              disabled={frame === null || !toolFits(entry.tool, single ? "histogram" : "density")}
-              onClick={() => setTool(entry.tool)}
+              aria-checked={mode === entry.mode}
+              title={entry.hint}
+              onClick={() => chooseMode(entry.mode)}
             >
-              <ToolIcon tool={entry.tool} />
+              {entry.name}
             </button>
           ))}
         </div>
-        <div className="auto-plate-anchor">
-          <button
-            type="button"
-            className="tool"
-            aria-expanded={plating}
-            aria-haspopup="dialog"
-            title={`Place gates on ${plateWhere}, fitted to each sample's own events.`}
-            disabled={parameters === null || !known || busy !== null}
-            onClick={() => setPlating(!plating)}
-          >
-            Auto gate plate
-          </button>
-          {plating && parameters !== null && (
-            <AutoPlate
-              parameters={parameters}
-              count={plateSamples.length}
-              where={plateWhere}
-              onClose={closePlate}
-              onRun={(steps) => {
-                setPlating(false);
-                void store.autoGatePlate(plateSamples, steps);
-              }}
-            />
-          )}
-        </div>
+        {mode === "one" ? (
+          <>
+            <div className="tool-group" role="radiogroup" aria-label="Gate tools">
+              {TOOLS.map((entry) => (
+                <button
+                  key={entry.tool}
+                  type="button"
+                  role="radio"
+                  className="tool"
+                  aria-checked={tool === entry.tool}
+                  aria-label={entry.name}
+                  title={`${entry.name}. ${entry.hint}`}
+                  disabled={frame === null || !toolFits(entry.tool, single ? "histogram" : "density")}
+                  onClick={() => setTool(entry.tool)}
+                >
+                  <ToolIcon tool={entry.tool} />
+                </button>
+              ))}
+            </div>
+            <div className="auto-plate-anchor">
+              <button
+                type="button"
+                className="tool"
+                aria-expanded={plating}
+                aria-haspopup="dialog"
+                title={`Place gates on ${plateWhere}, fitted to each sample's own events.`}
+                disabled={parameters === null || !known || busy !== null}
+                onClick={() => setPlating(!plating)}
+              >
+                Auto gate plate
+              </button>
+              {plating && parameters !== null && (
+                <AutoPlate
+                  parameters={parameters}
+                  count={plateSamples.length}
+                  where={plateWhere}
+                  onClose={closePlate}
+                  onRun={(steps) => {
+                    setPlating(false);
+                    void store.autoGatePlate(plateSamples, steps);
+                  }}
+                />
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="tool-group" role="radiogroup" aria-label="Plot size">
+            {TILES.map((entry) => (
+              <button
+                key={entry.size}
+                type="button"
+                role="radio"
+                className="tool"
+                aria-checked={plot.tiles === entry.size}
+                onClick={() => store.setPlot({ tiles: entry.size })}
+              >
+                {entry.name}
+              </button>
+            ))}
+          </div>
+        )}
         <nav className="plot-path" aria-label="Population shown">
-          {path.length === 0 ? (
+          {mode === "path" ? null : path.length === 0 ? (
             <span className="here">All events</span>
           ) : (
             <>
@@ -479,13 +525,13 @@ function Plot({ sample }: { sample: SampleRow }) {
           )}
         </nav>
         <div className="tool-group" role="radiogroup" aria-label="Plot type">
-          {KINDS.map((entry) => (
+          {kinds.map((entry) => (
             <button
               key={entry.kind}
               type="button"
               role="radio"
               className="tool"
-              aria-checked={kind === entry.kind}
+              aria-checked={(mode === "path" ? plot.grid : kind) === entry.kind}
               onClick={() => chooseKind(entry.kind)}
             >
               {entry.name}
@@ -493,71 +539,84 @@ function Plot({ sample }: { sample: SampleRow }) {
           ))}
         </div>
       </div>
-      <div className="plot-body" data-frame-ms={loaded.state === "ready" ? loaded.ms.toFixed(1) : undefined}>
-        <PlotSurface
-          frame={frame}
-          kind={kind}
-          histogramY={histogramY}
-          gates={gates}
-          picked={picked}
-          tool={toolFits(tool, header?.kind === "histogram" ? "histogram" : "density") ? tool : "select"}
-          pending={pending?.shape ?? null}
-          candidate={candidate?.shape ?? null}
-          onProbe={point}
-          onPick={(id) => store.pickPopulation(id)}
-          onOpen={(id) => store.showPopulation(id)}
-          onDrawn={drawn}
-          onEdit={(gate, shape, nudge) =>
-            plotAxes === null ? undefined : store.editGates(editsOf(gate, shape, plotAxes), nudge)
-          }
-          onRemove={(id) => void store.removeGates([id])}
-          onAxisTitle={(axis) => setPicking(picking === axis ? null : axis)}
-          axisPopup={picking === null || picker === null ? null : { axis: picking, content: picker }}
-          label={
-            header === null
-              ? "Plot"
-              : header.kind === "grid"
-                ? `${kindName} plot of ${header.x.name} against ${header.y.name}`
-                : `Histogram of ${header.x.name}`
-          }
-        >
-          {pending !== null && (
-            <GateNamer
-              anchor={pending.anchor}
-              suggestion={suggestion()}
-              onName={named}
-              onCancel={() => setPending(null)}
-            />
-          )}
-        </PlotSurface>
-        {loaded.state === "loading" && <div className="plot-note">Reading events…</div>}
-        {loaded.state === "failed" && <div className="plot-note failed">{loaded.message}</div>}
-      </div>
-      <div className="plot-foot">
-        {header !== null && probe !== null ? (
-          <span className="tabular" data-testid="probe">
-            {header.x.name} {readable(probe.x)}
-            {header.kind === "grid" && probe.y !== null ? ` · ${header.y.name} ${readable(probe.y)}` : ""} ·{" "}
-            {probe.count.toLocaleString("en-US")} {probe.count === 1 ? "event" : "events"} in this bin
-          </span>
-        ) : header !== null ? (
-          <span>
-            {header.shown.toLocaleString("en-US")} {header.shown === 1 ? "event" : "events"} · {header.x.name}{" "}
-            {scaleName(header.x)}
-            {header.kind === "grid" ? ` · ${header.y.name} ${scaleName(header.y)}` : ""}
-          </span>
-        ) : (
-          <span />
-        )}
-        {header !== null && tool === "auto" && candidate !== null ? (
-          <span className="plot-hint" data-testid="auto-candidate">
-            Click to keep: {candidate.inside.toLocaleString("en-US")} of {candidate.of.toLocaleString("en-US")} events
-            {candidate.of > 0 ? ` (${((100 * candidate.inside) / candidate.of).toFixed(1)}%)` : ""}
-          </span>
-        ) : (
-          header !== null && tool !== "select" && activeTool !== undefined && <span className="plot-hint">{activeTool.hint}</span>
-        )}
-      </div>
+      {mode === "path" && <GatingPath sample={sample} />}
+      {mode === "wells" && chosen !== null && parameters !== null && (
+        <WellPlots
+          sample={sample}
+          x={parameters.find((row) => row.index === chosen[0])?.name ?? ""}
+          y={single ? null : (parameters.find((row) => row.index === chosen[1])?.name ?? "")}
+          population={tree === null || view === null ? [] : pathOf(tree.populations, view)}
+        />
+      )}
+      {mode === "one" && (
+        <>
+          <div className="plot-body" data-frame-ms={loaded.state === "ready" ? loaded.ms.toFixed(1) : undefined}>
+            <PlotSurface
+              frame={frame}
+              kind={kind}
+              histogramY={histogramY}
+              gates={gates}
+              picked={picked}
+              tool={toolFits(tool, header?.kind === "histogram" ? "histogram" : "density") ? tool : "select"}
+              pending={pending?.shape ?? null}
+              candidate={candidate?.shape ?? null}
+              onProbe={point}
+              onPick={(id) => store.pickPopulation(id)}
+              onOpen={(id) => store.showPopulation(id)}
+              onDrawn={drawn}
+              onEdit={(gate, shape, nudge) =>
+                plotAxes === null ? undefined : store.editGates(editsOf(gate, shape, plotAxes), nudge)
+              }
+              onRemove={(id) => void store.removeGates([id])}
+              onAxisTitle={(axis) => setPicking(picking === axis ? null : axis)}
+              axisPopup={picking === null || picker === null ? null : { axis: picking, content: picker }}
+              label={
+                header === null
+                  ? "Plot"
+                  : header.kind === "grid"
+                    ? `${kindName} plot of ${header.x.name} against ${header.y.name}`
+                    : `Histogram of ${header.x.name}`
+              }
+            >
+              {pending !== null && (
+                <GateNamer
+                  anchor={pending.anchor}
+                  suggestion={suggestion()}
+                  onName={named}
+                  onCancel={() => setPending(null)}
+                />
+              )}
+            </PlotSurface>
+            {loaded.state === "loading" && <div className="plot-note">Reading events…</div>}
+            {loaded.state === "failed" && <div className="plot-note failed">{loaded.message}</div>}
+          </div>
+          <div className="plot-foot">
+            {header !== null && probe !== null ? (
+              <span className="tabular" data-testid="probe">
+                {header.x.name} {readable(probe.x)}
+                {header.kind === "grid" && probe.y !== null ? ` · ${header.y.name} ${readable(probe.y)}` : ""} ·{" "}
+                {probe.count.toLocaleString("en-US")} {probe.count === 1 ? "event" : "events"} in this bin
+              </span>
+            ) : header !== null ? (
+              <span>
+                {header.shown.toLocaleString("en-US")} {header.shown === 1 ? "event" : "events"} · {header.x.name}{" "}
+                {scaleName(header.x)}
+                {header.kind === "grid" ? ` · ${header.y.name} ${scaleName(header.y)}` : ""}
+              </span>
+            ) : (
+              <span />
+            )}
+            {header !== null && tool === "auto" && candidate !== null ? (
+              <span className="plot-hint" data-testid="auto-candidate">
+                Click to keep: {candidate.inside.toLocaleString("en-US")} of {candidate.of.toLocaleString("en-US")} events
+                {candidate.of > 0 ? ` (${((100 * candidate.inside) / candidate.of).toFixed(1)}%)` : ""}
+              </span>
+            ) : (
+              header !== null && tool !== "select" && activeTool !== undefined && <span className="plot-hint">{activeTool.hint}</span>
+            )}
+          </div>
+        </>
+      )}
     </>
   );
 }

@@ -1,0 +1,102 @@
+/* Several plots at once: the gating path and the wells of a plate. */
+
+.plot-tiles {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+  background: var(--panel-soft);
+}
+
+.tile-flow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.tile-plate {
+  display: grid;
+  width: max-content;
+  gap: 4px;
+}
+
+.tile-column,
+.tile-row {
+  display: grid;
+  place-items: center;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tile-row {
+  min-width: 16px;
+}
+
+.plot-tile {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--plot-surface);
+  color: var(--text);
+  text-align: left;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.plot-tile:hover {
+  border-color: var(--accent);
+}
+
+.plot-tile[aria-current="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.plot-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tile-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tile-detail {
+  flex: none;
+  color: var(--text-faint);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.tile-plot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+
+.tile-plot canvas {
+  display: block;
+}
+
+.tile-note {
+  padding: 6px;
+  color: var(--text-faint);
+  font-size: 11px;
+  text-align: center;
+}
+
+.plot-foot select {
+  height: 24px;
+  margin-right: 10px;
+}

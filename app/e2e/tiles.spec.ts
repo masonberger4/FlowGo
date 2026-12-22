@@ -1,0 +1,119 @@
+// Several plots at once, against the real engine: the gating path of one
+// sample and the same plot for every well of a made-up plate.
+
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { expect, type Page, test } from "@playwright/test";
+import { writeSyntheticFcs } from "./synthetic";
+
+const scratch = process.env.FLOWGO_E2E_DIR ?? "";
+const folder = join(scratch, "tiles");
+const ROWS = ["A", "B", "C", "D", "E", "F", "G", "H"];
+
+async function engine<T>(page: Page, command: string, args: Record<string, unknown> = {}): Promise<T> {
+  const response = await page.request.post("/api/call", { headers: { "x-flowgo-dev": "1" }, data: { command, args } });
+  const reply = (await response.json()) as { ok: boolean; value?: T; error?: { message?: string } };
+  if (!reply.ok) throw new Error(`${command}: ${reply.error?.message ?? "the engine refused"}`);
+  return reply.value as T;
+}
+
+const tiles = (page: Page) => page.locator(".plot-tile");
+const mode = (page: Page, name: string) => page.getByRole("radio", { name, exact: true });
+
+test.describe.configure({ mode: "serial" });
+
+test.beforeEach(async ({ page }) => {
+  page.on("pageerror", (error) => {
+    throw error;
+  });
+});
+
+test.afterAll(async ({ browser }) => {
+  const page = await browser.newPage();
+  await engine(page, "workspace.close");
+  await page.close();
+});
+
+test("the gating path has a plot for each gate", async ({ page }) => {
+  mkdirSync(folder, { recursive: true });
+  const names = ROWS.flatMap((row) => Array.from({ length: 12 }, (_, at) => `${row}${String(at + 1).padStart(2, "0")}-made.fcs`));
+  names.forEach((name, index) => writeSyntheticFcs(join(folder, name), 2000 + index, 100 + index));
+  await engine(page, "workspace.create", { path: join(scratch, "Several plots.flowgo") });
+  await engine(page, "samples.add", { paths: names.map((name) => join(folder, name)) });
+  const samples = await engine<{ id: number; name: string }[]>(page, "samples.list");
+  const first = samples.find((sample) => sample.name.startsWith("A01"))?.id as number;
+  const cells = await engine<{ ids: number[] }>(page, "gates.add", {
+    sample: first,
+    name: "Cells",
+    gate: { type: "polygon", x: 0, y: 1, vertices: [[30000, 5000], [100000, 5000], [100000, 60000], [30000, 60000]] },
+  });
+  await engine(page, "gates.add", {
+    sample: first,
+    name: "T cells",
+    parent: cells.ids[0],
+    gate: { type: "polygon", x: 3, y: 1, vertices: [[1000, 0], [200000, 0], [200000, 100000], [1000, 100000]] },
+  });
+  // Every well but H12 has the gates.
+  const last = samples.find((sample) => sample.name.startsWith("H12"))?.id;
+  await engine(page, "gates.copy", { from: first, to: samples.map((sample) => sample.id).filter((id) => id !== first && id !== last) });
+
+  await page.goto("/");
+  await page.getByRole("option", { name: /A01-made/ }).click();
+  await mode(page, "Gating path").click();
+  // Nothing is picked: the first gate alone.
+  await expect(tiles(page)).toHaveCount(1);
+  await page.getByRole("treeitem", { name: /T cells/ }).click();
+  await expect(tiles(page)).toHaveCount(2);
+  await expect(tiles(page).nth(0)).toHaveAttribute("data-shows", "FSC-A|SSC-A");
+  await expect(tiles(page).nth(1)).toHaveAttribute("data-shows", "B530-A|SSC-A");
+  await expect(tiles(page).nth(1)).toHaveAttribute("data-gates", "1");
+  await expect(tiles(page).nth(1)).toContainText("Cells › T cells");
+
+  await tiles(page).nth(0).click();
+  await expect(mode(page, "One plot")).toBeChecked();
+  await expect(page.locator("canvas[data-painted]")).toHaveAttribute("data-painted", "FSC-A|SSC-A");
+});
+
+test("all wells repeats the plot across the plate, and a click opens a well", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("option", { name: /A01-made/ }).click();
+  await mode(page, "All wells").click();
+  await expect(tiles(page)).toHaveCount(96);
+  await expect(tiles(page).first()).toHaveAttribute("data-state", "ready");
+  await expect(tiles(page).first()).toContainText("2,000");
+  await expect(tiles(page).first()).toHaveAttribute("data-gates", "1");
+  await expect(tiles(page).first()).toHaveAttribute("aria-current", "true");
+  // Only the plots near the window have a picture.
+  expect(await page.locator(".plot-tile canvas").count()).toBeLessThan(96);
+
+  // The gating tree moves every well to its gate. H12 lacks the population.
+  await page.getByRole("treeitem", { name: /T cells/ }).click();
+  await expect(tiles(page).first()).toHaveAttribute("data-shows", "B530-A|SSC-A");
+  await tiles(page).last().scrollIntoViewIfNeeded();
+  await expect(tiles(page).last()).toHaveAttribute("data-state", "problem");
+  await expect(tiles(page).last()).toContainText("No Cells here.");
+
+  const well = tiles(page).filter({ hasText: "H11" });
+  await expect(well).toHaveAttribute("data-state", "ready");
+  await well.click();
+  await expect(mode(page, "One plot")).toBeChecked();
+  await expect(page.locator(".plot-title h2")).toHaveText(/^H11/);
+  // Going back finds the well that was opened.
+  await mode(page, "All wells").click();
+  await expect(well).toBeInViewport();
+  await expect(well).toHaveAttribute("aria-current", "true");
+});
+
+test("all wells can show the selected samples only", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("option", { name: /A01-made/ }).click();
+  await page.getByRole("option", { name: /A03-made/ }).click({ modifiers: ["Control"] });
+  await mode(page, "All wells").click();
+  await expect(tiles(page)).toHaveCount(2);
+  await page.getByLabel("Samples shown").selectOption("plate");
+  await expect(tiles(page)).toHaveCount(96);
+  await page.getByLabel("Samples shown").selectOption("selected");
+  // Opening one keeps the selection.
+  await tiles(page).first().click();
+  await expect(page.getByText("2 samples selected")).toBeVisible();
+});

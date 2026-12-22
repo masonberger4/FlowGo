@@ -32,6 +32,9 @@ export interface Toast {
   detail: string[];
 }
 
+export type PlotMode = "one" | "path" | "wells";
+export type TileSize = "small" | "medium" | "large";
+
 export interface PlotSetup {
   /** The parameters on the x and y axes, by panel and by name, so that stepping through a plate keeps them. */
   axes: Record<string, [string, string]>;
@@ -39,9 +42,13 @@ export interface PlotSetup {
   /** The plot type to go back to from a histogram. */
   grid: PlotKind;
   histogramY: HistogramY;
+  /** One plot, each gate on the way to the picked population, or the same plot for many samples. */
+  mode: PlotMode;
+  /** How large the plots are when there are several. */
+  tiles: TileSize;
 }
 
-const PLOT: PlotSetup = { axes: {}, kind: "density", grid: "density", histogramY: "count" };
+const PLOT: PlotSetup = { axes: {}, kind: "density", grid: "density", histogramY: "count", mode: "one", tiles: "medium" };
 
 export interface AppState {
   /** The first answer from the engine has arrived. */
@@ -627,6 +634,14 @@ export class Store {
       this.set({ selected: new Set([id]), focus: id });
       if (id !== focus) void this.loadTree();
     }
+  }
+
+  /** Opens one sample of several in the single plot. A selection that holds it stays. */
+  openSample(id: number): void {
+    const { selected, focus } = this.state;
+    this.set({ selected: selected.has(id) ? selected : new Set([id]), focus: id });
+    this.setPlot({ mode: "one" });
+    if (id !== focus) void this.loadTree();
   }
 
   selectAll(order: number[]): void {

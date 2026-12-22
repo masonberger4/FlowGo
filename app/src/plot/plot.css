@@ -3,14 +3,16 @@
    for a new gate's name. Colours come from the design tokens; a gate has its
    own hue, well away from the density ramp's. */
 
-.plot-surface {
+.plot-surface,
+.plot-tile {
   --gate: #7a2fb8;
   --gate-wash: rgb(122 47 184 / 9%);
   --gate-plate: rgb(255 255 255 / 86%);
 }
 
 @media (prefers-color-scheme: dark) {
-  .plot-surface {
+  .plot-surface,
+  .plot-tile {
     --gate: #d3a4f7;
     --gate-wash: rgb(211 164 247 / 12%);
     --gate-plate: rgb(16 23 28 / 82%);

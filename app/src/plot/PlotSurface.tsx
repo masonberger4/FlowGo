@@ -79,7 +79,7 @@ export interface PlotSurfaceProps {
   children?: ReactNode;
 }
 
-function useThemeName(): ThemeName {
+export function useThemeName(): ThemeName {
   const query = useMemo(() => window.matchMedia("(prefers-color-scheme: dark)"), []);
   const [dark, setDark] = useState(query.matches);
   useEffect(() => {
@@ -90,7 +90,7 @@ function useThemeName(): ThemeName {
   return dark ? "dark" : "light";
 }
 
-function readTheme(element: Element, name: ThemeName): PlotTheme {
+export function readTheme(element: Element, name: ThemeName): PlotTheme {
   const style = getComputedStyle(element);
   const token = (property: string) => style.getPropertyValue(property).trim();
   return {
@@ -103,7 +103,7 @@ function readTheme(element: Element, name: ThemeName): PlotTheme {
   };
 }
 
-function readGateTheme(element: Element): GateTheme {
+export function readGateTheme(element: Element): GateTheme {
   const style = getComputedStyle(element);
   const token = (property: string) => style.getPropertyValue(property).trim();
   return {
@@ -116,7 +116,7 @@ function readGateTheme(element: Element): GateTheme {
 }
 
 /** Sizes a canvas for the screen's pixel density and returns its context. */
-function prepare(canvas: HTMLCanvasElement, width: number, height: number): CanvasRenderingContext2D | null {
+export function prepare(canvas: HTMLCanvasElement, width: number, height: number): CanvasRenderingContext2D | null {
   const ratio = window.devicePixelRatio || 1;
   const w = Math.max(1, Math.round(width * ratio));
   const h = Math.max(1, Math.round(height * ratio));
@@ -139,7 +139,7 @@ const sameGate = (a: PlotGate, b: PlotGate): boolean => a.parts[0]?.id === b.par
 const splitsPlot = (gate: PlotGate): boolean => gate.shape.type === "quadrant" || gate.shape.type === "bisector";
 
 /** A gate's name on the plot. A quadrant's long names are cut to "Q1" and the like. */
-function gateLabels(gate: PlotGate): string[] {
+export function gateLabels(gate: PlotGate): string[] {
   return gate.parts.map((part) => {
     const name = gate.parts.length === 4 ? (/^(Q\d+):/.exec(part.name)?.[1] ?? part.name) : part.name;
     return [name, percentText(part.percent)].filter(Boolean).join("  ");
