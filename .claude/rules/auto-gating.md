@@ -14,5 +14,6 @@ paths:
 Notes in `memory/`. Read the ones that bear on your task:
 
 - `auto-gating.md`: auto gating
+- `app-groups.md`: sample groups
 - `app-sync-gates.md`: synchronized gates
 - `app-flowjo-groups.md`: groups in FlowJo files

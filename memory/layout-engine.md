@@ -15,4 +15,5 @@
 ## FlowJo .wsp layouts, as measured in FlowJo 10.10.1 files
 - LayoutEditor/Layout holds PrintLayout (points, 612 by 792), PageSection, Iteration, BatchSettings and FigList. FigList children seen are ChartData, FigColorLegend and StyledText.
 - ChartData x and y are page points. A layer is PopModelList/DataLayer (sampleID, path) with LegendSpec (color, text, chartFill, lineWeight, lineStyle, control). The y Axis has auto="auto" (Count) or "modal".
-- Unverified: how FlowJo places a chart's legend; the element names of shape, image and table figures.
+- Only histogram charts with iterationType OFF were seen, so other plot types and iterating layouts are unmeasured.
+- Unverified: how FlowJo places a chart's legend (the stored Legend WindowPosition does not match where FlowJo draws it, below the plot); the element names of shape, image and table figures.

@@ -7,5 +7,5 @@
 
 ## In the app
 - crates/flowgo-app/src/legendplex.rs: legendplex.get, set, run, export, kits, files, events. Setup under kind "legendplex.setup": source (auto or gates), channels (defaults FSC-A, SSC-A, APC-A, PE-A), parent population, a gate per analyte, sample ids. A well is matched by $WELLID or the file-name well, by position, so A1 and A01 match.
-- Exclusions per well or analyte, a curve model per analyte, replicate layouts (AABBCC, ABCABC), "Order standards by reporter MFI", and a gating review section (edited gates by well, Stamp to every well). Interface: app/src/ui/legendplex/, state/legendplex.ts.
+- Exclusions per well or analyte, a curve model per analyte, replicate layouts (AABBCC, ABCABC), "Order standards by reporter MFI", and a gating review section (edited gates by well, Stamp to every well; automatic bead source only). Interface: app/src/ui/legendplex/, state/legendplex.ts.
 - Tested only on made-up plates; concentrations within 10% of the known curve from both bead sources.
