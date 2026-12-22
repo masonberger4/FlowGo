@@ -1,0 +1,28 @@
+---
+paths:
+  - "crates/flowgo-dimred/**"
+  - "crates/flowgo-cluster/**"
+  - "crates/flowgo-platforms/**"
+  - "crates/flowgo-plugin/**"
+  - "crates/flowgo-image/**"
+  - "crates/flowgo-legendplex/**"
+  - "crates/flowgo-qfacs/**"
+  - "crates/flowgo-app/src/{embed,cellcycle,proliferation,kinetics,images,legendplex,qfacs,derived,keywords,export}.rs"
+  - "crates/flowgo-app/src/assistant/**"
+  - "app/src/ui/{assistant,cellcycle,cells,derived,embed,keywords,legendplex,platforms,qfacs}/**"
+---
+
+# Analysis tools and sample data tools
+
+Notes in `memory/`. Read the ones that bear on your task:
+
+- `dimred.md`, `app-embed.md`: t-SNE, UMAP and FlowSOM
+- `platforms.md`: cell cycle, proliferation and kinetics
+- `plugins.md`: plugins
+- `a8-cell-images.md`: A8 cell images
+- `legendplex.md`: LEGENDplex
+- `app-qfacs.md`: qFACS
+- `app-assistant.md`: the AI assistant
+- `app-derived-params.md`: derived parameters
+- `app-keywords.md`: keyword editing
+- `app-event-export.md`: FCS and CSV export
