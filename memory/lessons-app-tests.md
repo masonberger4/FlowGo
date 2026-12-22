@@ -19,3 +19,4 @@
 - Read store state after an await, not before, or a click made meanwhile is undone.
 - The top bar has no spare width at 1280 px. Put new tools in the Analyze menu.
 - When splitting the browser specs into parallel groups, give shell.spec.ts its own engine or run it first: it expects no workspace to be open.
+- The Analyze button is named "Analyze: Compensation" and so on while a screen is open: match /^Analyze/. The sample list draws only the visible rows, so filter for a well such as H12 before clicking it. The fortessa test file names no stains: use writeSyntheticFcs for a test that needs stained markers.
