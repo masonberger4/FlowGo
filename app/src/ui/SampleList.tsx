@@ -1,8 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { groupStore, useGroupState } from "../state/groups";
+import { keywordsStore } from "../state/keywords";
 import { useAppState, useStore } from "../state/store";
-import { GroupsPanel } from "./groups/GroupsPanel";
+import { applyTargets, formatCount } from "./gateTree";
+import { type GroupsForm, GroupsPanel } from "./groups/GroupsPanel";
 import { SearchIcon, WarningIcon } from "./icons";
+import { type PopupItem, PopupMenu } from "./PopupMenu";
 import { filterSamples, type Sort, type SortKey, sortSamples, visibleRange } from "./samples";
 
 const ROW_HEIGHT = 30;
@@ -19,9 +22,13 @@ const COLUMNS: { key: SortKey; label: string; className: string }[] = [
  */
 export function SampleList() {
   const store = useStore();
-  const { samples, selected, focus, workspace } = useAppState();
+  const { samples, selected, focus, workspace, tree, busy } = useAppState();
   const [filter, setFilter] = useState("");
   const [sort, setSort] = useState<Sort>({ key: "added", descending: false });
+  const [groupForm, setGroupForm] = useState<GroupsForm | null>(null);
+  /** Where the right-click menu is open. It acts on the sample in focus and the selection. */
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
   const scroller = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(400);
@@ -88,6 +95,47 @@ export function SampleList() {
     }
   };
 
+  const menuItems = (): PopupItem[] => {
+    const sample = samples.find((row) => row.id === focus);
+    if (sample === undefined) return [];
+    const targets = applyTargets(samples, selected, sample.id);
+    const gated = tree !== null && tree.sample === sample.id && tree.populations.length > 0;
+    const many = selected.size > 1 ? `${selected.size.toLocaleString("en-US")} samples` : null;
+    return [
+      {
+        label: "Apply its gates to",
+        hint: tree?.sample === sample.id && !gated ? "No gates yet" : undefined,
+        disabled: !gated || targets.length === 0,
+        items: targets.map((target) => ({
+          label: target.key === "plate" ? "The rest of its plate" : target.label,
+          hint: formatCount(target.ids.length),
+          run: () => void (target.key === "all" ? store.copyGates() : store.copyGatesTo(target.ids)),
+        })),
+      },
+      {
+        label: many === null ? "Add to group" : `Add ${many} to group`,
+        items: [
+          ...groups.map((group) => ({ label: group.name, run: () => void groupStore(store).addSelected(group) })),
+          { label: "New group…", run: () => setGroupForm({ mode: "create", withSelected: true }) },
+        ],
+      },
+      { label: "Keywords…", disabled: busy !== null, run: () => keywordsStore(store).show() },
+      {
+        label: "Show in folder",
+        hint: sample.missing ? "File not found" : undefined,
+        disabled: sample.missing,
+        run: () => void store.showInFolder(sample),
+      },
+      {
+        label: many === null ? "Remove from workspace" : `Remove ${many} from workspace`,
+        hint: "Del",
+        danger: true,
+        divided: true,
+        run: () => void store.removeSelected(),
+      },
+    ];
+  };
+
   return (
     <section className="samples" aria-label="Samples">
       <div className="panel-head">
@@ -98,7 +146,7 @@ export function SampleList() {
             : `${rows.length.toLocaleString("en-US")} of ${samples.length.toLocaleString("en-US")}`}
         </span>
       </div>
-      {samples.length > 0 && <GroupsPanel />}
+      {samples.length > 0 && <GroupsPanel form={groupForm} setForm={setGroupForm} />}
       <label className="filter">
         <SearchIcon />
         <input
@@ -162,6 +210,11 @@ export function SampleList() {
                 onClick={(event) =>
                   store.select(row.id, event.shiftKey ? "range" : event.ctrlKey || event.metaKey ? "toggle" : "one", order)
                 }
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  store.focusSample(row.id);
+                  setMenu({ x: event.clientX, y: event.clientY });
+                }}
               >
                 <span className="col-name">
                   {row.missing && (
@@ -185,6 +238,9 @@ export function SampleList() {
             Remove from workspace
           </button>
         </div>
+      )}
+      {menu !== null && focus !== null && (
+        <PopupMenu x={menu.x} y={menu.y} label="Sample" items={menuItems()} onClose={closeMenu} />
       )}
     </section>
   );

@@ -24,7 +24,7 @@ import {
 import { WarningIcon } from "./icons";
 import { Menu } from "./Menu";
 import { AllEventsGlyph, EyeIcon, KindGlyph, PencilIcon, SpreadIcon, TrashIcon, TwistIcon } from "./panelIcons";
-import { type PopupItem, PopupMenu } from "./PopupMenu";
+import { type PopupAction, type PopupItem, PopupMenu } from "./PopupMenu";
 
 /** Where a right-click menu is open, and on which population. Null is all events. */
 interface OpenMenu {
@@ -32,8 +32,6 @@ interface OpenMenu {
   x: number;
   y: number;
 }
-
-const lowerFirst = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
 
 /**
  * The gating tree of the sample in focus: every population with its count
@@ -175,20 +173,20 @@ export function GateTreePanel() {
       { label: "Show in the plot", hint: "Enter", disabled: view === id, run: () => store.showPopulation(id) },
     ];
     if (population !== undefined) {
-      items.push(
-        { label: "Rename", hint: "F2", run: () => setRenaming(population.id) },
-        { label: "Delete", hint: "Del", danger: true, run: () => void remove(population) },
-      );
+      items.push({ label: "Rename", hint: "F2", run: () => setRenaming(population.id) });
     }
-    targets.forEach((target, index) => {
+    if (targets.length > 0) {
       items.push({
-        label: `Apply gates to ${lowerFirst(target.label)}`,
-        hint: formatCount(target.ids.length),
-        divided: index === 0,
+        label: "Apply gates to",
+        divided: true,
         disabled: !canApply,
-        run: () => apply(target),
+        items: targets.map((target) => ({
+          label: target.label,
+          hint: formatCount(target.ids.length),
+          run: () => apply(target),
+        })),
       });
-    });
+    }
     if (sample !== null && current) {
       const base = {
         sample: sample.id,
@@ -196,41 +194,53 @@ export function GateTreePanel() {
         population: population?.id ?? null,
         populationName: population?.name ?? "All events",
       };
-      items.push(
-        { label: "Export events as FCS…", divided: true, run: () => void exportEvents(store, { ...base, format: "fcs" }) },
-        { label: "Export events as CSV…", run: () => void exportEvents(store, { ...base, format: "csv" }) },
-        { label: "Show cell images…", divided: true, run: () => void cellImagesStore(store).show(base) },
-        { label: "Cell cycle…", run: () => void cellCycleStore(store).show(base) },
-        { label: "Proliferation…", run: () => void proliferationStore(store).show(base) },
-        { label: "Kinetics…", run: () => void kineticsStore(store).show(base) },
-        { label: "t-SNE…", divided: true, run: () => void embedStore(store).show({ ...base, method: "tsne" }) },
-        { label: "UMAP…", run: () => void embedStore(store).show({ ...base, method: "umap" }) },
-        { label: "FlowSOM…", run: () => void embedStore(store).show({ ...base, method: "flowsom" }) },
-        { label: "Plugins…", run: () => void embedStore(store).show({ ...base, method: "plugin" }) },
-      );
-      // The sets the gates can be applied to, with this sample back in them.
-      const sets: Record<ApplyTarget["key"], (target: ApplyTarget) => string> = {
-        all: () => "every sample",
-        selected: () => "the selected samples",
-        plate: (target) => target.label.replace(/^The rest of its plate/, "its plate"),
-        panel: () => "the samples with this panel",
+      const exports: PopupAction[] = [
+        { label: "This sample as FCS…", run: () => void exportEvents(store, { ...base, format: "fcs" }) },
+        { label: "This sample as CSV…", run: () => void exportEvents(store, { ...base, format: "csv" }) },
+      ];
+      // The sets the gates can be applied to, with this sample back in them, the whole workspace last.
+      const sets: Record<ApplyTarget["key"], string> = {
+        selected: "The selected samples",
+        plate: "Its plate",
+        panel: "The samples with this panel",
+        all: "Every sample",
       };
-      for (const target of targets) {
+      for (const key of ["selected", "plate", "panel", "all"] as const) {
+        const target = targets.find((entry) => entry.key === key);
+        if (target === undefined) continue;
         const ids = [sample.id, ...target.ids];
-        const named = sets[target.key](target);
-        items.push(
+        exports.push(
           {
-            label: `Export events of ${named} as FCS files…`,
+            label: `${sets[key]} as FCS files…`,
             hint: formatCount(ids.length),
             run: () => void exportEvents(store, { ...base, format: "fcs", samples: ids }),
           },
           {
-            label: `Concatenate ${named} into one FCS…`,
+            label: `${sets[key]} joined into one FCS…`,
             hint: formatCount(ids.length),
             run: () => void exportEvents(store, { ...base, format: "fcs", samples: ids, concatenate: true }),
           },
         );
       }
+      items.push(
+        { label: "Export", divided: targets.length === 0, items: exports },
+        {
+          label: "Analyze",
+          items: [
+            { label: "Cell images…", run: () => void cellImagesStore(store).show(base) },
+            { label: "Cell cycle…", run: () => void cellCycleStore(store).show(base) },
+            { label: "Proliferation…", run: () => void proliferationStore(store).show(base) },
+            { label: "Kinetics…", run: () => void kineticsStore(store).show(base) },
+            { label: "t-SNE…", run: () => void embedStore(store).show({ ...base, method: "tsne" }) },
+            { label: "UMAP…", run: () => void embedStore(store).show({ ...base, method: "umap" }) },
+            { label: "FlowSOM…", run: () => void embedStore(store).show({ ...base, method: "flowsom" }) },
+            { label: "Plugins…", run: () => void embedStore(store).show({ ...base, method: "plugin" }) },
+          ],
+        },
+      );
+    }
+    if (population !== undefined) {
+      items.push({ label: "Delete", hint: "Del", danger: true, divided: true, run: () => void remove(population) });
     }
     return items;
   };

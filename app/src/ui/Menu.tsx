@@ -13,6 +13,12 @@ export interface MenuItem {
   run: () => void;
 }
 
+/** Items under a heading of their own. */
+export interface MenuSection {
+  heading: string;
+  items: MenuItem[];
+}
+
 /** A button that opens a short list of actions. */
 export function Menu({
   label,
@@ -24,7 +30,7 @@ export function Menu({
 }: {
   label: string;
   icon?: ReactNode;
-  items: MenuItem[];
+  items: MenuItem[] | MenuSection[];
   primary?: boolean;
   /** Something the menu opened is on screen. */
   on?: boolean;
@@ -48,6 +54,26 @@ export function Menu({
     };
   }, [open]);
 
+  const row = (item: MenuItem) => (
+    <button
+      key={item.label}
+      type="button"
+      role="menuitem"
+      className={item.on ? "menu-item on" : "menu-item"}
+      aria-current={item.on ? "page" : undefined}
+      title={item.title}
+      disabled={item.disabled}
+      onClick={() => {
+        setOpen(false);
+        item.run();
+      }}
+    >
+      <span className="menu-icon">{item.icon}</span>
+      <span className="menu-label">{item.label}</span>
+      {item.hint && <kbd>{item.hint}</kbd>}
+    </button>
+  );
+
   return (
     <div className="menu" ref={root}>
       <button
@@ -63,25 +89,18 @@ export function Menu({
       </button>
       {open && (
         <div className={`menu-list ${align}`} role="menu">
-          {items.map((item) => (
-            <button
-              key={item.label}
-              type="button"
-              role="menuitem"
-              className={item.on ? "menu-item on" : "menu-item"}
-              aria-current={item.on ? "page" : undefined}
-              title={item.title}
-              disabled={item.disabled}
-              onClick={() => {
-                setOpen(false);
-                item.run();
-              }}
-            >
-              <span className="menu-icon">{item.icon}</span>
-              <span className="menu-label">{item.label}</span>
-              {item.hint && <kbd>{item.hint}</kbd>}
-            </button>
-          ))}
+          {items.map((item) =>
+            "heading" in item ? (
+              <div key={item.heading} role="group" aria-label={item.heading} className="menu-section">
+                <div className="menu-heading" aria-hidden="true">
+                  {item.heading}
+                </div>
+                {item.items.map(row)}
+              </div>
+            ) : (
+              row(item)
+            ),
+          )}
         </div>
       )}
     </div>

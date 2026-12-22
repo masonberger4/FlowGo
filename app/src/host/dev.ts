@@ -4,6 +4,7 @@ import type { Host } from "./host";
 interface DevWindow {
   flowgoRequestClose?: () => Promise<void>;
   flowgoClosed?: boolean;
+  flowgoShownFile?: string;
 }
 
 async function post(command: string, args: Record<string, unknown> | undefined): Promise<Response> {
@@ -54,6 +55,10 @@ export function devHost(): Host {
     },
     async pickSavePath({ title, defaultName }) {
       return window.prompt(title, defaultName)?.trim() || null;
+    },
+    // A browser has no file manager, so the browser tests read the path here.
+    async showInFolder(path) {
+      (window as unknown as DevWindow).flowgoShownFile = path;
     },
     onDrop() {
       return () => {};
