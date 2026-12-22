@@ -480,6 +480,13 @@ kbd {
   padding: 0 12px;
 }
 
+/* The picked population's percent and count, in place of the events. */
+.sample-columns.shares,
+.sample-row.shares {
+  grid-template-columns: minmax(0, 1fr) 34px 66px 52px;
+  column-gap: 6px;
+}
+
 .sample-columns {
   height: 26px;
   border-top: 1px solid var(--line);
@@ -507,9 +514,27 @@ kbd {
   color: var(--text);
 }
 
-.col-events {
+.col-events,
+.col-percent,
+.col-count {
   justify-content: flex-end;
   text-align: right;
+}
+
+.column.col-percent {
+  min-width: 0;
+  color: var(--accent);
+}
+
+.sample-row .col-percent {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sample-row .col-percent.odd {
+  color: var(--warn);
+  font-weight: 600;
 }
 
 .sort-arrow {

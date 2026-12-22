@@ -2,8 +2,9 @@
 // component so it can be tested without a browser.
 
 import type { SampleRow } from "../engine/types";
+import type { Share } from "../state/shares";
 
-export type SortKey = "added" | "name" | "well" | "events";
+export type SortKey = "added" | "name" | "well" | "events" | "percent" | "count";
 
 export interface Sort {
   key: SortKey;
@@ -30,7 +31,22 @@ function compareWell(a: SampleRow, b: SampleRow): number {
   return wa[0] - wb[0] || wa[1] - wb[1];
 }
 
-export function sortSamples(samples: readonly SampleRow[], sort: Sort): SampleRow[] {
+/** `shares` holds what the percent and count columns show. Samples without a value go last, in both directions. */
+export function sortSamples(
+  samples: readonly SampleRow[],
+  sort: Sort,
+  shares: ReadonlyMap<number, Share> = new Map(),
+): SampleRow[] {
+  const { key } = sort;
+  if (key === "percent" || key === "count") {
+    const value = (sample: SampleRow) => shares.get(sample.id)?.[key] ?? null;
+    return [...samples].sort((a, b) => {
+      const va = value(a);
+      const vb = value(b);
+      if (va === null || vb === null) return va === vb ? a.id - b.id : va === null ? 1 : -1;
+      return (sort.descending ? vb - va : va - vb) || a.id - b.id;
+    });
+  }
   const compare: (a: SampleRow, b: SampleRow) => number =
     sort.key === "name"
       ? (a, b) => natural.compare(a.name, b.name)

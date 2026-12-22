@@ -96,6 +96,34 @@
   text-align: center;
 }
 
+/* Far from the rest of the plate. */
+.plot-tile.odd {
+  border-color: var(--warn);
+  box-shadow: 0 0 0 1px var(--warn);
+}
+
+/* The whole plate at once. The spaces are the ones `fitSize` and WellPlots count with. */
+.plot-tiles.fit {
+  padding: 8px;
+}
+
+.plot-tiles.fit .tile-plate,
+.plot-tiles.fit .tile-flow {
+  gap: 2px;
+}
+
+.plot-tiles.fit .tile-column {
+  height: 16px;
+}
+
+.plot-tiles.fit .plot-tile {
+  border-radius: 3px;
+}
+
+.plot-tiles.fit .tile-head {
+  height: 20px;
+}
+
 .plot-foot select {
   height: 24px;
   margin-right: 10px;
