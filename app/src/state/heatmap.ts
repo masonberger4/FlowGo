@@ -4,6 +4,7 @@
 import { useSyncExternalStore } from "react";
 import { errorMessage, type PopulationRow, type ScaleRow, type StatName, type TreeReply } from "../engine/types";
 import { heatStat, type HeatReply } from "../ui/heatmap/plate";
+import { readHeatColours, type HeatColours } from "../ui/heatmap/schemes";
 
 import type { Store } from "./store";
 
@@ -26,6 +27,29 @@ export interface HeatmapState {
   problem: string | null;
   /** The sample whose well is picked. */
   picked: number | null;
+  /** The colour scheme, by its key. */
+  scheme: string;
+  /** True when the scheme runs the other way round. */
+  reversed: boolean;
+}
+
+const STORED = "flowgo.heatmap.colours";
+
+/** The colours chosen the last time. They are a preference of this computer, not part of a workspace. */
+function recall(): HeatColours {
+  try {
+    return readHeatColours(window.localStorage.getItem(STORED));
+  } catch {
+    return readHeatColours(null);
+  }
+}
+
+function remember(colours: HeatColours): void {
+  try {
+    window.localStorage.setItem(STORED, JSON.stringify(colours));
+  } catch {
+    // Without storage the choice lasts as long as the window.
+  }
 }
 
 const START: HeatmapState = {
@@ -40,13 +64,15 @@ const START: HeatmapState = {
   loading: false,
   problem: null,
   picked: null,
+  scheme: readHeatColours(null).scheme,
+  reversed: false,
 };
 
 /** How many samples are looked through for one that has populations. */
 const TREES_TRIED = 8;
 
 export class HeatmapStore {
-  private state: HeatmapState = START;
+  private state: HeatmapState = { ...START, ...recall() };
   private listeners = new Set<() => void>();
   private asked = 0;
   private samples: number[] = [];
@@ -73,7 +99,8 @@ export class HeatmapStore {
   reset = (): void => {
     this.asked++;
     this.samples = [];
-    this.set({ ...START });
+    // The colours are the person's, not the workspace's, so they stay.
+    this.set({ ...START, scheme: this.state.scheme, reversed: this.state.reversed });
   };
 
   setSource = (source: string): void => this.set({ source, picked: null });
@@ -96,6 +123,11 @@ export class HeatmapStore {
   };
 
   pick = (sample: number | null): void => this.set({ picked: sample });
+
+  setColours = (colours: Partial<HeatColours>): void => {
+    this.set(colours);
+    remember({ scheme: this.state.scheme, reversed: this.state.reversed });
+  };
 
   /** A parameter worth starting on: the first with a marker, or else the first. */
   private firstMarker(): string | null {

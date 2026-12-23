@@ -204,6 +204,18 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The choice of colours, under the scale it changes. */
+.heat-colours {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.heat-colours select {
+  max-width: 130px;
+}
+
 .heat-picked {
   display: flex;
   flex-direction: column;

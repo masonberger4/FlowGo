@@ -1,6 +1,8 @@
-# Plate heat maps (PR 29)
+# Plate heat maps and their colour schemes (PR 29)
 
 - Command plate.heatmap in crates/flowgo-app/src/plate.rs (samples, path of population names, stat, parameter by short name; reply: one cell per sample with well, row, column, value, problem, plus low and high). Interface: app/src/state/heatmap.ts, app/src/ui/heatmap/. Detail: app/README.md, "Plate heat maps".
 - Choices: the well comes from $WELLID or else the start of the file name; samples are chosen as all, a plate or a group; linear colour scale from smallest to largest value; the first sample is shown when two name one well; 96 wells growing to 384.
 - The public fixture fortessa_fcs3.0_float_be.fcs carries the keyword WELL ID = A01, so every copy of it reports well A01 unless a test rewrites it.
-- Not built: a chosen or logarithmic colour scale, storing a heat map in the workspace, picture export, FlowJo heat map settings from .wsp.
+- Colours: app/src/ui/heatmap/schemes.ts lists the schemes (the plots' teal ramp as the default, six more single hues, Viridis, Magma, and blue to red through a neutral middle), each with its own stops for the light and the dark theme. A single hue starts near the theme's surface, so it runs light to dark in the light theme and dark to light in the dark one; Viridis and Magma run dark to light in both. "Reverse" turns any of them round. The middle of blue to red is the value halfway between the plate's ends, not zero. The choice is kept in the window's localStorage (key flowgo.heatmap.colours), per computer and not in the workspace, and survives closing a workspace.
+- A new scheme must pass app/tests/heatSchemes.test.ts: lightness in OKLab runs one way for a sequential scheme, and a diverging one has a middle without hue. The schemes are FlowGo's own; whether they match the choices in FlowJo's heat map is unverified.
+- Not built: chosen ends or a logarithm for the colour scale, a chosen middle for blue to red, storing a heat map in the workspace, picture export, FlowJo heat map settings from .wsp.

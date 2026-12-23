@@ -1,7 +1,7 @@
 import { BackIcon } from "../comp/icons";
 import { useEffect, useMemo } from "react";
 import type { StatName } from "../../engine/types";
-import { buildRamp, RAMP_STOPS, type ThemeName } from "../../plot/colormap";
+import type { ThemeName } from "../../plot/colormap";
 import { groupStore, useGroupState } from "../../state/groups";
 import { heatmapStore, useHeatmapState } from "../../state/heatmap";
 import { useAppState, useStore } from "../../state/store";
@@ -21,6 +21,7 @@ import {
   rowLetter,
   type HeatCell,
 } from "./plate";
+import { HEAT_SCHEMES, heatRamp, heatScheme } from "./schemes";
 import { useEscape } from "../keys";
 
 /** The separator of a population's path inside an option's value. */
@@ -50,7 +51,8 @@ export function HeatmapScreen() {
     void heat.load(idsKey === "" ? [] : idsKey.split(",").map(Number));
   }, [heat, idsKey, workspace.revision]);
 
-  const ramp = useMemo(() => buildRamp(RAMP_STOPS[themeName()]), []);
+  const scheme = heatScheme(state.scheme);
+  const ramp = useMemo(() => heatRamp(scheme.key, themeName(), state.reversed), [scheme.key, state.reversed]);
   const stat = heatStat(state.stat);
   const paths = useMemo(() => populationPaths(state.populations), [state.populations]);
   const pathValue = state.path.join(SEPARATOR);
@@ -203,13 +205,32 @@ export function HeatmapScreen() {
               <div
                 className="heat-ramp"
                 style={{
-                  background: `linear-gradient(to right, ${[0, 0.2, 0.4, 0.6, 0.8, 1].map((t) => heatColour(ramp, t).fill).join(", ")})`,
+                  background: `linear-gradient(to right, ${Array.from({ length: 13 }, (_, step) => heatColour(ramp, step / 12).fill).join(", ")})`,
                 }}
               />
               <div className="heat-ends">
                 <span className="heat-low">{formatHeat(low, stat.percent)}</span>
+                {scheme.kind === "diverging" && low !== null && high !== null && (
+                  <span className="heat-middle">{formatHeat((low + high) / 2, stat.percent)}</span>
+                )}
                 <span className="heat-high">{formatHeat(high, stat.percent)}</span>
               </div>
+            </div>
+            <div className="heat-colours">
+              <label className="heat-choice">
+                <span>Colors</span>
+                <select aria-label="Colors" value={scheme.key} onChange={(event) => heat.setColours({ scheme: event.target.value })}>
+                  {HEAT_SCHEMES.map((row) => (
+                    <option key={row.key} value={row.key}>
+                      {row.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="heat-choice" title="Swap the colors of the smallest and largest values">
+                <input type="checkbox" checked={state.reversed} onChange={(event) => heat.setColours({ reversed: event.target.checked })} />
+                <span>Reverse</span>
+              </label>
             </div>
 
             {picked ? (
