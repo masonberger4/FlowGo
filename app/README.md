@@ -309,7 +309,8 @@ not unique. A plate with no samples chosen takes the samples whose plate
 keyword is its ID or, with one plate, every sample but the beads. The screen
 shows the inputs, the plate map, the bead curve, both antigens-per-cell tables
 with their flags and the binding curves; `qfacs.export` writes the results
-workbook. The commands' rules are in `crates/flowgo-app/src/qfacs.rs`.
+workbook. `qfacs.template` (the button "Blank workbook…") saves an empty setup
+workbook to fill in and import; it needs no workspace. The commands' rules are in `crates/flowgo-app/src/qfacs.rs`.
 
 The LEGENDplex screen (`src/ui/legendplex/`, `src/state/legendplex.ts`,
 `src/styles/legendplex.css`; top bar button "LEGENDplex") reads analyte

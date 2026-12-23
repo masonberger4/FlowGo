@@ -330,6 +330,27 @@ export class QfacsStore {
     if (errors === 0) await this.runAnalysis();
   };
 
+  /** Saves a blank setup workbook to fill in and import. */
+  saveBlankSetup = async (): Promise<void> => {
+    const path = await this.main.host.pickSavePath({
+      title: "Save a blank qFACS setup workbook",
+      defaultName: "qFACS setup.xlsx",
+      filters: SETUP_FILTER.slice(0, 1),
+    });
+    if (path === null) return;
+    await this.main.perform("Saving a blank qFACS setup workbook", async () => {
+      const saved = await this.main.host.call<{ path: string }>(
+        "qfacs.template",
+        { path },
+      );
+      this.main.toast(
+        "info",
+        "Saved a blank setup workbook. Fill it in, then import it.",
+        [saved.path],
+      );
+    });
+  };
+
   /** Stores a changed setup, as one step of undo, and runs the analysis again. */
   change = async (config: QfacsConfig, label: string): Promise<void> => {
     // Shown at once, so that the next edit is made on top of this one.

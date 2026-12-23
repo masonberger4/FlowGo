@@ -217,6 +217,14 @@ test("the qFACS screen finds the antigens per cell the plate was made with", asy
   await expect(events).toHaveValue("");
   await expect(page.locator(".qfacs-well.flagged")).not.toHaveCount(27);
 
+  // A blank setup workbook to fill in.
+  const blank = join(folder, "blank setup.xlsx");
+  page.once("dialog", (dialog) => void dialog.accept(blank));
+  await page.getByRole("button", { name: "Blank workbook…" }).click();
+  await expect(page.getByText("Saved a blank setup workbook")).toBeVisible();
+  expect(existsSync(blank)).toBe(true);
+  await page.getByRole("button", { name: "Dismiss" }).click();
+
   // The results workbook.
   const out = join(folder, "results.xlsx");
   page.once("dialog", (dialog) => void dialog.accept(out));

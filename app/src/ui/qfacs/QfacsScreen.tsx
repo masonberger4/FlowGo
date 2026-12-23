@@ -72,6 +72,15 @@ export function QfacsScreen() {
         </button>
         <button
           type="button"
+          className="button"
+          title="Save an empty setup workbook to fill in and import"
+          onClick={() => void qfacs.saveBlankSetup()}
+          disabled={busy !== null}
+        >
+          Blank workbook…
+        </button>
+        <button
+          type="button"
           className="button primary"
           onClick={() => void qfacs.runAnalysis()}
           disabled={!stored || state.running}
@@ -97,15 +106,26 @@ export function QfacsScreen() {
           <p>
             The workbook names the experiment, the bead lot, the reagents, the
             cell lines and the plate layout. FlowGo keeps it in this workspace
-            and measures every well through your gates.
+            and measures every well through your gates. No workbook yet? Save
+            a blank one, fill it in and import it.
           </p>
-          <button
-            type="button"
-            className="button primary"
-            onClick={() => void qfacs.importSetup()}
-          >
-            Import setup…
-          </button>
+          <div className="qfacs-start-actions">
+            <button
+              type="button"
+              className="button primary"
+              onClick={() => void qfacs.importSetup()}
+            >
+              Import setup…
+            </button>
+            <button
+              type="button"
+              className="button"
+              onClick={() => void qfacs.saveBlankSetup()}
+              disabled={busy !== null}
+            >
+              Save a blank workbook…
+            </button>
+          </div>
         </div>
       ) : (
         <div className="qfacs-body">
