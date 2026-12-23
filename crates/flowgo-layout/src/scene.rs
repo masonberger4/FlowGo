@@ -59,6 +59,19 @@ pub enum Body {
     },
 }
 
+/// The outline of a gate on a plot, ready to draw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineScene {
+    /// The gate's name, drawn at the outline's upper left.
+    pub label: String,
+    /// The corners, each as fractions of the box: `[0, 0]` is the lower
+    /// left and `[1, 1]` the upper right. A corner outside the box is drawn
+    /// on its edge.
+    pub points: Vec<[f64; 2]>,
+    /// Whether the last corner joins the first.
+    pub closed: bool,
+}
+
 /// A plot, ready to draw.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlotScene {
@@ -76,6 +89,8 @@ pub struct PlotScene {
     pub body: Body,
     /// Whether the list of layers is drawn under the plot.
     pub legend: bool,
+    /// The gates drawn over the data.
+    pub outlines: Vec<OutlineScene>,
     /// A line shown in the box instead of data, when the plot cannot be
     /// drawn (no layers yet, a missing sample).
     pub note: Option<String>,

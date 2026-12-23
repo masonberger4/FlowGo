@@ -124,6 +124,21 @@ impl SampleRecord {
         self.keyword(&["$WELLID", "WELL ID"])
     }
 
+    /// How a step of the history names this sample: its file name without
+    /// the extension, with the well in front when the name does not hold
+    /// it. A plate's name is left out, since instruments give every plate
+    /// the same one.
+    pub fn place(&self) -> String {
+        let name = match self.name.rsplit_once('.') {
+            Some((stem, extension)) if extension.eq_ignore_ascii_case("fcs") && !stem.is_empty() => stem,
+            _ => self.name.as_str(),
+        };
+        match self.well() {
+            Some(well) if !well.is_empty() && !name.contains(well) => format!("{well}, {name}"),
+            _ => name.to_owned(),
+        }
+    }
+
     /// The plate the sample was recorded from, when the file names one.
     pub fn plate(&self) -> Option<&str> {
         self.keyword(&["$PLATEID", "$PLATENAME", "PLATE NAME"])

@@ -11,8 +11,13 @@ and happens in the workspace as an ordinary edit: it is on screen, on the
 Undo list and saved with the workspace. Steps that remove gates, replace a
 sample's gates or overwrite a file are held back until you say yes.
 
-The agent never gets events. Its tools hand out counts, statistics, names
-and ids, so a local model's context stays small.
+An agent can name a job of several steps, such as "Unmix and gate plate 1".
+All of it is then one entry on the Undo list, and one Undo takes it back. It
+can also build a compensation or unmixing matrix from control wells, see a
+whole plate's gates at once, and look at a plot to check a result.
+
+The agent never gets events. Its tools hand out counts, statistics, names,
+ids and pictures of plots, so a local model's context stays small.
 
 ## With Hermes Agent
 
@@ -82,8 +87,8 @@ ticked, while Claude works in it.
   The token sits in `env` so that Windows keeps the header in one piece.
 
 Claude runs in Anthropic's cloud, so what FlowGo's tools hand out (sample
-names, keywords, counts and statistics, never events) goes to Claude, unlike
-with a local model. **New token** cuts off every connected agent until you
+names, keywords, counts, statistics and pictures of plots, never event data)
+goes to Claude, unlike with a local model. **New token** cuts off every connected agent until you
 paste the new lines.
 
 ## With a model server only
@@ -99,7 +104,7 @@ work best.
 ## For developers
 
 The engine side is `crates/flowgo-app/src/assistant`: `tools.rs` (the tool
-list, each tool one `dispatch` command), `mcp.rs` (MCP's JSON-RPC
+list), `plates.rs` (the tools for whole plates), `mcp.rs` (MCP's JSON-RPC
 messages), `server.rs` (MCP over HTTP: POST `/mcp`, JSON replies, bearer
 token, refuses web-page origins and other host names), `client.rs` (the
 panel's HTTP client) and `mod.rs` (settings in `assistant.json`, the activity

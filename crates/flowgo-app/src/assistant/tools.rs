@@ -4,10 +4,14 @@
 //! through [`dispatch`], so an assistant's edits are ordinary edits: they
 //! show on screen, land in the undo history and are saved like the
 //! person's own. No tool hands out events: replies are counts, statistics,
-//! names and ids, cut short when they run long.
+//! names and ids, cut short when they run long. The tools for whole plates
+//! are in [`super::plates`].
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde_json::{Map, Value, json};
 
+use super::plates;
 use crate::{AppError, Reply, Session, dispatch};
 
 /// The longest tool reply sent to a model, in characters.
@@ -64,6 +68,67 @@ fn confirmed() -> Value {
     json!({ "type": "boolean", "description": "True only after the person has said yes to this step." })
 }
 
+/// `properties` with the arguments that pick samples added.
+fn picking(mut properties: Value, samples: &str) -> Value {
+    if let Some(map) = properties.as_object_mut() {
+        map.insert("samples".into(), ids(samples));
+        map.insert(
+            "plate".into(),
+            text("Only samples of the plate with this name, as list_samples shows it."),
+        );
+        map.insert("group".into(), id("Only members of the group with this id."));
+        map.insert(
+            "name_contains".into(),
+            text("Only samples whose file name holds this text, case ignored."),
+        );
+    }
+    properties
+}
+
+/// `properties` with the arguments of a paged reply added.
+fn paging(mut properties: Value, usual: usize) -> Value {
+    if let Some(map) = properties.as_object_mut() {
+        map.insert(
+            "offset".into(),
+            id("The row to start at: 0, or next_offset from the page before."),
+        );
+        map.insert(
+            "limit".into(),
+            id(&format!("The most rows in the reply; {usual} when left out, at most 500. Long rows can end a page sooner.")),
+        );
+    }
+    properties
+}
+
+fn controls() -> Value {
+    json!({
+        "type": "array",
+        "description": "The control samples and what each is for.",
+        "items": object(json!({
+            "sample": id("The control's sample id."),
+            "use": { "type": "string", "enum": ["unstained", "stain", "auto"], "description": "unstained, stain (one stain only), or auto to let FlowGo tell from the name and the events." },
+            "stain": text("The stain's name, such as PE, for a stain."),
+            "detector": text("The detector that measures the stain, by name; leave out and FlowGo finds it.")
+        }), &["sample", "use"])
+    })
+}
+
+fn building(mut properties: Value) -> Value {
+    if let Some(map) = properties.as_object_mut() {
+        map.insert("controls".into(), controls());
+        map.insert(
+            "method".into(),
+            json!({ "type": "string", "enum": ["compensation", "spectral"], "description": "Leave out to use the one that suits the instrument (see compensation_channels)." }),
+        );
+        map.insert(
+            "autofluorescence".into(),
+            json!({ "type": "boolean", "description": "Find the cells' own glow in the unstained controls and take it out. Spectral only, where it is on unless this is false." }),
+        );
+        map.insert("name".into(), text("The matrix's name."));
+    }
+    properties
+}
+
 const GATE_SHAPE: &str = "The outline, tagged by type. Polygon: {\"type\":\"polygon\",\"x\":X,\"y\":Y,\"vertices\":[[x,y],...]} in data units. Rectangle: {\"type\":\"rectangle\",\"x\":X,\"y\":Y,\"x_range\":{\"min\":a,\"max\":b},\"y_range\":{\"min\":c,\"max\":d}}, a missing min or max runs to the end of the axis. X and Y are parameter positions from sample_parameters.";
 
 /// Every tool, in the order models are shown them.
@@ -81,10 +146,40 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "list_samples",
             command: "samples.list",
-            description: "The samples in the workspace: id, file name, events, well, plate, cytometer and number of parameters.",
+            description: "The samples in the workspace as a table: columns, then one row per sample with id, file name, well, plate and events. Narrow it with plate, group or name_contains. Long lists come in pages: pass next_offset as offset for the next one.",
             edits: false,
             confirm: Confirm::Never,
-            schema: object(json!({}), &[]),
+            schema: object(
+                paging(
+                    picking(
+                        json!({
+                            "fields": { "type": "array", "items": { "type": "string", "enum": plates::EXTRA_FIELDS }, "description": "More columns, when needed: path, bytes, panel, cytometer, date, parameters (their number), missing (the file is gone)." }
+                        }),
+                        "Only these samples.",
+                    ),
+                    300,
+                ),
+                &[],
+            ),
+        },
+        Tool {
+            name: "plate_gates",
+            command: "gates.tree",
+            description: "The populations of many samples with their counts in one table: a column per population, named by its path such as Cells/Single cells, and a row per sample. Also lists the samples without gates and those whose gates cannot be evaluated. Pick the samples with plate, group, name_contains or samples.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                paging(
+                    picking(
+                        json!({
+                            "percent": { "type": "boolean", "description": "True for percent of parent in place of event counts." }
+                        }),
+                        "Only these samples.",
+                    ),
+                    100,
+                ),
+                &[],
+            ),
         },
         Tool {
             name: "sample_parameters",
@@ -183,10 +278,45 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "list_compensation",
             command: "comp.list",
-            description: "The compensation matrices and which samples use them.",
+            description: "The stored compensation and unmixing matrices: id, name, what their rows measure, and how many samples use each.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "compensation_channels",
+            command: "comp.channels",
+            description: "The fluorescence detectors of the picked samples' instrument, and the method that suits it: compensation (one detector per stain) or spectral (unmixing over every detector).",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                picking(json!({}), "The samples to ask about; the first one answers."),
+                &[],
+            ),
+        },
+        Tool {
+            name: "preview_compensation",
+            command: "comp.run",
+            description: "Builds a compensation or unmixing matrix from control samples and stores nothing. The reply has FlowGo's notes, a quality summary, and for every control what FlowGo took it for, its stain, detector, event counts, stain index and any problem. Read it before apply_compensation.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(building(json!({})), &["controls"]),
+        },
+        Tool {
+            name: "show_plot",
+            command: "plot.picture",
+            description: "A picture of one plot as FlowGo draws it: a population of a sample on one parameter (a histogram) or two, with the gates drawn on it. The reply also lists those gates with their counts. Use it to check a gate or a matrix by eye.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({
+                    "sample": sample(),
+                    "x": id("The x parameter's position, from sample_parameters."),
+                    "y": id("The y parameter's position; leave out for a histogram."),
+                    "population": id("The population whose events are shown, and whose gates are drawn; leave out for all events.")
+                }),
+                &["sample", "x"],
+            ),
         },
         Tool {
             name: "history",
@@ -281,25 +411,71 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "auto_gate_samples",
             command: "gates.auto.plate",
-            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x). Each step is placed inside the one before.",
+            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x). Each step is placed inside the one before. Pick the samples with samples, plate, group or name_contains.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(
-                json!({
-                    "like": id("The sample whose parameter positions the steps use."),
-                    "samples": ids("The samples to gate."),
-                    "steps": {
-                        "type": "array",
-                        "items": object(json!({
-                            "kind": { "type": "string", "enum": ["cells", "single_cells", "live"] },
-                            "name": text("The population's name."),
-                            "x": id("The x parameter's position in sample like."),
-                            "y": id("The y parameter's position in sample like.")
-                        }), &["kind", "x", "y"])
-                    }
-                }),
-                &["like", "samples", "steps"],
+                picking(
+                    json!({
+                        "like": id("The sample whose parameter positions the steps use."),
+                        "steps": {
+                            "type": "array",
+                            "items": object(json!({
+                                "kind": { "type": "string", "enum": ["cells", "single_cells", "live"] },
+                                "name": text("The population's name."),
+                                "x": id("The x parameter's position in sample like."),
+                                "y": id("The y parameter's position in sample like.")
+                            }), &["kind", "x", "y"])
+                        }
+                    }),
+                    "The samples to gate.",
+                ),
+                &["like", "steps"],
             ),
+        },
+        Tool {
+            name: "apply_compensation",
+            command: "comp.apply",
+            description: "Builds the matrix from the same controls as preview_compensation, stores it and gives it to the picked samples, as one undo step. Send the same controls, method, autofluorescence and name as in the preview. Pick who gets the matrix with samples, plate, group or name_contains; with none of them it is only stored. A sample without the matrix's detectors is left out and listed.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                picking(building(json!({})), "The samples that get the matrix."),
+                &["controls"],
+            ),
+        },
+        Tool {
+            name: "assign_compensation",
+            command: "comp.assign",
+            description: "Gives a stored matrix to the picked samples, or takes their matrix away when matrix is left out.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                picking(
+                    json!({ "matrix": id("The matrix's id from list_compensation; leave out to take the samples' matrix away.") }),
+                    "The samples.",
+                ),
+                &[],
+            ),
+        },
+        Tool {
+            name: "begin_job",
+            command: "history.job",
+            description: "Starts a job: every edit your tools make from now until end_job is one step of FlowGo's undo history, named by label, so the person can take the whole job back at once. Use it around any job of several edits.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({ "label": text("The job's name in the undo history, such as Unmix and gate plate 1.") }),
+                &["label"],
+            ),
+        },
+        Tool {
+            name: "end_job",
+            command: "history.job",
+            description: "Ends the job begin_job started. Later edits are undo steps of their own again.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(json!({}), &[]),
         },
         Tool {
             name: "set_axis_scale",
@@ -464,6 +640,8 @@ pub struct Outcome {
     pub error: bool,
     /// Whether it was held back for the person's OK.
     pub held: bool,
+    /// A picture that goes with the reply, as a PNG file.
+    pub image: Option<Vec<u8>>,
 }
 
 impl Outcome {
@@ -472,6 +650,7 @@ impl Outcome {
             text: text.into(),
             error: true,
             held: false,
+            image: None,
         }
     }
 }
@@ -498,9 +677,41 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
             ),
             error: true,
             held: true,
+            image: None,
         };
     }
-    let result = match tool.name {
+    // While the assistant has a job open, the edits of this call are part
+    // of it. The job itself is opened and closed outside one.
+    let job = match tool.name {
+        "begin_job" | "end_job" => None,
+        _ => session.assistant.job(),
+    };
+    let mut image = None;
+    // The tools of `plates` call the session directly, so a fault in one is
+    // caught here as `dispatch` catches it for the others.
+    let work = AssertUnwindSafe(|| match tool.name {
+        "list_samples" => plates::list_samples(session, arguments),
+        "plate_gates" => plates::plate_gates(session, arguments),
+        "list_compensation" => plates::list_compensation(session),
+        "compensation_channels" => plates::channels(session, arguments),
+        "preview_compensation" => plates::preview(session, arguments),
+        "apply_compensation" => plates::apply(session, arguments),
+        "assign_compensation" => plates::assign(session, arguments),
+        "show_plot" => plates::show_plot(session, arguments).map(|(header, png)| {
+            image = Some(png);
+            header
+        }),
+        "auto_gate_samples" => plates::auto_gate(session, arguments),
+        "begin_job" => {
+            let label = session
+                .assistant
+                .begin_job(&plates::label_of(&arguments).unwrap_or_default());
+            Ok(json!({ "job": label, "note": "Every edit until end_job is one undo step with this name." }))
+        }
+        "end_job" => Ok(match session.assistant.end_job() {
+            Some(label) => json!({ "ended": label, "note": "One undo takes the job back." }),
+            None => json!({ "ended": null, "note": "No job was open." }),
+        }),
         "sample_parameters" => parameters(session, &arguments),
         "sample_keywords" => {
             let filter = arguments
@@ -516,12 +727,19 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
             run(session, tool.command, arguments)
         }
         _ => run(session, tool.command, arguments),
-    };
+    });
+    let result = crate::session::in_job(job, || catch_unwind(work)).unwrap_or_else(|_| {
+        Err(AppError::internal(format!(
+            "FlowGo hit a fault while running {}. The workspace is safe: every finished step is on disk.",
+            tool.name
+        )))
+    });
     match result {
         Ok(value) => Outcome {
             text: shorten(value.to_string()),
             error: false,
             held: false,
+            image,
         },
         Err(error) => Outcome::failed(error.message),
     }

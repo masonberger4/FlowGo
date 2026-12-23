@@ -176,8 +176,11 @@ fn gates_are_drawn_changed_and_undone_with_the_engines_counts() {
         "gates.add",
         json!({ "sample": id, "name": " Cells ", "gate": middle(&data, linear, biex_x, 0.1, 0.9) }),
     );
-    assert_eq!(cells["label"], "Add gate Cells");
-    assert_eq!(cells["state"]["undo"], "Add gate Cells");
+    assert_eq!(cells["label"], "Add gate Cells on A01, fortessa_fcs3.0_float_be");
+    assert_eq!(
+        cells["state"]["undo"],
+        "Add gate Cells on A01, fortessa_fcs3.0_float_be"
+    );
     let cells = cells["ids"][0].as_u64().unwrap();
 
     // Its two axes are stored with it, and no other.
@@ -222,7 +225,10 @@ fn gates_are_drawn_changed_and_undone_with_the_engines_counts() {
         "gates.add",
         json!({ "sample": id, "parent": cells, "gate": { "type": "quadrant", "x": biex_x, "y": biex_y, "split": [x_low, y_mid] } }),
     );
-    assert_eq!(quadrants["label"], "Add quadrant gates");
+    assert_eq!(
+        quadrants["label"],
+        "Add quadrant gates on A01, fortessa_fcs3.0_float_be"
+    );
     let quadrants: Vec<u64> = quadrants["ids"]
         .as_array()
         .unwrap()
@@ -281,13 +287,19 @@ fn gates_are_drawn_changed_and_undone_with_the_engines_counts() {
         "gates.edit",
         json!({ "sample": id, "edits": [{ "id": cells, "gate": middle(&data, linear, biex_x, 0.3, 0.7) }] }),
     );
-    assert_eq!(moved["label"], "Change gate");
+    assert_eq!(
+        moved["label"],
+        "Change gate Cells on A01, fortessa_fcs3.0_float_be"
+    );
     let after = listed_counts(&s, id);
     assert!(after[&cells] < in_cells);
     assert_eq!(after, engine_counts(&s, id));
 
     // Undo and redo.
-    assert_eq!(call(&s, "history.undo", Value::Null)["label"], "Change gate");
+    assert_eq!(
+        call(&s, "history.undo", Value::Null)["label"],
+        "Change gate Cells on A01, fortessa_fcs3.0_float_be"
+    );
     assert_eq!(listed_counts(&s, id), listed);
     call(&s, "history.redo", Value::Null);
     assert_eq!(listed_counts(&s, id), after);
@@ -322,7 +334,7 @@ fn gates_are_drawn_changed_and_undone_with_the_engines_counts() {
         "gates.edit",
         json!({ "sample": id, "edits": edits, "nudge": true }),
     );
-    assert_eq!(report["label"], "Change gates");
+    assert_eq!(report["label"], "Change 4 gates on A01, fortessa_fcs3.0_float_be");
     // Nudges that follow one another are one step, and one that changes
     // nothing is none.
     let again = call(
@@ -436,7 +448,10 @@ fn a_bisector_splits_a_histogram_or_a_plot_into_two_halves() {
         "gates.add",
         json!({ "sample": id, "gate": { "type": "bisector", "x": biex_x, "split": split } }),
     );
-    assert_eq!(report["label"], "Add bisector gates");
+    assert_eq!(
+        report["label"],
+        "Add bisector gates on A01, fortessa_fcs3.0_float_be"
+    );
     assert_eq!(report["ids"].as_array().unwrap().len(), 2);
     // On a plot of two parameters, split across its y axis: two rectangles
     // open along the other parameter.

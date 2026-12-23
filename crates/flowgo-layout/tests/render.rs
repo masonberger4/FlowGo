@@ -49,6 +49,7 @@ fn overlay(x: f64, y: f64, layers: usize, mode: YMode) -> PlotScene {
             mode,
         },
         legend: true,
+        outlines: Vec::new(),
         note: None,
     }
 }
@@ -79,6 +80,7 @@ fn density(x: f64, y: f64) -> PlotScene {
             y: axis("SSC-A"),
         },
         legend: false,
+        outlines: Vec::new(),
         note: None,
     }
 }

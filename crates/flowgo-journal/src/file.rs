@@ -202,6 +202,17 @@ pub struct WorkspaceFile {
     /// The entry the next command may merge into, with its merge key. Set by
     /// a command that has a key, cleared by anything else.
     merge: Option<(i64, String)>,
+    /// The job the next commands belong to: see [`WorkspaceFile::set_job`].
+    job: Option<Job>,
+}
+
+/// Several commands that undo takes back together, under one label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    /// What tells this job from every other one of the file.
+    pub key: String,
+    /// The label of the job's step in the history.
+    pub label: String,
 }
 
 impl WorkspaceFile {
@@ -279,6 +290,7 @@ impl WorkspaceFile {
             session: head.session,
             revision: head.revision,
             merge: None,
+            job: None,
         })
     }
 
@@ -299,6 +311,16 @@ impl WorkspaceFile {
     #[must_use]
     pub fn revision(&self) -> u64 {
         to_u64(self.revision)
+    }
+
+    /// Makes the commands that follow parts of `job`, until it is set to
+    /// `None`: each joins the step of the command before it when that one
+    /// was part of the same job and is still the newest step, and the step
+    /// carries the job's label. So one undo takes back all of a job that
+    /// nothing else interrupted. An undo, a redo or a command outside the
+    /// job ends the joining, and the job's later commands start a new step.
+    pub fn set_job(&mut self, job: Option<Job>) {
+        self.job = job;
     }
 
     /// Catches up with changes made through another handle and returns the
@@ -427,6 +449,14 @@ impl WorkspaceFile {
         if meta.kind.is_empty() {
             return Err(JournalError::invalid("a command's kind cannot be empty"));
         }
+        let meta = match &self.job {
+            Some(job) => Meta {
+                label: job.label.clone(),
+                merge_key: Some(format!("job|{}", job.key)),
+                ..meta
+            },
+            None => meta,
+        };
         let path = self.path.as_path();
         // Dropping the transaction on any early return rolls it back.
         let tx = self
