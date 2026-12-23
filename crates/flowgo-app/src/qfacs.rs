@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flowgo_gate::PopulationId;
 use flowgo_qfacs::{
     Issue, Measurements, ROWS, ReportInfo, Results, Setup, WellStat, analyze, expand_wells, read_setup,
-    validate, well_name, write_results,
+    validate, well_name, write_blank_setup, write_results,
 };
 use serde::{Deserialize, Serialize};
 
@@ -153,7 +153,7 @@ pub struct SetArgs {
     pub label: Option<String>,
 }
 
-/// The arguments of `qfacs.import` and `qfacs.export`.
+/// The arguments of `qfacs.import`, `qfacs.template` and `qfacs.export`.
 #[derive(Debug, Deserialize)]
 pub struct FileArgs {
     /// The workbook's path.
@@ -188,6 +188,13 @@ pub struct RunReply {
     pub bead_samples: BTreeMap<String, String>,
     /// Why wells or beads have no value.
     pub problems: Vec<String>,
+}
+
+/// The reply of `qfacs.template`.
+#[derive(Debug, Clone, Serialize)]
+pub struct TemplateReply {
+    /// The file written.
+    pub path: String,
 }
 
 /// The reply of `qfacs.export`.
@@ -425,6 +432,20 @@ impl Session {
         };
         let step = self.qfacs_store(config.clone(), format!("Import qFACS setup {source}"))?;
         self.qfacs_view(Some(config.fitted()), issues, Some(step))
+    }
+
+    /// Writes a blank setup workbook to fill in and import. It needs no workspace and
+    /// changes nothing in one.
+    pub fn qfacs_template(&self, arguments: &FileArgs) -> Result<TemplateReply, AppError> {
+        let mut path = PathBuf::from(&arguments.path);
+        if path.extension().is_none() {
+            path.set_extension("xlsx");
+        }
+        write_blank_setup(&path)
+            .map_err(|e| AppError::new("io", format!("Could not write {}: {e}", path.display())))?;
+        Ok(TemplateReply {
+            path: path.to_string_lossy().into_owned(),
+        })
     }
 
     /// Measures every well and bead run of the stored setup and runs the analysis.

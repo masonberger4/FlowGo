@@ -267,6 +267,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "qfacs.get" => json(session.qfacs_get()?),
         "qfacs.set" => json(session.qfacs_set(args(arguments)?)?),
         "qfacs.import" => json(session.qfacs_import(&args(arguments)?)?),
+        "qfacs.template" => json(session.qfacs_template(&args(arguments)?)?),
         "qfacs.run" => json(session.qfacs_run()?),
         "qfacs.export" => json(session.qfacs_export(&args(arguments)?)?),
         "assistant.get" => json(crate::assistant::view(session)),

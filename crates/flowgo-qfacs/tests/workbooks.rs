@@ -5,7 +5,10 @@
 use std::path::{Path, PathBuf};
 
 use calamine::{Data, Reader, open_workbook_auto};
-use flowgo_qfacs::{Level, Measurements, Model, ReportInfo, Setup, analyze, read_setup, sig3, write_results};
+use flowgo_qfacs::{
+    Level, Measurements, Model, ReportInfo, Setup, analyze, read_setup, sig3, validate, write_blank_setup,
+    write_results,
+};
 use rust_xlsxwriter::{Workbook, Worksheet};
 use serde_json::Value;
 
@@ -250,6 +253,49 @@ fn setup_workbook_reports_bad_cells_and_missing_sheets() {
         "{text:?}"
     );
     assert!(issues.iter().all(|i| i.level == Level::Error));
+}
+
+/// The blank workbook is the template: every sheet and column the reader looks for, no records.
+#[test]
+fn blank_setup_workbook_reads_back_empty() {
+    let path = temp("blank.xlsx");
+    write_blank_setup(&path).unwrap();
+    let (setup, issues) = read_setup(&path).unwrap();
+    assert_eq!(issues, Vec::new(), "a sheet or a required column is missing");
+    assert_eq!(setup, Setup::default());
+
+    let mut wb = open_workbook_auto(&path).unwrap();
+    assert_eq!(
+        wb.sheet_names(),
+        [
+            "Experiment",
+            "Beads",
+            "Reagents",
+            "Cell_Lines",
+            "Plates",
+            "Layout"
+        ]
+    );
+    let text = |range: &calamine::Range<Data>, row: u32, col: u32| cell(range, row, col).to_string();
+    // The Experiment sheet's labels are in column A, with the values' column left empty.
+    let experiment = wb.worksheet_range("Experiment").unwrap();
+    assert_eq!(text(&experiment, 2, 0), "Experiment ID *");
+    assert_eq!(text(&experiment, 8, 0), "Saturated when top conc ≥ k × Kd (k)");
+    assert!((2..9).all(|row| cell(&experiment, row, 1) == Data::Empty));
+    assert_eq!(
+        text(&experiment, 6, 2),
+        "Blank = 1000. Wells with fewer live events are flagged."
+    );
+    // The tables' headers are on row 4, required ones starred, optional ones too.
+    let reagents = wb.worksheet_range("Reagents").unwrap();
+    assert_eq!(text(&reagents, 3, 0), "Name (used in Layout) *");
+    assert_eq!(text(&reagents, 3, 5), "Clone");
+    assert_eq!(text(&reagents, 3, 11), "Matched isotype (Name)");
+    let layout = wb.worksheet_range("Layout").unwrap();
+    assert_eq!(text(&layout, 3, 8), "No-antibody column(s)");
+    assert_eq!(layout.end(), Some((3, 8)));
+    // Nothing filled in is a setup the checks refuse, not one that runs on nothing.
+    assert!(validate(&setup).iter().any(|i| i.level == Level::Error));
 }
 
 fn cell(range: &calamine::Range<Data>, row: u32, col: u32) -> Data {

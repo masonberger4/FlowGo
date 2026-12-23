@@ -60,6 +60,34 @@ fn stat(s: &Session, sample: u64, population: u64, stat: &str, parameter: Option
         .unwrap()
 }
 
+/// The blank setup workbook is written with no workspace open, and imports as an empty
+/// setup whose only problems are what is not filled in yet.
+#[test]
+fn the_blank_setup_workbook_imports_as_an_empty_setup() {
+    let dir = std::env::temp_dir().join(format!("flowgo-qfacs-blank-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let s = Session::new(SessionConfig::under(dir.join("app")));
+    let reply = call(&s, "qfacs.template", json!({ "path": dir.join("setup") }));
+    let path = reply["path"].as_str().unwrap().to_owned();
+    assert!(path.ends_with("setup.xlsx"));
+
+    call(&s, "workspace.create", json!({ "path": dir.join("w.flowgo") }));
+    assert_eq!(call(&s, "qfacs.get", json!({}))["stored"], json!(false));
+    let view = call(&s, "qfacs.import", json!({ "path": path }));
+    assert_eq!(view["stored"], json!(true));
+    assert_eq!(view["config"]["source"], json!("setup.xlsx"));
+    assert_eq!(view["config"]["setup"]["layout"], json!([]));
+    let issues = view["issues"].as_array().unwrap();
+    assert!(!issues.is_empty());
+    // No sheet or column is missing: every problem is about the setup's content.
+    assert!(issues.iter().all(|i| {
+        let message = i["message"].as_str().unwrap();
+        !message.contains("missing") && !message.contains("not found")
+    }));
+    call(&s, "workspace.close", json!({}));
+}
+
 #[test]
 fn a_run_measures_wells_and_beads_through_the_gates() {
     let dir = scratch();

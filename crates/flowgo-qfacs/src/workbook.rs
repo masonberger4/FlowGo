@@ -13,7 +13,7 @@ use calamine::{Data, Reader, open_workbook_auto};
 use crate::setup::{BeadRun, CellLine, Experiment, Issue, LayoutLine, Level, Plate, ROWS, Reagent, Setup};
 
 /// Workbook row (counted from 1) of the table headers.
-const HEADER_ROW: u32 = 4;
+pub(crate) const HEADER_ROW: u32 = 4;
 /// Workbook row (counted from 1) of the first record.
 const FIRST_DATA_ROW: u32 = 5;
 
@@ -28,7 +28,7 @@ const SHEETS: [&str; 6] = [
 ];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Text,
     Number,
     Int,
@@ -37,11 +37,11 @@ enum Kind {
 }
 
 /// A column FlowGo reads: its key, its header texts (the current one first) and its kind.
-struct Field {
-    key: &'static str,
-    headers: &'static [&'static str],
-    kind: Kind,
-    required: bool,
+pub(crate) struct Field {
+    pub(crate) key: &'static str,
+    pub(crate) headers: &'static [&'static str],
+    pub(crate) kind: Kind,
+    pub(crate) required: bool,
 }
 
 const fn f(key: &'static str, headers: &'static [&'static str], kind: Kind, required: bool) -> Field {
@@ -55,7 +55,7 @@ const fn f(key: &'static str, headers: &'static [&'static str], kind: Kind, requ
 
 use Kind::{Int, Number, Row, Text, YesNo};
 
-const EXPERIMENT: &[Field] = &[
+pub(crate) const EXPERIMENT: &[Field] = &[
     f("experiment_id", &["Experiment ID"], Text, true),
     f(
         "pe_parameter",
@@ -85,7 +85,7 @@ const EXPERIMENT: &[Field] = &[
     ),
 ];
 
-const BEADS: &[Field] = &[
+pub(crate) const BEADS: &[Field] = &[
     f("bead_run", &["Bead run ID"], Text, true),
     f("kit_lot", &["Kit lot #"], Text, true),
     f("pe_low", &["PE/bead Low"], Number, true),
@@ -94,7 +94,7 @@ const BEADS: &[Field] = &[
     f("pe_high", &["PE/bead High"], Number, true),
 ];
 
-const REAGENTS: &[Field] = &[
+pub(crate) const REAGENTS: &[Field] = &[
     f("name", &["Name (used in Layout)"], Text, true),
     f("target", &["Target antigen"], Text, false),
     f("is_isotype", &["Isotype control? (Y/N)"], YesNo, true),
@@ -114,17 +114,17 @@ const REAGENTS: &[Field] = &[
     f("matched_isotype", &["Matched isotype (Name)"], Text, false),
 ];
 
-const CELL_LINES: &[Field] = &[
+pub(crate) const CELL_LINES: &[Field] = &[
     f("cell_line", &["Cell line"], Text, true),
     f("source_id", &["Source / internal ID"], Text, false),
 ];
 
-const PLATES: &[Field] = &[
+pub(crate) const PLATES: &[Field] = &[
     f("plate_id", &["Plate ID"], Text, true),
     f("bead_run", &["Bead run ID"], Text, true),
 ];
 
-const LAYOUT: &[Field] = &[
+pub(crate) const LAYOUT: &[Field] = &[
     f("plate_id", &["Plate ID"], Text, true),
     f("row", &["Row (A-H)"], Row, true),
     f("cell_line", &["Cell line"], Text, true),
