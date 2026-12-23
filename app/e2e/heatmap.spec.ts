@@ -68,6 +68,25 @@ test("a plate is coloured by a statistic of a population, well by well", async (
   const fill = (name: string) => well(page, name).evaluate((element) => getComputedStyle(element).backgroundColor);
   expect(await fill("A1")).not.toBe(await fill("H12"));
 
+  // The colours are a choice: another scheme repaints the wells, Reverse
+  // swaps its ends, and both are still chosen after the window is reloaded.
+  const before = await fill("A1");
+  await page.getByLabel("Colors").selectOption({ label: "Viridis" });
+  const [most, least] = [await fill("A1"), await fill("H12")];
+  expect(most).not.toBe(before);
+  await page.getByLabel("Reverse").check();
+  expect(await fill("A1")).toBe(least);
+  expect(await fill("H12")).toBe(most);
+  await page.reload();
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Heat map", exact: true }).click();
+  await expect(plate).toHaveAttribute("aria-busy", "false");
+  await expect(page.getByLabel("Colors")).toHaveValue("viridis");
+  await expect(page.getByLabel("Reverse")).toBeChecked();
+  expect(await fill("A1")).toBe(least);
+  await page.getByLabel("Reverse").uncheck();
+  expect(await fill("A1")).toBe(most);
+
   // The frequency of the gate: the engine's own number, and no value where the gate is missing.
   await page.getByLabel("Population").selectOption({ label: "Cells" });
   await page.getByLabel("Statistic").selectOption("freq_total");
