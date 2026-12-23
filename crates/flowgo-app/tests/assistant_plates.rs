@@ -239,7 +239,15 @@ fn samples_are_listed_short_in_pages_and_by_plate() {
     let both = p.tool("list_samples", json!({ "name_contains": "_A01_" }));
     assert_eq!(both["total"], 2);
     let group = p.tool("create_group", json!({ "name": "Two", "samples": ids(&second) }));
-    let group = group["ids"][0].as_u64().unwrap();
+    assert_eq!(group["members"], 2);
+    let group = group["group"].as_u64().unwrap();
+    // A rule that matches nothing says so.
+    let none = p.tool(
+        "create_group",
+        json!({ "name": "None", "criteria": [{ "keyword": "NAME", "test": "starts_with", "value": "x" }] }),
+    );
+    assert_eq!(none["members"], 0);
+    assert!(none["note"].is_string());
     assert_eq!(
         ids(&p.tool("list_samples", json!({ "group": group }))),
         ids(&second)
@@ -308,6 +316,24 @@ fn a_raw_plate_becomes_a_table_in_one_undoable_job() {
     assert_eq!(stains[1]["detector"], "B5-A");
     assert_eq!(p.tool("list_compensation", json!({})), json!([]));
     assert_eq!(p.labels(), before);
+
+    // Two controls of one stain are called out.
+    let twice = p.tool(
+        "preview_compensation",
+        json!({ "controls": [
+            { "sample": first[0], "use": "stain", "stain": "Green" },
+            { "sample": first[1], "use": "stain", "stain": "green" },
+            { "sample": first[2], "use": "unstained" },
+        ] }),
+    );
+    assert!(
+        twice["notes"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("2 controls carry the stain Green"),
+        "{twice}"
+    );
+    assert_eq!(preview["notes"], json!([]));
 
     // The job: a matrix, gates on 96 wells and a table.
     p.tool("begin_job", json!({ "label": "Unmix and gate plate 1" }));

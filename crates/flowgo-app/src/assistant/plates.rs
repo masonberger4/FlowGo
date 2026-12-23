@@ -591,6 +591,32 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
     }))
 }
 
+/// `create_group`, with the number of samples in the new group: a rule that
+/// matches nothing would otherwise show only when a table comes out empty.
+pub fn create_group(session: &Session, arguments: Map<String, Value>) -> Result<Value, AppError> {
+    let report = session.create_group(serde_json::from_value(Value::Object(arguments))?)?;
+    let made = session
+        .groups()?
+        .into_iter()
+        .find(|group| report.ids.first() == Some(&group.id));
+    let members = made.map_or(0, |group| group.members.len());
+    let mut reply = json!({
+        "done": report.done,
+        "label": report.label,
+        "group": report.ids.first(),
+        "members": members,
+    });
+    if members == 0
+        && let Some(map) = reply.as_object_mut()
+    {
+        map.insert(
+            "note".to_owned(),
+            json!("No sample is in this group. Check the rule: the file name is the keyword NAME, and $FIL is what the instrument wrote."),
+        );
+    }
+    Ok(reply)
+}
+
 /// The text of an argument, for the callers in [`super::tools`].
 pub fn label_of(arguments: &Map<String, Value>) -> Option<String> {
     text_of(arguments, "label").map(str::to_owned)

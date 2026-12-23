@@ -661,6 +661,29 @@ fn samples_of(open: &Open, matrix: MatrixId) -> Vec<u64> {
     samples
 }
 
+/// A note for every stain that more than one control carries. The engine
+/// makes a row of the matrix for each control, so two controls of one stain
+/// split its light between them and neither result can be trusted.
+fn repeated_stains(rows: &[ControlRow]) -> Vec<String> {
+    let mut stains: Vec<(String, &str, usize)> = Vec::new();
+    for stain in rows.iter().filter_map(|row| row.stain.as_deref()) {
+        let key = stain.trim().to_lowercase();
+        match stains.iter_mut().find(|(known, _, _)| *known == key) {
+            Some((_, _, count)) => *count += 1,
+            None => stains.push((key, stain, 1)),
+        }
+    }
+    stains
+        .into_iter()
+        .filter(|(_, _, count)| *count > 1)
+        .map(|(_, stain, count)| {
+            format!(
+                "{count} controls carry the stain {stain}. Each gets a row of its own in the matrix, which splits the stain between them. Keep one control per stain, the one with the highest stain index."
+            )
+        })
+        .collect()
+}
+
 impl Session {
     /// The fluorescence detectors of the first of `samples` that is in the
     /// workspace, and the method that suits its instrument.
@@ -816,6 +839,8 @@ impl Session {
                     .to_owned(),
             );
         }
+
+        notes.extend(repeated_stains(&rows));
 
         let name = text(arguments.name.as_ref()).unwrap_or_else(|| {
             match arguments.method {

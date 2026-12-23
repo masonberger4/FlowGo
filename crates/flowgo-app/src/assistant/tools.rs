@@ -103,7 +103,7 @@ fn paging(mut properties: Value, usual: usize) -> Value {
 fn controls() -> Value {
     json!({
         "type": "array",
-        "description": "The control samples and what each is for.",
+        "description": "The control samples and what each is for: one control per stain, since each stain control becomes a row of the matrix, and any number of unstained ones. A well with several stains, or with a viability dye that few cells take up, is a poor stain control.",
         "items": object(json!({
             "sample": id("The control's sample id."),
             "use": { "type": "string", "enum": ["unstained", "stain", "auto"], "description": "unstained, stain (one stain only), or auto to let FlowGo tell from the name and the events." },
@@ -702,6 +702,7 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
             header
         }),
         "auto_gate_samples" => plates::auto_gate(session, arguments),
+        "create_group" => plates::create_group(session, arguments),
         "begin_job" => {
             let label = session
                 .assistant
