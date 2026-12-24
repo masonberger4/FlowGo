@@ -3,8 +3,9 @@
 //! The page is drawn in horizontal bands from the top down. A band is a
 //! strip of pixels of at most [`Options::band_bytes`]; every item that
 //! touches the band is drawn into it, the band's rows go to the PNG encoder,
-//! and the same strip is used again for the next band. The memory a
-//! drawing takes is one band and the scene, whatever the resolution.
+//! and the same strip is used again for the next band. Every processor, up
+//! to eight, draws bands of its own. The memory a drawing takes is a few
+//! bands and the scene, whatever the resolution.
 
 use std::io::Write;
 
@@ -13,7 +14,7 @@ use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Stroke,
 use crate::model::{TEXT_ASCENT, TEXT_BORDER, TEXT_BOX_PADDING, TEXT_LINE_HEIGHT, YMode};
 use crate::scene::{
     AxisScene, Body, LabelScene, LayerScene, OutlineScene, PlotScene, Scene, SceneItem, Shape, ShapeScene,
-    TextScene,
+    ShareScene, TextScene,
 };
 use crate::text::Font;
 
@@ -93,6 +94,8 @@ pub struct Rendered {
 /// edge of the strip are smoothed a little differently there, and the spare
 /// rows keep that out of the image, so bands leave no seams.
 const SPARE_ROWS: u32 = 4;
+/// The most threads that draw bands at once.
+const MAX_THREADS: u32 = 8;
 
 const BLACK: [u8; 3] = [0, 0, 0];
 const GREY: [u8; 3] = [110, 110, 110];
@@ -602,13 +605,26 @@ fn place_label<P: Painter + ?Sized>(
                 .iter()
                 .map(|share| (share.text.clone(), share.color)),
         );
-        // More shares than the box has room for end in a mark that says so.
-        let most = ((area_height / LABEL_ROW) as usize).max(1);
-        if rows.len() > most {
-            rows.truncate(most);
-            if let Some(last) = rows.last_mut() {
-                *last = ("…".to_owned(), BLACK);
-            }
+        // The shares of many layers would hide the curves they are of: the
+        // lowest and the highest stand for them.
+        let most = ((area_height / 2.0 / LABEL_ROW) as usize).max(4);
+        let by_size = |a: &&ShareScene, b: &&ShareScene| a.percent.total_cmp(&b.percent);
+        if rows.len() > most
+            && let (Some(low), Some(high)) = (
+                outline.shares.iter().min_by(by_size),
+                outline.shares.iter().max_by(by_size),
+            )
+        {
+            rows.truncate(usize::from(!outline.label.is_empty()));
+            rows.push((
+                if low.text == high.text {
+                    low.text.clone()
+                } else {
+                    format!("{} to {}", low.text, high.text)
+                },
+                BLACK,
+            ));
+            rows.push((format!("{} layers", outline.shares.len()), BLACK));
         }
         rows
     };
@@ -946,9 +962,9 @@ pub(crate) fn pixel_size(scene: &Scene, dpi: f64) -> Result<(u32, u32), RenderEr
 
 /// Draws `scene` to `out` as a PNG.
 ///
-/// The image is the page at [`Options::dpi`] on white. Memory use is one
-/// band of at most [`Options::band_bytes`] (and never less than nine rows
-/// of pixels), plus the scene.
+/// The image is the page at [`Options::dpi`] on white. Memory use is about
+/// three bands of at most [`Options::band_bytes`] (and never less than nine
+/// rows of pixels) for each thread that draws, plus the scene.
 pub fn render_png<W: Write>(scene: &Scene, options: Options, out: W) -> Result<Rendered, RenderError> {
     let (width, height) = pixel_size(scene, options.dpi)?;
     let mut encoder = png::Encoder::new(out, width, height);
@@ -972,6 +988,10 @@ pub fn render_png<W: Write>(scene: &Scene, options: Options, out: W) -> Result<R
 
 /// Draws `scene` band by band and hands `sink` each band's rows as packed
 /// RGB, top to bottom.
+///
+/// The bands are drawn on a few threads, each with a band of its own, while
+/// this one passes on what is ready: thread `t` of `n` draws every `n`th
+/// band from the `t`th, so the bands are taken from the threads in turn.
 pub(crate) fn draw_rgb_bands(
     scene: &Scene,
     options: Options,
@@ -979,45 +999,74 @@ pub(crate) fn draw_rgb_bands(
     height: u32,
     mut sink: impl FnMut(&[u8]) -> Result<(), RenderError>,
 ) -> Result<Rendered, RenderError> {
-    let per_point = options.dpi / 72.0;
     let row_bytes = width as usize * 4;
     let band_rows = (options.band_bytes / row_bytes)
         .saturating_sub(2 * SPARE_ROWS as usize)
         .clamp(1, height as usize) as u32;
-    let mut pixels = Pixmap::new(width, band_rows + 2 * SPARE_ROWS)
-        .ok_or_else(|| RenderError::Size("The image has no size.".to_owned()))?;
-    let font = Font::embedded();
-
-    let scale = per_point as f32;
-    let mut rgb = vec![0u8; width as usize * band_rows as usize * 3];
-    let mut bands = 0u32;
-    let mut first_row = 0u32;
-    while first_row < height {
-        let rows = band_rows.min(height - first_row);
-        pixels.fill(Color::WHITE);
-        let mut band = Band {
-            pixels: &mut pixels,
-            to_pixels: Transform::from_scale(scale, scale)
-                .post_translate(0.0, (SPARE_ROWS as f32) - first_row as f32),
-            font: font.as_ref(),
-            scale,
-            first_row: first_row as f32 - SPARE_ROWS as f32,
-            top: (first_row as f32 - SPARE_ROWS as f32) / scale,
-            bottom: (first_row + rows + SPARE_ROWS) as f32 / scale,
-        };
-        for item in &scene.items {
-            draw_item(&mut band, item);
+    let bands = height.div_ceil(band_rows);
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| u32::try_from(n.get()).unwrap_or(MAX_THREADS))
+        .min(MAX_THREADS)
+        .min(bands);
+    // The bands of one thread, in order. Ends early when nobody takes them.
+    let draw = |from: u32, step: u32, give: &mut dyn FnMut(Vec<u8>) -> bool| -> Result<(), RenderError> {
+        let mut pixels = Pixmap::new(width, band_rows + 2 * SPARE_ROWS)
+            .ok_or_else(|| RenderError::Size("The image has no size.".to_owned()))?;
+        let font = Font::embedded();
+        for band in (from..bands).step_by(step as usize) {
+            let first_row = band * band_rows;
+            let rows = band_rows.min(height - first_row);
+            if !give(draw_band(
+                scene,
+                options,
+                &mut pixels,
+                font.as_ref(),
+                first_row,
+                rows,
+            )) {
+                break;
+            }
         }
-        // The page is white and opaque, so the colours are stored as drawn.
-        let skip = SPARE_ROWS as usize * row_bytes;
-        let drawn = &pixels.data()[skip..skip + rows as usize * row_bytes];
-        let packed = &mut rgb[..rows as usize * width as usize * 3];
-        for (from, to) in drawn.chunks_exact(4).zip(packed.chunks_exact_mut(3)) {
-            to.copy_from_slice(&from[..3]);
-        }
-        sink(packed)?;
-        first_row += rows;
-        bands += 1;
+        Ok(())
+    };
+    let mut failed = None;
+    if threads <= 1 {
+        draw(0, 1, &mut |rgb| {
+            failed = sink(&rgb).err();
+            failed.is_none()
+        })?;
+    } else {
+        std::thread::scope(|scope| -> Result<(), RenderError> {
+            let (workers, ready): (Vec<_>, Vec<_>) = (0..threads)
+                .map(|t| {
+                    // One band waits while the next is drawn.
+                    let (give, take) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+                    let draw = &draw;
+                    let worker = scope.spawn(move || draw(t, threads, &mut |rgb| give.send(rgb).is_ok()));
+                    (worker, take)
+                })
+                .unzip();
+            for band in 0..bands {
+                // A thread that stopped says why when it is joined.
+                let Ok(rgb) = ready[(band % threads) as usize].recv() else {
+                    break;
+                };
+                if let Err(error) = sink(&rgb) {
+                    failed = Some(error);
+                    break;
+                }
+            }
+            drop(ready);
+            for worker in workers {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
+            }
+            Ok(())
+        })?;
+    }
+    if let Some(error) = failed {
+        return Err(error);
     }
     Ok(Rendered {
         width,
@@ -1025,4 +1074,38 @@ pub(crate) fn draw_rgb_bands(
         bands,
         band_bytes: (band_rows + 2 * SPARE_ROWS) as usize * row_bytes,
     })
+}
+
+/// The rows of one band as packed RGB. `pixels` is the thread's own band,
+/// with the spare rows above and below.
+fn draw_band(
+    scene: &Scene,
+    options: Options,
+    pixels: &mut Pixmap,
+    font: Option<&Font>,
+    first_row: u32,
+    rows: u32,
+) -> Vec<u8> {
+    let scale = (options.dpi / 72.0) as f32;
+    pixels.fill(Color::WHITE);
+    let mut band = Band {
+        pixels,
+        to_pixels: Transform::from_scale(scale, scale)
+            .post_translate(0.0, (SPARE_ROWS as f32) - first_row as f32),
+        font,
+        scale,
+        first_row: first_row as f32 - SPARE_ROWS as f32,
+        top: (first_row as f32 - SPARE_ROWS as f32) / scale,
+        bottom: (first_row + rows + SPARE_ROWS) as f32 / scale,
+    };
+    for item in &scene.items {
+        draw_item(&mut band, item);
+    }
+    // The page is white and opaque, so the colours are stored as drawn.
+    let row_bytes = pixels.width() as usize * 4;
+    let skip = SPARE_ROWS as usize * row_bytes;
+    pixels.data()[skip..skip + rows as usize * row_bytes]
+        .chunks_exact(4)
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .collect()
 }

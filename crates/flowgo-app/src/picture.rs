@@ -7,8 +7,6 @@
 //! layout engine's ([`flowgo_layout`]), so a plot looks as it does on a
 //! layout page.
 
-use std::collections::BTreeMap;
-
 use flowgo_layout::{Layer, Options, PlotItem, Scene, SceneItem, TextScene, YMode, render_png};
 use serde::Deserialize;
 use serde_json::json;
@@ -16,6 +14,7 @@ use serde_json::json;
 use crate::error::AppError;
 use crate::gate_marks::{mark_of, outline};
 use crate::layout::{BAND_BYTES, render_error};
+use crate::page_data::PageData;
 use crate::plot::Frame;
 use crate::session::Session;
 
@@ -101,7 +100,7 @@ impl Session {
             }],
         };
         let mut warnings = Vec::new();
-        let mut scene = self.plot_scene(&plot, &mut BTreeMap::new(), &mut BTreeMap::new(), &mut warnings);
+        let mut scene = self.plot_scene(&plot, &mut PageData::default(), &mut warnings);
 
         let x_scale = self.scale_at(&sample, arguments.x)?.0;
         let y_scale = arguments

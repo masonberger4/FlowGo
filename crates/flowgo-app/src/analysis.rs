@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError};
 
 use flowgo_analysis::{
     AddChain, AddPopulation, Batch, CacheSource, CopyTree, Held, NamedRule, RemovePopulation,
@@ -269,6 +269,9 @@ pub(crate) struct Sampled {
     /// parameters, whose events set the default axes of its unmixed dyes.
     /// Empty when the sample's matrix is not a spectral one.
     spread: Vec<String>,
+    /// The default scales of the results of its matrix, once asked for: a
+    /// page asks for them at every layer.
+    unmixed: OnceLock<Arc<[ScaleSpec]>>,
     revision: u64,
     /// The stored populations and scales, when the sample has any.
     pub(crate) def: Option<TreeDef>,
@@ -332,16 +335,13 @@ impl Sampled {
                 Err(error) => matrix_problem = Some(error.to_string()),
             }
         }
-        let plate = || {
-            open.samples.values().filter(|other| {
-                other.panel == record.panel
-                    && other.plate() == record.plate()
-                    && other.cytometer() == record.cytometer()
-            })
-        };
-        let mates = plate().take(fit::MATES).map(|other| other.path.clone()).collect();
+        let mates = open
+            .plate_of(&record)
+            .take(fit::MATES)
+            .map(|other| other.path.clone())
+            .collect();
         let spread = if spectral {
-            let plate: Vec<&SampleRecord> = plate().collect();
+            let plate: Vec<&SampleRecord> = open.plate_of(&record).collect();
             fit::spread(plate.len())
                 .into_iter()
                 .map(|at| plate[at].path.clone())
@@ -387,6 +387,7 @@ impl Sampled {
             rescale,
             mates,
             spread,
+            unmixed: OnceLock::new(),
         })
     }
 
@@ -719,6 +720,9 @@ impl Session {
     /// their order: fitted together, since a file is unmixed into all of
     /// them at once.
     fn unmixed_specs(&self, sample: &Sampled) -> Arc<[ScaleSpec]> {
+        if let Some(specs) = sample.unmixed.get() {
+            return specs.clone();
+        }
         let own = sample.file_parameters();
         let positions: Vec<usize> = (own..sample.matrix_end()).collect();
         let declared: Vec<ScaleSpec> = positions.iter().map(|at| sample.declared_spec(*at)).collect();
@@ -732,7 +736,7 @@ impl Session {
         let key = (sample.spread.clone(), format!("{matrix:?}"));
         let mut fitted = self.unmixed_scales.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(specs) = fitted.get(&key) {
-            return specs.clone();
+            return sample.unmixed.get_or_init(|| specs.clone()).clone();
         }
         let mut widths = vec![Vec::new(); positions.len()];
         let mut read = false;
@@ -930,7 +934,11 @@ impl Session {
     /// the reason. When the sample's file cannot be read, the tree is still
     /// listed, without counts, and the reply says why.
     pub fn gate_tree(&self, sample: u64) -> Result<TreeReply, AppError> {
-        let sample = self.sampled(sample)?;
+        self.tree_of(&self.sampled(sample)?)
+    }
+
+    /// [`Session::gate_tree`] of a sample at hand.
+    pub(crate) fn tree_of(&self, sample: &Sampled) -> Result<TreeReply, AppError> {
         let mut reply = TreeReply {
             sample: sample.id,
             events: sample.record.events,
@@ -944,7 +952,7 @@ impl Session {
         let evaluation = if sample.resolved.tree.is_empty() {
             None
         } else {
-            match self.evaluate(&sample, &[]) {
+            match self.evaluate(sample, &[]) {
                 Ok((held, _)) => Some(held),
                 Err(error) => {
                     reply.problem = Some(error.message);

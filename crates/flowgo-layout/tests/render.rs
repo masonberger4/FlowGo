@@ -496,6 +496,7 @@ fn a_gate_is_drawn_with_its_name_clear_of_its_events() {
         color: [255, 0, 0],
         dashed: false,
         shares: vec![ShareScene {
+            percent: 12.3,
             text: "12.3%".to_owned(),
             color: [0, 0, 255],
         }],
@@ -600,4 +601,53 @@ fn shapes_and_labels_are_drawn_where_they_are_placed() {
     let cut = page(vec![label("A heading of many words", 40.0)]);
     assert!(ink(&cut, [80, 70, 120, 99]) > 0);
     assert_eq!(ink(&cut, [0, 0, 79, 100]) + ink(&cut, [121, 0, 200, 100]), 0);
+}
+
+#[test]
+fn the_shares_of_many_layers_are_written_as_their_range() {
+    use flowgo_layout::{OutlineScene, ShareScene};
+    let words = |layers: usize| {
+        let mut plot = density(60.0, 60.0);
+        if let Body::Density { layer, .. } = &mut plot.body {
+            layer.counts.iter_mut().for_each(|count| *count = 0);
+        }
+        plot.outlines = vec![OutlineScene {
+            label: "Positive".to_owned(),
+            points: vec![[0.3, 0.0], [0.3, 0.92], [0.9, 0.92], [0.9, 0.0]],
+            closed: false,
+            color: [0, 0, 0],
+            dashed: false,
+            shares: (0..layers)
+                .map(|at| ShareScene {
+                    percent: at as f64,
+                    text: format!("{at}.0%"),
+                    color: [0, 0, 255],
+                })
+                .collect(),
+        }];
+        let (top, height, left) = (plot.y, plot.height, plot.x);
+        let scene = Scene {
+            width: 400.0,
+            height: 400.0,
+            items: vec![SceneItem::Plot(plot)],
+        };
+        let (file, _) = draw(&scene, 72.0, 1 << 20);
+        let (info, pixels) = decode(&file);
+        let channels = info.line_size / info.width as usize;
+        // The lowest row with blue letters, as a share of the plot's height.
+        (top as usize..(top + height) as usize)
+            .filter(|row| {
+                (left as usize..400).any(|column| {
+                    let at = &pixels[row * info.line_size + column * channels..][..3];
+                    at[2] > at[0].saturating_add(50)
+                })
+            })
+            .max()
+            .map(|row| (row as f64 - top) / height)
+    };
+    // A few layers: a share each, in the layer's colour, in the upper half.
+    let few = words(3).unwrap();
+    assert!(few < 0.55, "{few}");
+    // Many: one line of black words for all.
+    assert_eq!(words(64), None);
 }

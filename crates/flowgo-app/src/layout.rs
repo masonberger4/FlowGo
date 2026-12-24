@@ -7,8 +7,8 @@
 //! data is counted when the page is drawn and is never stored.
 //!
 //! Drawing is done by `flowgo-layout`. This module fills in the data: for
-//! each layer it counts the population into bins, one layer at a time and
-//! through the event cache, so a page of many overlays holds only the bins
+//! each layer it counts the population into bins, on all processors (see
+//! `page_data`) and through the event cache, so a page of many overlays holds only the bins
 //! of its layers, a few kilobytes each, whatever the size of the samples.
 //! The image is written band by band, so its resolution does not change the
 //! memory an export takes either. The file's extension picks its format:
@@ -22,8 +22,8 @@
 //! A batch repeats a layout over the samples of a group, FlowJo's
 //! iteration by sample: on each sample's page every layer that is not a
 //! control shows that sample, with the population of the same name path.
-//! The pages are counted and written one at a time (or one sheet of tiles
-//! at a time), so a batch over a whole plate takes the memory of one.
+//! The pages are counted a few at a time (or one sheet of tiles at a time),
+//! so a batch over many plates takes the memory of a few.
 //!
 //! Layouts come in with a FlowJo workspace and go back out with a save
 //! for FlowJo: see `flowjo::layouts`.
@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::Sampled;
 use crate::error::AppError;
-use crate::gating::TreeReply;
+use crate::page_data::{PageData, Request, drawn_layers, spread_out};
 use crate::plot::{Axis, Frame};
 use crate::session::{Open, Session, WorkspaceState, run};
 
@@ -58,6 +58,16 @@ pub const LAYOUT_KIND: &str = "layout";
 const HISTOGRAM_BINS: u32 = 256;
 /// The bins along each axis of a layout's density plot.
 const DENSITY_BINS: u32 = 128;
+
+/// The bins along each axis of a plot.
+pub(crate) fn plot_bins(plot: &PlotItem) -> u32 {
+    if plot.y_param.is_some() {
+        DENSITY_BINS
+    } else {
+        HISTOGRAM_BINS
+    }
+}
+
 /// The dots per inch an export has when none is asked for.
 const EXPORT_DPI: f64 = 300.0;
 /// The range of dots per inch an export may have.
@@ -923,8 +933,7 @@ impl Session {
     pub(crate) fn plot_scene(
         &self,
         plot: &PlotItem,
-        samples: &mut BTreeMap<u64, Option<Sampled>>,
-        trees: &mut BTreeMap<u64, Option<TreeReply>>,
+        data: &mut PageData,
         warnings: &mut Vec<String>,
     ) -> PlotScene {
         let density = plot.y_param.is_some();
@@ -933,11 +942,7 @@ impl Session {
         let mut layers = Vec::new();
         let mut note = None;
         // A density plot shows one population: its first layer.
-        let shown = if density {
-            plot.layers.len().min(1)
-        } else {
-            plot.layers.len()
-        };
+        let shown = drawn_layers(plot);
         if density && plot.layers.len() > 1 {
             warnings.push(format!(
                 "A plot of {} against {} shows its first population only.",
@@ -953,10 +958,7 @@ impl Session {
                 events: 0,
                 counts: Vec::new(),
             };
-            let sample = samples
-                .entry(layer.sample)
-                .or_insert_with(|| self.sampled(layer.sample).ok());
-            let Some(sample) = sample.as_ref() else {
+            let Some(sample) = data.sample(self, layer.sample) else {
                 warnings.push("A layer's sample is no longer in the workspace.".to_owned());
                 layers.push(empty(
                     layer
@@ -1018,8 +1020,14 @@ impl Session {
                 Some(Some(y_at)) => Some(y_at),
                 None => None,
             };
-            let bins = if density { DENSITY_BINS } else { HISTOGRAM_BINS };
-            match self.plot_counts(sample, x_at, y_at, layer.population, Some(bins)) {
+            let request = Request {
+                sample: layer.sample,
+                population: layer.population,
+                x: x_at,
+                y: y_at,
+                bins: plot_bins(plot),
+            };
+            match data.counted(self, &sample, &request) {
                 Ok(counted) => {
                     match &x_axis {
                         Some(first) if first.min != counted.x.min || first.max != counted.x.max => {
@@ -1029,16 +1037,16 @@ impl Session {
                             ));
                         }
                         Some(_) => {}
-                        None => x_axis = Some(counted.x),
+                        None => x_axis = Some(counted.x.clone()),
                     }
                     if y_axis.is_none() {
-                        y_axis = counted.y;
+                        y_axis.clone_from(&counted.y);
                     }
                     layers.push(LayerScene {
                         label,
                         color,
                         events: counted.counts.shown,
-                        counts: counted.counts.counts,
+                        counts: counted.counts.counts.clone(),
                     });
                 }
                 Err(error) => {
@@ -1093,7 +1101,7 @@ impl Session {
             },
         };
         let outlines = if plot.gates && x_axis_drawn {
-            self.plot_gates(plot, shown, samples, trees)
+            self.plot_gates(plot, shown, data)
         } else {
             Vec::new()
         };
@@ -1112,16 +1120,22 @@ impl Session {
 
     /// A layout with the data of every layer counted, and what was left out.
     pub fn layout_scene(&self, layout: &LayoutRecord) -> (Scene, Vec<String>) {
+        let threads = self.reading_threads(self.most_events(layout));
+        self.with_last_page(|last| {
+            let mut data = self.page_data(layout, last, threads);
+            let done = self.scene_of(layout, &mut data);
+            (data, done)
+        })
+    }
+
+    /// A layout's page made from its data.
+    fn scene_of(&self, layout: &LayoutRecord, data: &mut PageData) -> (Scene, Vec<String>) {
         let mut warnings = Vec::new();
-        let mut samples = BTreeMap::new();
-        let mut trees = BTreeMap::new();
         let items = layout
             .items
             .iter()
             .map(|item| match &item.kind {
-                ItemKind::Plot(plot) => {
-                    SceneItem::Plot(self.plot_scene(plot, &mut samples, &mut trees, &mut warnings))
-                }
+                ItemKind::Plot(plot) => SceneItem::Plot(self.plot_scene(plot, data, &mut warnings)),
                 ItemKind::Text(text) => SceneItem::Text(TextScene {
                     x: text.x,
                     y: text.y,
@@ -1159,7 +1173,7 @@ impl Session {
         let layout = match arguments.sample {
             Some(sample) => {
                 let target = self.sampled(sample)?;
-                self.iterated(&layout, &target, &mut BTreeMap::new())
+                Session::iterated(&layout, &target, &self.templates(&layout))
             }
             None => (layout, Vec::new()),
         };
@@ -1210,16 +1224,33 @@ impl Session {
         })
     }
 
+    /// The samples a layout's layers name, whose populations a batch looks
+    /// for in the samples of its group.
+    fn templates(&self, layout: &LayoutRecord) -> BTreeMap<u64, Sampled> {
+        let mut templates = BTreeMap::new();
+        for item in &layout.items {
+            let ItemKind::Plot(plot) = &item.kind else {
+                continue;
+            };
+            for layer in plot.layers.iter().filter(|layer| layer.population.is_some()) {
+                if !templates.contains_key(&layer.sample)
+                    && let Ok(sample) = self.sampled(layer.sample)
+                {
+                    templates.insert(layer.sample, sample);
+                }
+            }
+        }
+        templates
+    }
+
     /// The layout as a batch shows it for one sample: every layer that is
     /// not a control is on `target`, with the population that has the same
-    /// path of names there. `templates` keeps the layout's own samples
-    /// between pages. A layer whose population `target` lacks is left
+    /// path of names there. `templates` holds the layout's own samples. A layer whose population `target` lacks is left
     /// out of the page and named in the second result.
     fn iterated(
-        &self,
         layout: &LayoutRecord,
         target: &Sampled,
-        templates: &mut BTreeMap<u64, Option<Sampled>>,
+        templates: &BTreeMap<u64, Sampled>,
     ) -> (LayoutRecord, Vec<String>) {
         let mut missing = Vec::new();
         let mut page = layout.clone();
@@ -1232,11 +1263,8 @@ impl Session {
                     return true;
                 }
                 if let Some(population) = layer.population {
-                    let template = templates
-                        .entry(layer.sample)
-                        .or_insert_with(|| self.sampled(layer.sample).ok());
-                    let path = template
-                        .as_ref()
+                    let path = templates
+                        .get(&layer.sample)
                         .and_then(|template| name_path(template, population));
                     match path.as_ref().and_then(|path| at_name_path(target, path)) {
                         Some(found) => layer.population = Some(found),
@@ -1265,8 +1293,8 @@ impl Session {
     /// as PNG or SVG files, or as the pages of one PDF: a page per sample,
     /// or sheets of tiles.
     ///
-    /// One page (or one sheet) is counted, drawn and written before the
-    /// next is begun, so the batch takes the memory of its largest image's
+    /// A few pages (or one sheet) are counted at a time, drawn and written
+    /// before the next are begun, so the batch takes the memory of their
     /// bins and one band of pixels, however many samples the group has.
     pub fn batch_layout(&self, arguments: &BatchArgs) -> Result<BatchReport, AppError> {
         let layout = self.layout(arguments.id)?;
@@ -1296,7 +1324,7 @@ impl Session {
             ));
         }
 
-        let mut templates = BTreeMap::new();
+        let templates = self.templates(&layout);
         let mut warnings: Vec<String> = Vec::new();
         let mut warn = |new: Vec<String>| {
             for warning in new {
@@ -1306,32 +1334,47 @@ impl Session {
             }
         };
         let mut out = BatchOut::new(dpi, format, &path);
-        let mut page_of = |sample: u64| -> Result<(String, Scene), AppError> {
-            let target = self.sampled(sample)?;
-            let (page, missing) = self.iterated(&layout, &target, &mut templates);
-            let (scene, new) = self.layout_scene(&page);
-            warn(missing);
-            warn(new);
-            Ok((target.record.name.clone(), scene))
+        let threads = self.reading_threads(self.most_events_of(&layout, &group.members));
+        // The pages of a few samples at a time, each made on a thread of
+        // its own, in the order of the samples.
+        let mut pages_of = |samples: &[u64]| -> Result<Vec<(String, Scene)>, AppError> {
+            let made = spread_out(samples, threads, |sample| {
+                let target = self.sampled(*sample)?;
+                let (page, missing) = Session::iterated(&layout, &target, &templates);
+                let mut data = self.page_data(&page, PageData::default(), 1);
+                let (scene, new) = self.scene_of(&page, &mut data);
+                Ok::<_, AppError>((target.record.name.clone(), scene, missing, new))
+            });
+            made.into_iter()
+                .map(|page| {
+                    let (name, scene, missing, new) = page?;
+                    warn(missing);
+                    warn(new);
+                    Ok((name, scene))
+                })
+                .collect()
         };
         let digits = group.members.len().to_string().len();
 
         let mut drawn = || -> Result<(), AppError> {
             match arguments.arrange {
                 Arrange::Pages => {
-                    for (at, sample) in group.members.iter().enumerate() {
-                        let (name, scene) = page_of(*sample)?;
-                        let suffix = format!("{:0digits$}-{}", at + 1, file_part(&name));
-                        out.page(&scene, numbered(&path, suffix.trim_end_matches('-')), &name)?;
+                    let mut at = 0;
+                    for samples in group.members.chunks(threads) {
+                        for (name, scene) in pages_of(samples)? {
+                            at += 1;
+                            let suffix = format!("{at:0digits$}-{}", file_part(&name));
+                            out.page(&scene, numbered(&path, suffix.trim_end_matches('-')), &name)?;
+                        }
                     }
                 }
                 Arrange::Grid => {
                     // The tile is measured on the first sample's page; every
                     // page has the same items in the same places.
-                    let (_, first) = page_of(group.members[0])?;
-                    let [left, top, right, bottom] = extent(&first)
+                    let [left, top, right, bottom] = pages_of(&group.members[..1])?
+                        .first()
+                        .and_then(|(_, first)| extent(first))
                         .ok_or_else(|| AppError::invalid("The layout has nothing on its page to draw."))?;
-                    drop(first);
                     let (tile_width, tile_height) = (right - left, bottom - top);
                     let tallest = if format.vector() {
                         MAX_POINTS
@@ -1348,8 +1391,7 @@ impl Session {
                             height: tile_height * rows as f64,
                             items: Vec::new(),
                         };
-                        for (at, sample) in members.iter().enumerate() {
-                            let (_, page) = page_of(*sample)?;
+                        for (at, (_, page)) in pages_of(members)?.into_iter().enumerate() {
                             let (column, row) = (at % columns as usize, at / columns as usize);
                             scene.items.extend(moved(
                                 page.items,

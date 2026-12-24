@@ -4,6 +4,7 @@ paths:
   - "crates/flowgo-layout/**"
   - "crates/flowgo-app/src/tables.rs"
   - "crates/flowgo-app/src/layout.rs"
+  - "crates/flowgo-app/src/page_data.rs"
   - "crates/flowgo-app/src/templates.rs"
   - "crates/flowgo-app/src/template_layouts.rs"
   - "app/src/ui/tables/**"
@@ -23,6 +24,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `app-tables.md`, `app-tables-formulas.md`, `app-tables-tableau.md`: the table editor, formulas and Tableau
 - `show-math.md`: the math behind a table cell, and the pattern for other numbers
 - `layout-engine.md`: drawing and exporting layouts
+- `layout-limits.md`: how large a layout can be, its speed, and the data a page keeps
 - `app-layouts.md`: the layouts screen
 - `app-heatmap.md`: plate heat maps
 - `app-templates.md`: workspace templates

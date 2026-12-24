@@ -60,8 +60,10 @@ pub enum Body {
 }
 
 /// A share written beside a gate.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ShareScene {
+    /// The share in percent, to find the lowest and the highest of many.
+    pub percent: f64,
     /// The share, such as `12.3%`.
     pub text: String,
     /// The colour of its letters: that of its layer when a plot has several.

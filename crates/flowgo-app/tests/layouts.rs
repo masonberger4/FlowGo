@@ -737,3 +737,99 @@ fn gates_are_drawn_with_the_shares_of_the_gating_tree() {
         call(&s, "layouts.export", json!({ "id": id, "path": dir.join(name) }));
     }
 }
+
+/// The page is drawn from what the last picture kept, so after every change
+/// it must be the page that a session which kept nothing draws.
+#[test]
+fn a_page_drawn_again_follows_its_data() {
+    let (dir, s, ids, names) = workspace("again");
+    let gate = |edge: f64| {
+        json!({ "type": "rectangle", "x": 0, "y": 1,
+            "x_range": { "min": edge, "max": null }, "y_range": { "min": null, "max": null } })
+    };
+    let mut cells = Vec::new();
+    for id in &ids {
+        let made = call(
+            &s,
+            "gates.add",
+            json!({ "sample": id, "name": "Cells", "gate": gate(50_000.0) }),
+        );
+        cells.push(made["ids"][0].as_u64().unwrap());
+    }
+    let layers = |inside: bool| -> Value {
+        ids.iter()
+            .zip(&cells)
+            .map(|(id, cells)| json!({ "sample": id, "population": inside.then_some(cells), "color": "#1f77b4" }))
+            .collect()
+    };
+    let mut first = plot(60.0, 40.0, &names[0], Some(&names[1]), layers(false));
+    first["gates"] = true.into();
+    let mut items = vec![
+        with_id(1, first),
+        with_id(2, plot(60.0, 300.0, &names[0], None, layers(true))),
+    ];
+    let page = call(&s, "layouts.create", json!({}))["ids"][0].as_u64().unwrap();
+    let store = |items: &[Value]| {
+        call(
+            &s,
+            "layouts.update",
+            json!({ "id": page, "layout": { "name": "Page", "items": items } }),
+        );
+    };
+    store(&items);
+    let mut before = Vec::new();
+    let mut check = |what: &str, changes: bool| {
+        let shown = picture(&s, json!({ "id": page }));
+        let fresh = Session::new(SessionConfig::under(dir.join("other")));
+        call(&fresh, "workspace.open", json!({ "path": dir.join("w.flowgo") }));
+        assert!(
+            shown == picture(&fresh, json!({ "id": page })),
+            "{what}: an old page"
+        );
+        assert_eq!(shown.1 != before, changes, "{what}");
+        before = shown.1;
+    };
+    check("the first picture", true);
+    check("nothing", false);
+
+    items[0]["x"] = 90.0.into();
+    store(&items);
+    check("a plot is moved", true);
+
+    call(
+        &s,
+        "gates.edit",
+        json!({ "sample": ids[0], "edits": [{ "id": cells[0], "gate": gate(90_000.0) }] }),
+    );
+    check("a gate is moved", true);
+    call(&s, "history.undo", json!({}));
+    check("the gate is back", true);
+    call(
+        &s,
+        "scales.set",
+        json!({ "sample": ids[0], "parameter": 0, "scale": { "type": "linear", "min": 0.0, "max": 400_000.0 } }),
+    );
+    check("an axis is changed", true);
+
+    // The file of a sample is another one now, in the same place.
+    let path = dir.join("a.fcs");
+    let mut bytes = fs::read(&path).unwrap();
+    let place = |from: usize| -> usize {
+        std::str::from_utf8(&bytes[from..from + 8])
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    let (start, end) = (place(26), place(34));
+    let half = (start + end) / 2;
+    bytes[start..half].fill(0);
+    fs::write(&path, bytes).unwrap();
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        .unwrap();
+    check("a file is changed", true);
+
+    call(&s, "samples.remove", json!({ "ids": [ids[2]] }));
+    check("a sample is removed", true);
+}
