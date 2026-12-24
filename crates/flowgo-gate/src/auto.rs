@@ -109,6 +109,15 @@ const FEW_SAMPLES: usize = 6;
 /// the middle sample does is worth a look, as a share of the sample. More,
 /// when the samples differ much among themselves.
 const KEEPS_LESS: f64 = 0.25;
+/// The fewest cells on either side of a live gate whose sizes are compared.
+const SIZE_EVENTS: usize = 50;
+/// Dyed cells look dead when their forward per side scatter is at most this
+/// share of that of the undyed ones. Halves of one live cluster, parted by a
+/// dye, differ this much in about 1 sample in 50.
+const DEAD_SHAPE: f64 = 0.8;
+/// Undyed cells may be debris when their forward scatter is at most this
+/// share of that of the dyed ones.
+const SMALL: f64 = 0.5;
 /// Grid steps either side of the line of a split that count as its edge.
 const EDGE: usize = 4;
 /// The share of the events on the edge of a split that makes it worth a look.
@@ -263,6 +272,9 @@ pub struct AutoStep {
     pub y: ParameterId,
     /// How the gate is placed.
     pub method: AutoMethod,
+    /// The forward and the side scatter area. With them a live gate that
+    /// leaves out most cells can say whether those look dead.
+    pub size: Option<(ParameterId, ParameterId)>,
 }
 
 impl AutoStep {
@@ -273,7 +285,15 @@ impl AutoStep {
             x,
             y,
             method,
+            size: None,
         }
+    }
+
+    /// The same gate, told which parameters are the forward and the side
+    /// scatter area.
+    pub fn with_size(mut self, forward: ParameterId, side: ParameterId) -> AutoStep {
+        self.size = Some((forward, side));
+        self
     }
 
     /// "Cells": the main cluster on forward scatter area against side
@@ -364,6 +384,20 @@ pub enum Check {
     /// A live gate keeps less than half of the cells. The others took up the
     /// dye: most are dead, or live cells take it up as well.
     MostlyDyed,
+    /// Like [`Check::MostlyDyed`], and the cells left out have less forward
+    /// scatter for their side scatter than the cells kept, as dead cells do.
+    DyedLookDead {
+        /// The forward per side scatter of the cells left out, in percent of
+        /// that of the cells kept.
+        percent: u8,
+    },
+    /// Like [`Check::MostlyDyed`], and the cells kept are so much smaller
+    /// than the cells left out that they may be debris.
+    KeepsSmall {
+        /// The forward scatter of the cells kept, in percent of that of the
+        /// cells left out.
+        percent: u8,
+    },
 }
 
 /// What an automatic gate was fitted to and what it selects.
@@ -488,6 +522,11 @@ pub fn auto_gate_each<S: EventSource + ?Sized>(
             let fitted = own.as_ref().unwrap_or(&together);
             let gate = plot.gate(fitted);
             let selected = members_of(&gate, &mut samples[at], parents[at])?;
+            // What marks all the samples together says nothing of this one.
+            let mut check = own.as_ref().and_then(|own| own.check);
+            if let (Some(Check::MostlyDyed), Some(size)) = (check, step.size) {
+                check = check_size(size, &mut samples[at], parents[at], &selected)?.or(check);
+            }
             series[at].push(AutoGate {
                 name: step.name.clone(),
                 gate,
@@ -497,8 +536,7 @@ pub fn auto_gate_each<S: EventSource + ?Sized>(
                     pooled,
                     clusters: fitted.clusters,
                     placement: fitted.placement,
-                    // What marks all the samples together says nothing of this one.
-                    check: own.as_ref().and_then(|own| own.check),
+                    check,
                 },
             });
             inside.push(Some(selected));
@@ -539,6 +577,54 @@ fn check_shares(series: &mut [Vec<AutoGate>], min_events: u64) {
             });
         }
     }
+}
+
+/// What the sizes of the cells kept by a live gate and of those it leaves out
+/// say about the ones left out. Nothing when the sizes are alike: a dead cell
+/// need not look smaller.
+fn check_size<S: EventSource + ?Sized>(
+    (forward, side): (ParameterId, ParameterId),
+    sample: &mut AutoSample<'_, S>,
+    parent: Option<&EventMask>,
+    kept: &EventMask,
+) -> Result<Option<Check>, GateError> {
+    // Forward scatter, and forward per side scatter, of those kept and left out.
+    let mut sizes = [Vec::new(), Vec::new()];
+    let mut shapes = [Vec::new(), Vec::new()];
+    for_each_event(
+        &mut *sample.source,
+        forward,
+        side,
+        parent,
+        |event, forward, side| {
+            if forward > 0.0 && side > 0.0 && forward.is_finite() && side.is_finite() {
+                let out = usize::from(!kept.contains(event));
+                sizes[out].push(forward);
+                shapes[out].push(forward / side);
+            }
+        },
+    )?;
+    if sizes.iter().any(|group| group.len() < SIZE_EVENTS) {
+        return Ok(None);
+    }
+    let middle = |values: &mut Vec<f64>| {
+        let half = values.len() / 2;
+        *values.select_nth_unstable_by(half, f64::total_cmp).1
+    };
+    let [kept_size, out_size] = sizes.each_mut().map(middle);
+    let [kept_shape, out_shape] = shapes.each_mut().map(middle);
+    let percent = |share: f64| (100.0 * share).round() as u8;
+    Ok(if kept_size <= SMALL * out_size {
+        Some(Check::KeepsSmall {
+            percent: percent(kept_size / out_size),
+        })
+    } else if out_shape <= DEAD_SHAPE * kept_shape {
+        Some(Check::DyedLookDead {
+            percent: percent(out_shape / kept_shape),
+        })
+    } else {
+        None
+    })
 }
 
 fn no_cluster() -> GateError {
@@ -2175,6 +2261,63 @@ mod tests {
         assert!(fits[7].inside_events < 30, "{:?}", fits[7]);
         assert_eq!(fits[8].check, Some(Check::MostlyDyed));
         assert!(fits[8].inside_events.abs_diff(600) < 20, "{:?}", fits[8]);
+    }
+
+    #[test]
+    fn the_size_of_dyed_cells_says_whether_they_look_dead() {
+        // Mostly dyed wells: the forward scatter of the live and the dyed
+        // cells, per unit of side scatter, and how many are live.
+        let marks_of = |live: f64, dyed: f64, kept: usize, step: AutoStep| {
+            let mut random = Random(0x0DEAD);
+            let mut wells: Vec<[Vec<f64>; 2]> = (0..6).map(|_| dyed_well(&mut random, 3_000, 800)).collect();
+            wells.push(dyed_well(&mut random, kept, 3_000 - kept));
+            let mut sources: Vec<Columns> = wells
+                .into_iter()
+                .map(|[dye, side]| {
+                    let part = if side.len() == 3_000 { kept } else { 3_000 };
+                    let forward = side
+                        .iter()
+                        .enumerate()
+                        .map(|(event, side)| side * if event < part { live } else { dyed })
+                        .collect();
+                    Columns::new(vec![dye, side, forward]).unwrap()
+                })
+                .collect();
+            let scales = dye_axes();
+            let mut samples: Vec<AutoSample<'_, Columns>> = sources
+                .iter_mut()
+                .map(|source| AutoSample {
+                    scales: &scales,
+                    source,
+                    parent: None,
+                })
+                .collect();
+            let series = auto_gate_each(&[step], &mut samples, OWN_FIT_EVENTS).unwrap();
+            // Wells that keep most of their cells are never marked for size.
+            assert!(series[..6].iter().all(|gates| gates[0].fit.check.is_none()));
+            series[6][0].fit
+        };
+        let step = || AutoStep::live(0, 1).with_size(2, 1);
+
+        let look_dead = marks_of(1.0, 0.6, 600, step());
+        assert!(
+            matches!(look_dead.check, Some(Check::DyedLookDead { percent: 57..=63 })),
+            "{look_dead:?}"
+        );
+        // As large as the others: they may be alive.
+        let alike = marks_of(1.0, 1.0, 600, step());
+        assert_eq!(alike.check, Some(Check::MostlyDyed));
+        let small = marks_of(0.2, 1.0, 600, step());
+        assert!(
+            matches!(small.check, Some(Check::KeepsSmall { percent: 15..=25 })),
+            "{small:?}"
+        );
+        // Too few cells kept to say, and no scatter to say it from.
+        assert_eq!(marks_of(1.0, 0.6, 20, step()).check, Some(Check::MostlyDyed));
+        let unsized_fit = marks_of(1.0, 0.6, 600, AutoStep::live(0, 1));
+        assert_eq!(unsized_fit.check, Some(Check::MostlyDyed));
+        // The mark never moves the gate.
+        assert_eq!(unsized_fit.inside_events, look_dead.inside_events);
     }
 
     #[test]

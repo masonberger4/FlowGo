@@ -138,7 +138,29 @@ fn reason_of(check: Check, fit: &AutoFit) -> String {
         Check::MostlyDyed => format!(
             "The gate keeps {share:.0}% of the cells. The others took up the dye: most are dead, or live cells take it up too."
         ),
+        Check::DyedLookDead { percent } => format!(
+            "The gate keeps {share:.0}% of the cells. The others took up the dye and have {}% less forward scatter for their side scatter, as dead cells do.",
+            100 - percent.min(100)
+        ),
+        Check::KeepsSmall { percent } => format!(
+            "The gate keeps {share:.0}% of the cells, and they may be debris: their forward scatter is {percent}% of that of the others, which took up the dye."
+        ),
         _ => "The gate does not fit the rest of the plate.".to_owned(),
+    }
+}
+
+/// Whether a parameter is a forward scatter area (true) or a side scatter
+/// area (false), as BD (FSC-A, SSC-A) and the ZE5 (FS00-A, SS01-A) name them.
+fn scatter_area(name: &str) -> Option<bool> {
+    let name = name.to_ascii_uppercase();
+    let is = |stem: &str| {
+        name.strip_prefix(stem)
+            .is_some_and(|rest| rest.starts_with(|c: char| c == 'C' || c.is_ascii_digit()))
+    };
+    match name.ends_with("-A") {
+        true if is("FS") => Some(true),
+        true if is("SS") => Some(false),
+        _ => None,
     }
 }
 
@@ -337,6 +359,17 @@ impl Session {
         let mut review: Vec<AutoReview> = Vec::new();
         let (mut gated, mut shared, mut lone, mut borrowed) = (0, 0, 0, 0);
         for (positions, mut group) in groups {
+            // The forward and side scatter areas, from the gate placed on both.
+            let size = named
+                .iter()
+                .zip(&positions)
+                .find_map(|((_, x_name, y_name, _), &(x, y))| {
+                    match (scatter_area(x_name)?, scatter_area(y_name)?) {
+                        (true, false) => Some((x, y)),
+                        (false, true) => Some((y, x)),
+                        _ => None,
+                    }
+                });
             let steps: Vec<AutoStep> = named
                 .iter()
                 .zip(&positions)
@@ -348,7 +381,10 @@ impl Session {
                         AutoKind::SingleCells => AutoMethod::cluster(AutoMethod::SINGLETS_LEVEL),
                         AutoKind::Live => AutoMethod::Live,
                     };
-                    AutoStep::new(name, *x, *y, method)
+                    AutoStep {
+                        size,
+                        ..AutoStep::new(name, *x, *y, method)
+                    }
                 })
                 .collect();
             let fitted: Result<Vec<Vec<AutoGate>>, GateError> = {
@@ -428,5 +464,26 @@ impl Session {
             review,
             skipped,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scatter_area;
+
+    #[test]
+    fn scatter_areas_are_known_by_name() {
+        for (name, forward) in [
+            ("FSC-A", Some(true)),
+            ("FS00-A", Some(true)),
+            ("SSC (Violet)-A", Some(false)),
+            ("SS01-A", Some(false)),
+            ("FSC-H", None),
+            ("FS00-W", None),
+            ("FL21-A", None),
+            ("SSEA-A", None),
+        ] {
+            assert_eq!(scatter_area(name), forward, "{name}");
+        }
     }
 }

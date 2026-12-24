@@ -18,6 +18,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 
 - `auto-gating.md`: auto gating
 - `live-gate.md`: the live gate on a viability dye
+- `live-gate-size.md`: what cell size adds to its marks
 - `app-groups.md`: sample groups
 - `app-sync-gates.md`: synchronized gates
 - `app-flowjo-groups.md`: groups in FlowJo files

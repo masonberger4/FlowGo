@@ -14,14 +14,15 @@
 
 ## Marks (`Check`)
 - `MostlyDyed`: the gate keeps under half of the cells. `Between`: one cluster within 2 deviations of the plate's gap. `Unlike`: a gap far from the plate's. `Edge`: over 10% of the events at the line. A sample with fewer than 500 events shares the plate's gate and is not marked.
+- `MostlyDyed` gives way to `DyedLookDead` or `KeepsSmall` when the sizes of the cells say more: live-gate-size.md. A mark never moves a gate.
 
 ## Checked
 - Plates gated by hand (tests/private_autogate.rs, 384 samples): median F1 0.951, 0.965 and 0.881 with a gate per sample, against 0.953, 0.965 and 0.860 for the earlier split. Most of what is missing comes from the gates before it: inside the hand-drawn single cells a prototype of the rule reached 0.99.
 - Unmixed private plates against gates made by a script with its own unmixing: where dead cells are bright, the share kept agrees within 1 point in the median well. Where most cells hold a moderate amount of dye the two disagree widely, and nearly all such wells are marked.
 
 ## What the dye cannot settle
-- A large group with a moderate amount of dye may be dead, or live cells that took some up. The rule leaves it out and marks the gate. What helps to tell: dead cells have less forward scatter and lose the signal of surface stains. FlowGo does not use either yet.
+- A large group with a moderate amount of dye may be dead, or live cells that took some up. The rule leaves it out and marks the gate. Cell size settles part of these (live-gate-size.md). Dead cells also lose the signal of surface stains, which FlowGo does not use.
 - A control of killed cells on the plate would settle it, and is not asked for.
 
 ## Open
-- The default axis of an unmixed parameter still shows cells around zero as two clusters. The gate no longer depends on it, the picture does.
+- The default axis of an unmixed parameter still shows cells around zero as two clusters. The gate no longer depends on it, the picture does. The default comes from `ScaleSpec::default_for`, by name and range. A better one has to read events through the matrix, as `default_spec` in crates/flowgo-app/src/analysis.rs does for scatter without one, and its cache would need the matrix in the key.
