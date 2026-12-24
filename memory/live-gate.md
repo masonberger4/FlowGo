@@ -25,4 +25,4 @@
 - A control of killed cells on the plate would settle it, and is not asked for.
 
 ## Open
-- The default axis of an unmixed parameter still shows cells around zero as two clusters. The gate no longer depends on it, the picture does. The default comes from `ScaleSpec::default_for`, by name and range. A better one has to read events through the matrix, as `default_spec` in crates/flowgo-app/src/analysis.rs does for scatter without one, and its cache would need the matrix in the key.
+- The picture no longer shows the false dip either: app-unmixed-axis.md. The gate still does not depend on the plot's axis, except that its corners sit on the axis's grid, which is coarser around zero on a wider axis. On private unmixed plates the wider axis moved the share of live cells by more than 3 points only in wells of under 500 cells.

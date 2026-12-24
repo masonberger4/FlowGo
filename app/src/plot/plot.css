@@ -683,6 +683,17 @@ button.axis-heading {
   min-width: 0;
 }
 
+.auto-plate .auto-tightness {
+  grid-template-columns: 116px 88px 1fr;
+  margin-bottom: 10px;
+}
+
+.auto-plate .auto-tightness span {
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
 .auto-plate .auto-on,
 .auto-plate .auto-axis {
   display: flex;

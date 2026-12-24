@@ -15,10 +15,12 @@ describe("the gates a plate starts with", () => {
     ]);
     expect(rowsProblem(rows)).toBeNull();
     expect(stepsOf(rows)).toEqual([
-      { kind: "cells", name: "Cells", x: 1, y: 4 },
-      { kind: "single_cells", name: "Single Cells", x: 1, y: 3 },
+      { kind: "cells", name: "Cells", x: 1, y: 4, tightness: "usual" },
+      { kind: "single_cells", name: "Single Cells", x: 1, y: 3, tightness: "usual" },
       { kind: "live", name: "Live", x: 6, y: 4 },
     ]);
+    // The live gate is a line in a gap: there is no outline to tighten.
+    expect(stepsOf(rows, "tight").map((step) => step.tightness)).toEqual(["tight", "tight", undefined]);
   });
 
   it("uses height where there is no width, and reads the other maker's scatter names", () => {

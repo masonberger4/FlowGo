@@ -458,7 +458,8 @@ pub fn tools() -> Vec<Tool> {
                                 "kind": { "type": "string", "enum": ["cells", "single_cells", "live"] },
                                 "name": text("The population's name."),
                                 "x": id("The x parameter's position in sample like."),
-                                "y": id("The y parameter's position in sample like.")
+                                "y": id("The y parameter's position in sample like."),
+                                "tightness": { "type": "string", "enum": ["loose", "usual", "tight"], "description": "How tight the outline of cells or single_cells is; usual when left out. loose keeps more of the sparse events around the cluster, tight only its dense middle. Use one setting for all the samples that are compared. Not for live." }
                             }), &["kind", "x", "y"])
                         }
                     }),

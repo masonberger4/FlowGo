@@ -138,8 +138,8 @@ mod viability;
 mod work;
 
 pub use auto::{
-    AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, Check, OWN_FIT_EVENTS, Placement, Side, auto_gate,
-    auto_gate_chain, auto_gate_each,
+    AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, Check, OWN_FIT_EVENTS, Placement, Side, Tightness,
+    auto_gate, auto_gate_chain, auto_gate_each,
 };
 pub use axis::{AxisSettings, LinearSettings, WspTransform};
 pub use error::{GateError, SourceError};

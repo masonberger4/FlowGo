@@ -2,8 +2,8 @@
 // on which samples. Every sample's gates are fitted to its own events.
 
 import { useEffect, useRef, useState } from "react";
-import type { AutoStepSpec, ScaleRow } from "../engine/types";
-import { type AutoRow, rowsProblem, stepsOf, usualRows } from "./plateGates";
+import type { AutoStepSpec, AutoTightness, ScaleRow } from "../engine/types";
+import { type AutoRow, rowsProblem, stepsOf, TIGHTNESS, usualRows } from "./plateGates";
 import { useEscape } from "../ui/keys";
 
 export interface AutoPlateProps {
@@ -21,6 +21,7 @@ function title(parameter: ScaleRow): string {
 
 export function AutoPlate({ parameters, count, where, onRun, onClose }: AutoPlateProps) {
   const [rows, setRows] = useState<AutoRow[]>(() => usualRows(parameters));
+  const [tightness, setTightness] = useState<AutoTightness>("usual");
   const root = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
@@ -36,6 +37,7 @@ export function AutoPlate({ parameters, count, where, onRun, onClose }: AutoPlat
   const change = (at: number, patch: Partial<AutoRow>) =>
     setRows((current) => current.map((row, index) => (index === at ? { ...row, ...patch } : row)));
   const problem = rowsProblem(rows);
+  const outlined = rows.some((row) => row.on && row.kind !== "live");
 
   return (
     <form
@@ -44,7 +46,7 @@ export function AutoPlate({ parameters, count, where, onRun, onClose }: AutoPlat
       aria-label="Auto gate plate"
       onSubmit={(event) => {
         event.preventDefault();
-        if (problem === null) onRun(stepsOf(rows));
+        if (problem === null) onRun(stepsOf(rows, tightness));
       }}
     >
       <h3>Auto gate plate</h3>
@@ -78,6 +80,22 @@ export function AutoPlate({ parameters, count, where, onRun, onClose }: AutoPlat
           ))}
         </fieldset>
       ))}
+      <div className="auto-row auto-tightness">
+        <label htmlFor="auto-tightness">Outlines</label>
+        <select
+          id="auto-tightness"
+          value={tightness}
+          disabled={!outlined}
+          onChange={(event) => setTightness(event.target.value as AutoTightness)}
+        >
+          {TIGHTNESS.map(({ value, name }) => (
+            <option key={value} value={value}>
+              {name}
+            </option>
+          ))}
+        </select>
+        <span>{TIGHTNESS.find(({ value }) => value === tightness)?.hint} The live gate has no such setting.</span>
+      </div>
       <p className="auto-note" role="status">
         {problem ?? `Gates ${count.toLocaleString("en-US")} ${count === 1 ? "sample" : "samples"} of ${where}.`}
       </p>
