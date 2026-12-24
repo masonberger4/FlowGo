@@ -173,6 +173,37 @@ pub fn choose(session: &Session, arguments: &Map<String, Value>) -> Result<Value
     Ok(reply)
 }
 
+/// `gate_bead_peaks`: the four bead gates, placed from the events. When
+/// FlowGo is not sure of the peaks it places none, and the error says why.
+pub fn gate_beads(session: &Session, arguments: Map<String, Value>) -> Result<Value, AppError> {
+    let done = session.auto_beads(&serde_json::from_value(Value::Object(arguments))?)?;
+    let gates: Vec<Value> = done
+        .gates
+        .iter()
+        .map(|gate| {
+            json!({
+                "name": gate.name, "events": gate.events, "peak": short(gate.peak),
+                "from": short(gate.from), "to": short(gate.to), "gmfi": short_or_none(gate.gmfi),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "done": done.report.done,
+        "label": done.report.label,
+        "sample": done.sample,
+        "name": done.name,
+        "parameter": done.parameter,
+        "inside": { "population": done.inside, "placed_now": done.inside_placed, "events": done.events },
+        "gates": gates,
+        "bead_run": done.bead_run,
+        "bead_line": done.line.map(|line| json!({
+            "check": line.qc, "r2": short(line.r2), "slope": short(line.slope),
+            "recovery_percent": line.recovery.map(|r| (100.0 * r).round()),
+        })),
+        "to_check": done.review,
+    }))
+}
+
 /// What a run of `config` would find, and what is in its way.
 fn checked(session: &Session, config: &QfacsConfig, issues: &[Issue]) -> Result<Value, AppError> {
     let setup = &config.setup;
@@ -206,7 +237,7 @@ fn checked(session: &Session, config: &QfacsConfig, issues: &[Issue]) -> Result<
         let run = &source.bead_run;
         let Some(id) = session.qfacs_bead_sample(source, &all) else {
             to_fix.push(format!(
-                "Bead run {run}: no sample has all four bead gates ({}).",
+                "Bead run {run}: no sample has all four bead gates ({}). gate_bead_peaks places them.",
                 source.gates.join(", ")
             ));
             beads.push(json!({ "bead_run": run, "sample": null }));
@@ -226,6 +257,12 @@ fn checked(session: &Session, config: &QfacsConfig, issues: &[Issue]) -> Result<
                 to_fix.push(format!("Bead run {run}: {}", e.message));
                 no_gate.push(id);
             }
+        }
+        for mark in session.auto_marks(id)?.iter().filter(|mark| !mark.changed) {
+            to_know.push(format!(
+                "Bead run {run}: the automatic gate {} is worth a look. {}",
+                mark.gate, mark.reason
+            ));
         }
         if !parameter(id)? {
             to_fix.push(format!("Bead run {run}: its sample has no parameter named {pe}."));

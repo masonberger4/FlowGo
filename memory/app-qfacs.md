@@ -13,7 +13,7 @@
 - check_qfacs calculates nothing. It finds samples with the same functions as a run (`qfacs_bead_sample`, `qfacs_plate_samples`), and says what stands in the way with the names there are, because a run only leaves such wells empty. `to_fix` stops a run or leaves a whole plate empty; `to_know` does not.
 - Replies round to four significant figures; the workbook and the math have them all. export_qfacs measures again and says whether its numbers are those of the last run.
 - The values of the setup (lot, F/P, layout) can't be changed by a tool, on purpose: the person corrects the workbook and it is imported again.
-- Not built: a tool that finds the four bead peaks, so a person draws the bead gates.
+- gate_bead_peaks places the bead gates (qfacs-bead-gates.md). check_qfacs repeats why one of them was marked, until it is changed.
 
 ## The math behind its numbers (`math.qfacs`, math_qfacs.rs; pattern: show-math.md)
 - The math is that of the last `qfacs.run`, kept in the session until the workspace closes, so it matches the screen after a gate has changed. It then says that the workspace has moved on. An export measures again and does not replace that run.

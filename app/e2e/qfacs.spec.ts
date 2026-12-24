@@ -160,15 +160,6 @@ test("the qFACS screen finds the antigens per cell the plate was made with", asy
   const samples = await engine<{ id: number; name: string }[]>(page, "samples.list");
   const beads = samples.find((s) => s.name === "Beads.fcs")?.id as number;
   const first = samples.find((s) => s.name.startsWith("A01"))?.id as number;
-  // The bead gates sit between the levels, on a log scale.
-  const edges = [0, ...LOT.slice(1).map((pe, k) => GAIN * Math.sqrt(pe * (LOT[k] as number))), 262143];
-  for (const [k, name] of ["Low", "Med Low", "Med High", "High"].entries()) {
-    await engine(page, "gates.add", {
-      sample: beads,
-      name,
-      gate: { type: "range", x: 1, range: { min: edges[k], max: edges[k + 1] } },
-    });
-  }
   await engine(page, "gates.add", { sample: first, name: "Live", gate: { type: "range", x: 0, range: { min: 30000 } } });
   await engine(page, "gates.copy", {
     from: first,
@@ -184,6 +175,24 @@ test("the qFACS screen finds the antigens per cell the plate was made with", asy
   await expect(page.getByRole("gridcell")).toHaveCount(96);
   await expect(page.getByLabel("Live gate")).toHaveValue("Live");
   await expect(page.getByLabel("PE parameter")).toHaveValue("PE-A");
+
+  // FlowGo finds the four peaks of the bead tube, the only sample with bead in its name. The
+  // made-up files have no side scatter, so it says that debris was not taken out.
+  await page.getByRole("button", { name: "Gate the four peaks" }).click();
+  const toast = page.getByText("Gated the four bead peaks of Beads.fcs. Look at them before you use them");
+  await expect(toast).toBeVisible();
+  await expect(page.getByLabel("Bead sample")).toHaveValue(String(beads));
+  if (process.env.FLOWGO_SCREENSHOTS) {
+    await page.screenshot({ path: join(process.env.FLOWGO_SCREENSHOTS, "qfacs-bead-peaks.png") });
+  }
+  const tree = await engine<{ populations: { name: string; auto?: unknown }[] }>(page, "gates.tree", { sample: beads });
+  expect(tree.populations.map((population) => population.name)).toEqual(["Low", "Med Low", "Med High", "High"]);
+  // It leaves gates that are there as they are.
+  await page.getByRole("button", { name: "Gate the four peaks" }).click();
+  await expect(page.getByText("already has a population named Low", { exact: false })).toBeVisible();
+  for (const message of [page.getByRole("status"), page.getByRole("alert")]) {
+    await message.getByRole("button", { name: "Dismiss" }).click();
+  }
 
   await page.getByRole("button", { name: "Run", exact: true }).click();
   const results = page.getByRole("region", { name: "qFACS results" });

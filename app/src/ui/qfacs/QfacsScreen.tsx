@@ -215,6 +215,7 @@ function Inputs({
   state: QfacsState;
   samples: SampleRow[];
 }) {
+  const { busy } = useAppState();
   const view = state.view;
   if (view === null) return null;
   const config = view.config;
@@ -368,6 +369,15 @@ function Inputs({
                     ),
                   )}
                 </div>
+                <button
+                  type="button"
+                  className="button qfacs-find"
+                  title="Finds the four PE peaks of the bead sample and gates them. When it is not sure of them it places nothing and says what it found."
+                  onClick={() => void qfacs.gateBeads(source.bead_run)}
+                  disabled={busy !== null}
+                >
+                  Gate the four peaks
+                </button>
               </div>
             );
           })}

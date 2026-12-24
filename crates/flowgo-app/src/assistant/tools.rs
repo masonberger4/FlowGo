@@ -745,6 +745,22 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "gate_bead_peaks",
+            command: "gates.auto.beads",
+            description: "Finds the four peaks of the Quantibrite PE bead sample and gates them as Low, Med Low, Med High and High inside a gate around the beads, and has the qFACS setup use them. One undo takes it back. When FlowGo is not sure of the four peaks it places nothing and says what it found. to_check says what is worth a look in the gates it did place.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({
+                    "sample": id("The bead sample's id. Leave out for the setup's, or for the only sample that has bead in its name or no well."),
+                    "bead_run": text("The bead run's ID in the setup; leave out when it has one."),
+                    "parameter": text("The PE parameter's short name; leave out for the setup's."),
+                    "inside": text("The population that holds the beads, by name or path. Leave out for the one named Beads, which is placed when there is none.")
+                }),
+                &[],
+            ),
+        },
+        Tool {
             name: "run_qfacs",
             command: "qfacs.run",
             description: "Runs the qFACS analysis (antigens per cell from Quantibrite PE beads) on the workspace's gates: the bead curves, one fit per cell line, antibody and model with antigens per cell and Kd, and the flagged wells. Numbers are to four figures. It stores nothing in the workspace.",
@@ -948,6 +964,7 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
         "import_qfacs_setup" => qfacs::import(session, &arguments),
         "choose_qfacs_samples" => qfacs::choose(session, &arguments),
         "check_qfacs" => qfacs::check(session),
+        "gate_bead_peaks" => qfacs::gate_beads(session, arguments),
         "run_qfacs" => qfacs::run(session),
         "qfacs_results" => qfacs::results(session, &arguments),
         "show_qfacs_math" => qfacs::math(session, arguments),

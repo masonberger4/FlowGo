@@ -32,7 +32,7 @@ use crate::session::{SampleRow, Session, WorkspaceState, run};
 /// The journal kind of the qFACS setup.
 pub const QFACS_KIND: &str = "qfacs.setup";
 /// The one key it is stored under.
-const KEY: &str = "1";
+pub(crate) const KEY: &str = "1";
 /// The bead gates' names in the qFACS bead export, Low to High.
 pub const BEAD_GATES: [&str; 4] = ["Low", "Med Low", "Med High", "High"];
 
@@ -223,7 +223,7 @@ pub struct ExportReply {
     pub problems: Vec<String>,
 }
 
-fn stored(open: &crate::session::Open) -> Result<Option<QfacsConfig>, AppError> {
+pub(crate) fn stored(open: &crate::session::Open) -> Result<Option<QfacsConfig>, AppError> {
     match open.file.get(QFACS_KIND, KEY)? {
         Some(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|_| {
             AppError::new(
@@ -660,7 +660,7 @@ impl Session {
     }
 
     /// The event count (when asked) and PE geometric mean of a population.
-    fn qfacs_stat(
+    pub(crate) fn qfacs_stat(
         &self,
         sample: &Sampled,
         population: &str,
