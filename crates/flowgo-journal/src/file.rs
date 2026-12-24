@@ -135,13 +135,13 @@ pub struct Entry {
 
 /// The row that says where the journal stands.
 #[derive(Debug, Clone, Copy)]
-struct Head {
+pub(crate) struct Head {
     /// Entries up to this number are applied. Later ones are undone.
     cursor: i64,
     /// The highest entry number given out.
     last_seq: i64,
     /// Goes up by one with every change to the objects.
-    revision: i64,
+    pub(crate) revision: i64,
     /// Goes up by one each time the file is opened.
     session: i64,
     /// The highest id given out by [`Edit::new_id`].
@@ -194,11 +194,11 @@ struct Meta<'a> {
 /// ```
 #[derive(Debug)]
 pub struct WorkspaceFile {
-    conn: Connection,
-    path: PathBuf,
+    pub(crate) conn: Connection,
+    pub(crate) path: PathBuf,
     options: Options,
     session: i64,
-    revision: i64,
+    pub(crate) revision: i64,
     /// The entry the next command may merge into, with its merge key. Set by
     /// a command that has a key, cleared by anything else.
     merge: Option<(i64, String)>,
@@ -794,7 +794,7 @@ fn inspect(conn: &Connection, path: &Path) -> Result<bool, JournalError> {
     Ok(false)
 }
 
-fn read_head(conn: &Connection, path: &Path) -> Result<Head, JournalError> {
+pub(crate) fn read_head(conn: &Connection, path: &Path) -> Result<Head, JournalError> {
     conn.prepare_cached("SELECT cursor, last_seq, revision, session, last_id FROM head")
         .at(path)?
         .query_row([], |row| {
@@ -811,7 +811,7 @@ fn read_head(conn: &Connection, path: &Path) -> Result<Head, JournalError> {
 
 /// Reads the head inside a write transaction and refuses to go on when
 /// another handle changed the objects since this one last looked.
-fn current_head(tx: &Transaction<'_>, path: &Path, expected: i64) -> Result<Head, JournalError> {
+pub(crate) fn current_head(tx: &Transaction<'_>, path: &Path, expected: i64) -> Result<Head, JournalError> {
     let head = read_head(tx, path)?;
     if head.revision != expected {
         return Err(JournalError::ChangedElsewhere {
@@ -920,13 +920,13 @@ fn trim(conn: &Connection, path: &Path, cursor: i64, options: &Options) -> Resul
     Ok(newest_dropped)
 }
 
-fn unix_ms() -> i64 {
+pub(crate) fn unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
 
-fn to_u64(value: i64) -> u64 {
+pub(crate) fn to_u64(value: i64) -> u64 {
     u64::try_from(value).unwrap_or_default()
 }
 

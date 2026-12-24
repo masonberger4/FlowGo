@@ -13,6 +13,11 @@
 //! | `workspace.create` | `path` | `WorkspaceState` |
 //! | `workspace.open` | `path` | `WorkspaceState` |
 //! | `workspace.close` | | `WorkspaceState` |
+//! | `workspace.copy` | `path` | [`CopySaved`](crate::versions::CopySaved) |
+//! | `versions.list` | | list of [`VersionRow`](crate::versions::VersionRow), newest first |
+//! | `versions.save` | `name` | list of `VersionRow` |
+//! | `versions.restore` | `id` | [`WentBackReport`](crate::versions::WentBackReport) |
+//! | `versions.remove` | `id` | list of `VersionRow` |
 //! | `templates.save` | [`SaveTemplate`](crate::templates::SaveTemplate) | [`TemplateSaved`](crate::templates::TemplateSaved) |
 //! | `templates.create` | [`CreateFromTemplate`](crate::templates::CreateFromTemplate) | [`TemplateApplied`](crate::templates::TemplateApplied) |
 //! | `recent.forget` | `path` | list of [`Recent`](crate::Recent) |
@@ -221,7 +226,11 @@ const MEANT_FOR: &str = "$workspace";
 
 /// Whether a command writes a file from the open workspace.
 fn writes_file(command: &str) -> bool {
-    command.ends_with(".export") || matches!(command, "flowjo.save" | "layouts.batch" | "templates.save")
+    command.ends_with(".export")
+        || matches!(
+            command,
+            "flowjo.save" | "layouts.batch" | "templates.save" | "workspace.copy"
+        )
 }
 
 fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, AppError> {
@@ -232,6 +241,11 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "workspace.create" => json(session.create_workspace(&args::<PathArgs>(arguments)?.path)?),
         "workspace.open" => json(session.open_workspace(&args::<PathArgs>(arguments)?.path)?),
         "workspace.close" => json(session.close_workspace()?),
+        "workspace.copy" => json(session.copy_workspace(&args::<PathArgs>(arguments)?.path)?),
+        "versions.list" => json(session.versions()?),
+        "versions.save" => json(session.save_version(&args(arguments)?)?),
+        "versions.restore" => json(session.go_back_to_version(&args(arguments)?)?),
+        "versions.remove" => json(session.remove_version(&args(arguments)?)?),
         "templates.save" => json(session.save_template(&args(arguments)?)?),
         "templates.create" => json(session.create_from_template(&args(arguments)?)?),
         "recent.forget" => json(session.forget_recent(&args::<PathArgs>(arguments)?.path)),

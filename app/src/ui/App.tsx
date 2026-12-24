@@ -16,6 +16,7 @@ import { LegendplexScreen } from "./legendplex/LegendplexScreen";
 import { QfacsScreen } from "./qfacs/QfacsScreen";
 import { DerivedParameters } from "./derived/DerivedParameters";
 import { KeywordEditor } from "./keywords/KeywordEditor";
+import { Versions } from "./Versions";
 import { MathSheet } from "./math/MathSheet";
 import { TableEditor } from "./tables/TableEditor";
 import { FlowJoImport } from "./flowjo/FlowJoImport";
@@ -115,6 +116,7 @@ export function App() {
       {workspace.open && <Embed />}
       {workspace.open && <DerivedParameters />}
       {workspace.open && <KeywordEditor />}
+      {workspace.open && <Versions />}
       {workspace.open && <TableEditor />}
       {workspace.open && <MathSheet />}
       {workspace.open && shortcuts && <Shortcuts onClose={closeShortcuts} />}

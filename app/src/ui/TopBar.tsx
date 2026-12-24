@@ -7,6 +7,7 @@ import { exportGatingMl, importGatingMl } from "../state/gatingml";
 import { newFromTemplate, saveTemplate } from "../state/templates";
 import { useAppState, useStore } from "../state/store";
 import { updatesStore } from "../state/updates";
+import { versionsStore } from "../state/versions";
 import { FileIcon, FolderIcon, Mark, PlusIcon, RedoIcon, UndoIcon } from "./icons";
 import { LayoutsButton } from "./layouts/LayoutsButton";
 import { Menu } from "./Menu";
@@ -31,6 +32,8 @@ export function TopBar() {
             items: [
               { label: "New…", hint: "Ctrl+N", run: () => void store.newWorkspace() },
               { label: "Open…", hint: "Ctrl+O", run: () => void store.openWorkspace() },
+              { label: "Save a copy…", disabled: !workspace.open || working, run: () => void store.saveCopy() },
+              { label: "Versions…", disabled: !workspace.open || working, run: () => versionsStore(store).show() },
               { label: "Close", disabled: !workspace.open, run: () => void store.closeWorkspace() },
             ],
           },

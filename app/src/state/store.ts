@@ -349,6 +349,24 @@ export class Store {
       await this.refreshRecent();
     });
 
+  /** Writes the open workspace to a second file. The work goes on in the first. */
+  saveCopy = (): Promise<void> =>
+    this.run("Saving a copy", async () => {
+      const { workspace, info } = this.state;
+      if (!workspace.open) return;
+      const extension = info?.workspace_extension ?? "flowgo";
+      let path = await this.host.pickSavePath({
+        title: "Save a copy",
+        defaultName: `${workspace.name ?? "Untitled"} copy.${extension}`,
+        filters: this.workspaceFilter(),
+      });
+      if (path === null) return;
+      if (!path.toLowerCase().endsWith(`.${extension}`)) path += `.${extension}`;
+      await this.storing;
+      const copy = await this.host.call<{ path: string }>("workspace.copy", { path });
+      this.toast("info", `Saved a copy. You are still working in ${workspace.name ?? "this workspace"}.`, [copy.path]);
+    });
+
   closeWorkspace = (): Promise<void> =>
     this.run(null, async () => {
       await this.follow(await this.host.call<WorkspaceState>("workspace.close"));
@@ -472,18 +490,29 @@ export class Store {
     this.storing = Promise.all([this.storing, edit]);
   }
 
+  /** Resolves when the engine has stored the edits that are on the screen. */
+  async stored(): Promise<void> {
+    await this.storing;
+  }
+
   /** How many undos and redos were asked for. */
   private steps = 0;
 
   private step(command: "history.undo" | "history.redo"): Promise<void> {
     return this.run(null, async () => {
-      this.steps++;
-      // Sent sooner, it would undo the step before the edit on the screen.
-      await this.storing;
-      const report = await this.host.call<StepReport>(command);
-      this.dismissMoved();
-      await this.follow(report.state);
+      await this.move<StepReport>(command, {});
     });
+  }
+
+  /** Moves the workspace to another state it had: an undo, a redo, or going back to a version. */
+  async move<T extends { state: WorkspaceState }>(command: string, args: Record<string, unknown>): Promise<T> {
+    this.steps++;
+    // Sent sooner, it would undo the step before the edit on the screen.
+    await this.storing;
+    const report = await this.host.call<T>(command, args);
+    this.dismissMoved();
+    await this.follow(report.state);
+    return report;
   }
 
   // ---- gates and scales ----

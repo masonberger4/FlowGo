@@ -235,6 +235,13 @@ A right-click on a sample (`src/ui/SampleList.tsx`) puts it in focus and keeps a
 
 The workspace menu lists its entries under headings (`MenuSection` in `src/ui/Menu.tsx`).
 
+## Copies and versions
+
+Every edit is on disk when it is made, so there is no save step. For going back further than undo, the workspace menu has two entries:
+
+- "Save a copy…" writes the open workspace, with its undo history and versions, to a second file and stays in the first. It never replaces a file.
+- "Versions…" (`src/ui/Versions.tsx`, `src/state/versions.ts`) saves the workspace as it is under a name, inside the workspace file, and goes back to a saved version. Going back is one step of undo, and the work until then is kept as a version of its own. Deleting a version is for good, so it asks first.
+
 ## Sample groups
 
 Named groups like FlowJo's, above the sample list (`src/ui/groups/`, `src/state/groups.ts`; the engine's side is `crates/flowgo-app/src/groups.rs`).

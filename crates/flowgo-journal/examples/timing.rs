@@ -79,7 +79,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
 
     let started = Instant::now();
-    let workspace = WorkspaceFile::open(&path)?;
+    let mut workspace = WorkspaceFile::open(&path)?;
     println!("reopen: {}", ms(started.elapsed()));
     let started = Instant::now();
     let mut bytes = 0;
@@ -92,6 +92,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     let started = Instant::now();
     workspace.check()?;
     println!("full check of the file: {}", ms(started.elapsed()));
+
+    // What a version of that workspace costs, and going back to it after
+    // every object has changed.
+    let started = Instant::now();
+    let version = workspace.save_version("Timing")?;
+    println!("save a version: {}", ms(started.elapsed()));
+    workspace.edit("gate.move", "Move every gate", |edit| {
+        for id in edit.ids("gate")? {
+            edit.put("gate", &id, b"moved")?;
+        }
+        Ok(())
+    })?;
+    let started = Instant::now();
+    workspace.go_back_to(version.id)?;
+    println!("go back to it: {}", ms(started.elapsed()));
+    let copy = folder.join("timing copy.flowgo");
+    let _ = std::fs::remove_file(&copy);
+    let started = Instant::now();
+    workspace.copy_to(&copy)?;
+    println!("save a copy: {}", ms(started.elapsed()));
     Ok(())
 }
 
