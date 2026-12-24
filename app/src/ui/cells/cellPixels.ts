@@ -42,6 +42,27 @@ export function decodeCell(bytes: ArrayBuffer): CellImage {
   return { width, height, channels, pixels };
 }
 
+/** What `images.outline` sends: 1 for every pixel inside the cell. */
+export function decodeOutline(bytes: ArrayBuffer): Uint8Array {
+  const frame = decodeFrame<{ kind: string; width: number; height: number }>(bytes);
+  if (frame.header.kind !== "outline") throw new Error("The engine did not send an outline.");
+  const size = frame.header.width * frame.header.height;
+  if (frame.data.byteLength < size) throw new Error("The outline ends early.");
+  return new Uint8Array(frame.data, 0, size);
+}
+
+/** Draws the rim of the cell in yellow: its pixels that touch one outside. */
+export function paintOutline(rgba: Uint8ClampedArray, inside: Uint8Array, width: number): void {
+  const height = inside.length / width;
+  const out = (x: number, y: number) => x < 0 || y < 0 || x >= width || y >= height || inside[y * width + x] !== 1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (out(x, y) || !(out(x - 1, y) || out(x + 1, y) || out(x, y - 1) || out(x, y + 1))) continue;
+      rgba.set([255, 204, 0, 255], (y * width + x) * 4);
+    }
+  }
+}
+
 /** The channel's own range, or null when it has no finite value. */
 export function ownRange(channel: CellChannelHeader): Range | null {
   return channel.min === null || channel.max === null ? null : { low: channel.min, high: channel.max };

@@ -3,21 +3,38 @@ import { errorMessage } from "../../engine/types";
 import { cellImagesStore, useCellImagesState, type ImageList } from "../../state/cellImages";
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
-import { decodeCell, ownRange, sharedRanges, toRgba, type CellImage, type Range } from "./cellPixels";
+import { cellMeasureStore, useCellMeasureState } from "../../state/cellMeasure";
+import { CellMeasure } from "./CellMeasure";
+import { decodeCell, decodeOutline, ownRange, paintOutline, sharedRanges, toRgba, type CellImage, type Range } from "./cellPixels";
 import { useEscape } from "../keys";
 
 const number = (value: number) => value.toLocaleString("en-US");
 
 /** One channel of one cell, drawn pixel for pixel and scaled by CSS. */
-function ChannelCanvas({ image, at, range, gain, zoom }: { image: CellImage; at: number; range: Range | null; gain: number; zoom: number }) {
+function ChannelCanvas({
+  image,
+  at,
+  range,
+  gain,
+  zoom,
+  outline,
+}: {
+  image: CellImage;
+  at: number;
+  range: Range | null;
+  gain: number;
+  zoom: number;
+  outline: Uint8Array | undefined;
+}) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const context = canvas.current?.getContext("2d");
     const values = image.pixels[at];
     if (!context || values === undefined) return;
     const rgba = toRgba(values, range, gain);
+    if (outline?.length === values.length) paintOutline(rgba, outline, image.width);
     context.putImageData(new ImageData(rgba, image.width, image.height), 0, 0);
-  }, [image, at, range, gain]);
+  }, [image, at, range, gain, outline]);
   return (
     <canvas
       ref={canvas}
@@ -65,6 +82,32 @@ function usePageImages(folder: string | null, list: ImageList | null): Map<strin
   return loaded;
 }
 
+/** The outlines of the page's cells as they would be measured, by file. */
+function usePageOutlines(folder: string | null, list: ImageList | null, channel: string | null, threshold: number | null): Map<string, Uint8Array> {
+  const store = useStore();
+  const [outlines, setOutlines] = useState(new Map<string, Uint8Array>());
+  useEffect(() => {
+    setOutlines(new Map());
+    if (folder === null || list === null || channel === null || threshold === null) return;
+    let stopped = false;
+    void (async () => {
+      for (const { file } of list.events) {
+        if (stopped) return;
+        try {
+          const inside = decodeOutline(await store.host.frame("images.outline", { folder, file, outline: channel, threshold }));
+          if (!stopped) setOutlines((before) => new Map(before).set(file, inside));
+        } catch {
+          // An image that cannot be read says so in its own place.
+        }
+      }
+    })();
+    return () => {
+      stopped = true;
+    };
+  }, [store, folder, list, channel, threshold]);
+  return outlines;
+}
+
 /** The gallery of a population's cell images, over the workbench. */
 export function CellImages() {
   const store = useStore();
@@ -76,6 +119,10 @@ export function CellImages() {
   const [zoom, setZoom] = useState(1);
   const [hidden, setHidden] = useState<Set<number>>(new Set());
   const loaded = usePageImages(state.folder, state.list);
+  const panel = cellMeasureStore(store);
+  const measuring = useCellMeasureState(panel);
+  const check = state.open && measuring.open ? measuring.check : null;
+  const outlines = usePageOutlines(state.folder, state.list, check?.outline ?? null, check === null ? null : (measuring.threshold ?? check.threshold));
 
   // Another workspace has other samples: the gallery starts over.
   useEffect(() => {
@@ -130,47 +177,55 @@ export function CellImages() {
           </button>
         </header>
 
-        <div className="cells-bar">
-          <span className="cells-folder" title={state.folder ?? ""}>
-            {state.folder}
-          </span>
-          <button type="button" className="button quiet" onClick={() => void cells.changeFolder()}>
-            Change folder…
-          </button>
-          <label>
-            Image numbers start at
-            <select
-              value={state.first === null ? "auto" : String(state.first)}
-              onChange={(event) => {
-                const value = event.target.value;
-                void cells.setFirst(value === "auto" ? null : value === "0" ? 0 : 1);
-              }}
-            >
-              <option value="auto">{list && state.first === null ? `${list.first} (${list.numbering === "found" ? "from the folder" : "assumed"})` : "Read from the folder"}</option>
-              <option value="0">0</option>
-              <option value="1">1</option>
-            </select>
-          </label>
-          <label>
-            Contrast
-            <select value={contrast} onChange={(event) => setContrast(event.target.value === "cell" ? "cell" : "page")}>
-              <option value="page">Same for the page</option>
-              <option value="cell">Each cell its own</option>
-            </select>
-          </label>
-          <label>
-            Brightness
-            <input type="range" min={1} max={8} step={0.25} value={gain} onChange={(event) => setGain(Number(event.target.value))} />
-          </label>
-          <label>
-            Size
-            <select value={zoom} onChange={(event) => setZoom(Number(event.target.value))}>
-              <option value={1}>1×</option>
-              <option value={2}>2×</option>
-              <option value={3}>3×</option>
-            </select>
-          </label>
-        </div>
+        {state.folder !== null && (
+          <div className="cells-bar">
+            <span className="cells-folder" title={state.folder ?? ""}>
+              {state.folder}
+            </span>
+            <button type="button" className="button quiet" onClick={() => void cells.choose("folder")}>
+              Change folder…
+            </button>
+            <button type="button" className="button quiet" onClick={() => void cells.choose("zip")}>
+              Change zip file…
+            </button>
+            <button type="button" className="button quiet" aria-expanded={measuring.open} disabled={list === null} onClick={panel.toggle}>
+              Measure…
+            </button>
+            <label>
+              Image numbers start at
+              <select
+                value={state.first === null ? "auto" : String(state.first)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  void cells.setFirst(value === "auto" ? null : value === "0" ? 0 : 1);
+                }}
+              >
+                <option value="auto">{list && state.first === null ? `${list.first} (${list.numbering === "found" ? "from the images" : "assumed"})` : "Read from the images"}</option>
+                <option value="0">0</option>
+                <option value="1">1</option>
+              </select>
+            </label>
+            <label>
+              Contrast
+              <select value={contrast} onChange={(event) => setContrast(event.target.value === "cell" ? "cell" : "page")}>
+                <option value="page">Same for the page</option>
+                <option value="cell">Each cell its own</option>
+              </select>
+            </label>
+            <label>
+              Brightness
+              <input type="range" min={1} max={8} step={0.25} value={gain} onChange={(event) => setGain(Number(event.target.value))} />
+            </label>
+            <label>
+              Size
+              <select value={zoom} onChange={(event) => setZoom(Number(event.target.value))}>
+                <option value={1}>1×</option>
+                <option value={2}>2×</option>
+                <option value={3}>3×</option>
+              </select>
+            </label>
+          </div>
+        )}
 
         {channels.length > 0 && (
           <div className="cells-channels" role="group" aria-label="Channels shown">
@@ -196,24 +251,36 @@ export function CellImages() {
 
         {list && list.numbering === "assumed" && state.first === null && (
           <p className="fj-banner warn cells-note">
-            The folder does not show whether image numbers start at 0 or 1, so 1 is assumed. Check one cell against its plot, and change it above if it is off by one.
+            The images do not show whether image numbers start at 0 or 1, so 1 is assumed. Check one cell against its plot, and change it above if it is off by one.
           </p>
         )}
         {list && list.past_end > 0 && (
           <p className="fj-banner warn cells-note">
-            {number(list.past_end)} images are numbered past this sample's events: the folder or the numbering may be wrong.
+            {number(list.past_end)} images are numbered past this sample's events: the images or the numbering may be wrong.
           </p>
         )}
 
+        {measuring.open && list !== null && <CellMeasure />}
+
         <div className="cells-grid" aria-busy={state.loading}>
-          {state.problem !== null ? (
+          {state.folder === null ? (
+            <div className="cells-choose">
+              <p>Where are the cell images of {state.sampleName}? A zip file is read as it is, without unpacking it.</p>
+              <button type="button" className="button" onClick={() => void cells.choose("folder")}>
+                Choose a folder…
+              </button>
+              <button type="button" className="button" onClick={() => void cells.choose("zip")}>
+                Choose a zip file…
+              </button>
+            </div>
+          ) : state.problem !== null ? (
             <p className="cells-empty">{state.problem}</p>
           ) : state.loading && list === null ? (
             <p className="cells-empty">
-              <span className="spinner" /> Reading the folder…
+              <span className="spinner" /> Finding the images…
             </p>
           ) : list && list.events.length === 0 ? (
-            <p className="cells-empty">No event of {state.populationName} has an image in this folder.</p>
+            <p className="cells-empty">No event of {state.populationName} has an image here.</p>
           ) : (
             list?.events.map((event) => {
               const entry = loaded.get(event.file);
@@ -235,6 +302,7 @@ export function CellImages() {
                           at={at}
                           zoom={zoom}
                           gain={gain}
+                          outline={outlines.get(event.file)}
                           range={contrast === "page" ? (shared[at] ?? null) : ownChannelRange(entry.image, at)}
                         />
                       ))

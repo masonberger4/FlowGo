@@ -46,6 +46,15 @@
 //! pixel, uncompressed strips. Compression, tiles, color pages and BigTIFF
 //! are reported as [`ImageError::Unsupported`].
 //!
+//! Images that are still in a zip archive are read from it one at a time,
+//! without unpacking the archive: see [`zip`].
+//!
+//! # Measurements
+//!
+//! [`Region`] outlines the cell in one channel's image, and
+//! [`Region::measure`] gives its size, shape, brightness and position in any
+//! channel, by the definitions of the A8 user's guide.
+//!
 //! # Example
 //!
 //! ```no_run
@@ -75,14 +84,17 @@
 //! ```
 
 mod error;
+mod measure;
 mod name;
 mod tiff;
+pub mod zip;
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 pub use error::ImageError;
+pub use measure::{Background, ChannelMeasures, Region, automatic_threshold, background, pearson};
 pub use name::EventImageName;
 
 use tiff::{ByteOrder, Layout};

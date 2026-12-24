@@ -2,31 +2,27 @@
 //! the events of a population.
 //!
 //! * **Finding a sample's images.** The images of a recording sit in a
-//!   folder, one TIFF per event, named `<sample>_<8-digit number>.tiff`
-//!   (crate `flowgo-image`). The folder may hold several samples' images;
-//!   the ones used are those whose sample part is the FCS file's name
-//!   without `.fcs`, or ends it (`Sample_001` for `A01-Sample_001.fcs`), or,
-//!   when the folder holds one sample only, that one.
+//!   folder or a zip archive (`image_files.rs`), one TIFF per event, named
+//!   `<sample>_<8-digit number>.tiff` (crate `flowgo-image`). It may hold
+//!   several samples' images; the ones used are those whose sample part is
+//!   the FCS file's name without `.fcs`, or ends it (`Sample_001` for
+//!   `A01-Sample_001.fcs`), or, when it holds one sample only, that one.
 //! * **Event numbers.** Row `r` of the FCS file (counted from 0) is the
 //!   image numbered `r + first`. Whether the A8 counts from 0 or 1 has not
 //!   been checked against a recording, so `first` is read from the folder
 //!   when it can be: an image numbered 0 means 0, an image numbered with
 //!   the sample's event count means 1. Otherwise it is taken as 1 and the
 //!   reply says it was assumed. The caller can set it.
-//! * **Memory.** The folder's index is the sorted event numbers only, kept
-//!   for the last folder read and read again when the folder changes. An
-//!   image is read when it is shown and not kept.
+//! * **Memory.** An image is read when it is shown and not kept.
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
 
 use flowgo_gate::EventMask;
-use flowgo_image::{EventImage, EventImageName};
+use flowgo_image::EventImageName;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
+use crate::image_files;
 use crate::plot::Frame;
 use crate::session::Session;
 
@@ -42,7 +38,7 @@ pub struct ImageListArgs {
     /// The population, or none for every event.
     #[serde(default)]
     pub population: Option<u64>,
-    /// The folder of the sample's images.
+    /// The folder or the zip archive of the sample's images.
     pub folder: PathBuf,
     /// The image number of the file's first event, 0 or 1. Without it, it
     /// is read from the folder where it can be.
@@ -94,110 +90,18 @@ pub struct ImageList {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImageReadArgs {
-    /// The folder of the images.
+    /// The folder or the zip archive of the images.
     pub folder: PathBuf,
     /// The image's file name, as `images.list` gave it.
     pub file: String,
 }
 
-/// The event numbers of one sample's images in a folder.
-#[derive(Debug)]
-struct Index {
-    folder: PathBuf,
-    modified: Option<SystemTime>,
-    /// Sorted event numbers of each sample part found, by sample part.
-    samples: Vec<(String, Vec<u64>)>,
-}
-
-/// The index of the folder read last.
-static LAST: Mutex<Option<Arc<Index>>> = Mutex::new(None);
-
-fn io_error(path: &Path, error: &std::io::Error) -> AppError {
-    AppError::new("io", format!("{} could not be read: {error}", path.display()))
-}
-
-/// The folder's index, from the one kept when the folder has not changed.
-fn index(folder: &Path) -> Result<Arc<Index>, AppError> {
-    let modified = fs::metadata(folder)
-        .map_err(|e| io_error(folder, &e))?
-        .modified()
-        .ok();
-    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(kept) = last.as_ref()
-        && kept.folder == folder
-        && kept.modified.is_some()
-        && kept.modified == modified
-    {
-        return Ok(Arc::clone(kept));
-    }
-    let mut samples: Vec<(String, Vec<u64>)> = Vec::new();
-    for entry in fs::read_dir(folder).map_err(|e| io_error(folder, &e))? {
-        let entry = entry.map_err(|e| io_error(folder, &e))?;
-        let Some(name) = EventImageName::parse(entry.file_name()) else {
-            continue;
-        };
-        match samples.iter_mut().find(|(sample, _)| *sample == name.sample) {
-            Some((_, events)) => events.push(name.event),
-            None => samples.push((name.sample, vec![name.event])),
-        }
-    }
-    for (_, events) in &mut samples {
-        events.sort_unstable();
-        events.dedup();
-    }
-    samples.sort_by(|a, b| a.0.cmp(&b.0));
-    let built = Arc::new(Index {
-        folder: folder.to_path_buf(),
-        modified,
-        samples,
-    });
-    *last = Some(Arc::clone(&built));
-    Ok(built)
-}
-
-/// The sample part of the images that belong to the FCS file `file_name`.
-fn matching<'a>(index: &'a Index, file_name: &str) -> Result<&'a (String, Vec<u64>), AppError> {
-    let stem = file_name
-        .strip_suffix(".fcs")
-        .or_else(|| file_name.strip_suffix(".FCS"))
-        .unwrap_or(file_name);
-    if let Some(exact) = index.samples.iter().find(|(sample, _)| sample == stem) {
-        return Ok(exact);
-    }
-    // The longest sample part that ends the name, after a separator.
-    let ending = index
-        .samples
-        .iter()
-        .filter(|(sample, _)| {
-            stem.strip_suffix(sample.as_str())
-                .is_some_and(|before| before.ends_with(['-', '_', ' ', '.']))
-        })
-        .max_by_key(|(sample, _)| sample.len());
-    if let Some(found) = ending {
-        return Ok(found);
-    }
-    match index.samples.as_slice() {
-        [only] => Ok(only),
-        [] => Err(AppError::not_found(format!(
-            "{} holds no cell images (files named like Sample_00000001.tiff).",
-            index.folder.display()
-        ))),
-        several => Err(AppError::not_found(format!(
-            "{} holds images of {} samples ({}), and none is named like {file_name}.",
-            index.folder.display(),
-            several.len(),
-            several
-                .iter()
-                .take(5)
-                .map(|(sample, _)| sample.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))),
-    }
-}
-
 /// The image number of the first event, and how it was settled.
-fn numbering(asked: Option<u64>, events: &[u64], event_count: u64) -> Result<(u64, &'static str), AppError> {
+pub(crate) fn numbering(
+    asked: Option<u64>,
+    events: &[u64],
+    event_count: u64,
+) -> Result<(u64, &'static str), AppError> {
     match asked {
         Some(first @ (0 | 1)) => Ok((first, "asked")),
         Some(_) => Err(AppError::invalid("Image numbers start at 0 or 1.")),
@@ -217,8 +121,9 @@ impl Session {
             )));
         }
         let sample = self.sampled(arguments.sample)?;
-        let index = index(&arguments.folder)?;
-        let (image_sample, numbers) = matching(&index, &sample.record.name)?;
+        let files = image_files::find(&arguments.folder)?;
+        let images = files.of_sample(&sample.record.name)?;
+        let numbers = &images.events;
         let (mask, event_count) = self.population_mask(&sample, arguments.population, &[])?;
         let (first, how) = numbering(arguments.first, numbers, event_count)?;
 
@@ -235,7 +140,7 @@ impl Session {
                     events.push(ImageEvent {
                         row,
                         file: EventImageName {
-                            sample: image_sample.clone(),
+                            sample: images.sample.clone(),
                             event: row + first,
                         }
                         .file_name(),
@@ -259,10 +164,12 @@ impl Session {
                 event_count
             }
         };
-        let channels = match events.first() {
-            Some(event) => {
-                let path = arguments.folder.join(&event.file);
-                let image = EventImage::open(&path).map_err(|e| image_error(&path, &e))?;
+        let shown = events
+            .first()
+            .and_then(|event| numbers.binary_search(&(event.row + first)).ok());
+        let channels = match shown {
+            Some(position) => {
+                let image = files.reader()?.open(images, position)?;
                 image
                     .channels()
                     .iter()
@@ -278,7 +185,7 @@ impl Session {
             None => Vec::new(),
         };
         Ok(ImageList {
-            image_sample: image_sample.clone(),
+            image_sample: images.sample.clone(),
             images: numbers.len() as u64,
             first,
             numbering: how,
@@ -297,15 +204,22 @@ impl Session {
     /// (null when none is finite). The data is each channel's pixels in
     /// turn, top row first, as little-endian 32-bit floats.
     pub fn image_read(&self, arguments: &ImageReadArgs) -> Result<Frame, AppError> {
-        let name = Path::new(&arguments.file);
-        if name.components().count() != 1 || EventImageName::parse(name).is_none() {
-            return Err(AppError::invalid(format!(
-                "{} is not the name of a cell image.",
-                arguments.file
-            )));
-        }
-        let path = arguments.folder.join(name);
-        let mut image = EventImage::open(&path).map_err(|e| image_error(&path, &e))?;
+        let file = Path::new(&arguments.file);
+        let name = EventImageName::parse(file)
+            .filter(|_| file.components().count() == 1)
+            .ok_or_else(|| {
+                AppError::invalid(format!("{} is not the name of a cell image.", arguments.file))
+            })?;
+        let path = arguments.folder.join(file);
+        let files = image_files::find(&arguments.folder)?;
+        let images = files.named(&name.sample)?;
+        let position = images.events.binary_search(&name.event).map_err(|_| {
+            AppError::new(
+                "image",
+                format!("{} holds no {}.", arguments.folder.display(), arguments.file),
+            )
+        })?;
+        let mut image = files.reader()?.open(images, position)?;
         let count = image.channels().len();
         let mut data = Vec::new();
         let mut channels = Vec::with_capacity(count);
@@ -353,30 +267,6 @@ fn image_error(path: &Path, error: &flowgo_image::ImageError) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn index(samples: &[(&str, &[u64])]) -> Index {
-        Index {
-            folder: PathBuf::from("images"),
-            modified: None,
-            samples: samples
-                .iter()
-                .map(|(name, events)| ((*name).to_owned(), events.to_vec()))
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn matches_the_sample_by_name() {
-        let found = index(&[("Sample_001", &[1]), ("Sample_002", &[1])]);
-        assert_eq!(matching(&found, "A01-Sample_001.fcs").unwrap().0, "Sample_001");
-        assert_eq!(matching(&found, "Sample_002.fcs").unwrap().0, "Sample_002");
-        assert!(matching(&found, "A03-Sample_003.fcs").is_err());
-        // Not a whole part of the name.
-        assert!(matching(&found, "XSample_001.fcs").is_err());
-        let one = index(&[("Anything", &[1])]);
-        assert_eq!(matching(&one, "A01-Sample_001.fcs").unwrap().0, "Anything");
-        assert!(matching(&index(&[]), "A01.fcs").is_err());
-    }
 
     #[test]
     fn reads_the_numbering_from_the_folder() {

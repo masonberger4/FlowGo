@@ -72,6 +72,21 @@
   color: var(--text-soft);
 }
 
+.cells-choose {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: center;
+  gap: 12px;
+  margin: auto;
+}
+
+.cells-choose p {
+  flex-basis: 100%;
+  margin: 0;
+  text-align: center;
+}
+
 .cell-card {
   margin: 0;
   padding: 6px;
@@ -112,4 +127,61 @@
 
 .cells-spacer {
   flex: 1;
+}
+
+/* The measuring part (CellMeasure.tsx). */
+.cm-panel {
+  max-height: 45%;
+  overflow: auto;
+  flex: none;
+  padding: 10px 20px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.cm-note {
+  margin: 0 0 8px;
+  color: var(--text-soft);
+}
+
+.cm-stop {
+  color: var(--danger);
+}
+
+.cm-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.cm-row label,
+.cm-checks label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cm-row input[type="number"] {
+  width: 140px;
+}
+
+.cm-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 8px 0;
+  padding: 0;
+  border: 0;
+}
+
+.cm-checks legend {
+  float: left;
+  width: 96px;
+  padding: 0;
+  color: var(--text-soft);
+}
+
+.cm-soft {
+  color: var(--text-soft);
 }

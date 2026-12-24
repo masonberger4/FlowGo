@@ -59,6 +59,8 @@ pub mod flowjo;
 mod gate_marks;
 pub mod gating;
 pub mod groups;
+mod image_files;
+pub mod image_measure;
 pub mod images;
 pub mod keywords;
 pub mod kinetics;
