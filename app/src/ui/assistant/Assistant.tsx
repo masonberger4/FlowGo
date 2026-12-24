@@ -90,6 +90,7 @@ const STEP_NAMES: Record<string, string> = {
   redo: "Redid a step",
   export_table: "Exported a table",
   export_layout: "Exported a layout",
+  export_heat_map: "Saved a heat map as a picture",
   save_flowjo_workspace: "Saved a FlowJo workspace",
 };
 

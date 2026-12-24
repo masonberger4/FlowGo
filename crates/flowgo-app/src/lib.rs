@@ -26,6 +26,7 @@
 //! * [`groups`]: named sample groups, their rules and their gates.
 //! * [`layout`]: layouts, pages of plots and overlays, and their PNG export.
 //! * [`plate`]: plate heat maps, one statistic of one population per well.
+//! * [`plate_picture`]: a heat map written as a picture file (`plate.export`).
 //! * [`picture`]: a plot with its gates as a PNG (`plot.picture`).
 //! * [`flowjo`]: opening a FlowJo workspace and saving one for FlowJo.
 //! * [`comp`]: a compensation or unmixing matrix from control samples.
@@ -75,6 +76,7 @@ pub mod math_proliferation;
 pub mod math_qfacs;
 pub mod picture;
 pub mod plate;
+pub mod plate_picture;
 pub mod plot;
 pub mod proliferation;
 pub mod qfacs;

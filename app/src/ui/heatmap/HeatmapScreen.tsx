@@ -94,6 +94,11 @@ export function HeatmapScreen() {
 
   const what = `${stat.label}${stat.parameter && state.parameter ? ` of ${state.parameter}` : ""}`;
   const where = state.path.length === 0 ? "All events" : state.path.join(" / ");
+  const savePicture = () => {
+    // "Plate Plate_1" reads as a slip, so a plate already named so keeps its own name.
+    const title = !source || source.key === "all" ? null : source.label.replace(/^Plate (?=plate)/i, "");
+    void heat.savePicture([title ?? "Heat map", what, ...state.path.slice(-1)].join(" "), title);
+  };
   const problems = reply?.cells.filter((cell) => cell.problem !== undefined).length ?? 0;
 
   return (
@@ -154,10 +159,20 @@ export function HeatmapScreen() {
             </select>
           </label>
         )}
-        <div className="heat-space" />
-        <button type="button" className="button" disabled={!reply || reply.cells.length === 0} onClick={copy}>
-          Copy plate
-        </button>
+        <div className="heat-actions">
+          <button type="button" className="button" disabled={!reply || reply.cells.length === 0} onClick={copy}>
+            Copy plate
+          </button>
+          <button
+            type="button"
+            className="button primary"
+            title="Save the plate as a PNG, JPEG, SVG, PDF or PowerPoint file, on white"
+            disabled={state.loading || low === null}
+            onClick={savePicture}
+          >
+            Save picture…
+          </button>
+        </div>
       </header>
 
       {state.problem !== null ? (

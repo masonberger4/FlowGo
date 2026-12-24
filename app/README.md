@@ -275,7 +275,9 @@ The engine does the work in one command, `plate.heatmap` (`crates/flowgo-app/src
 
 Colours run between the smallest and largest value on the plate, on the plots' own ramp unless another scheme is chosen under **Colors** beside the scale (`src/ui/heatmap/schemes.ts`: single hues, Viridis, Magma, and blue to red through a neutral middle; **Reverse** turns a scheme round). The choice is remembered on the computer, not in the workspace. A click shows a well's value, a double click opens its sample, and **Copy plate** puts the grid on the clipboard as a table. Files: `src/state/heatmap.ts`, `src/ui/heatmap/`, `src/styles/heatmap.css`; tests `tests/plate.test.ts`, `tests/heatSchemes.test.ts`, `e2e/heatmap.spec.ts` and `crates/flowgo-app/tests/plate.rs`.
 
-Not built: a colour scale with chosen ends or a logarithm, saving a heat map in the workspace, exporting it as a picture, and FlowJo's own heat map settings from a `.wsp`.
+**Save picture…** writes the plate to a PNG, JPEG, SVG, PDF or PowerPoint file with the colours chosen, through `plate.export` (`crates/flowgo-app/src/plate_picture.rs`). The page is always white, with the light theme's colours.
+
+Not built: a colour scale with chosen ends or a logarithm, saving a heat map in the workspace, and FlowJo's own heat map settings from a `.wsp`.
 
 ## Compensation and unmixing
 

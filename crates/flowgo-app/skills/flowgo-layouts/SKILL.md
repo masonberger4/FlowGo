@@ -23,7 +23,8 @@ Use this when the person wants plots on a page, histograms laid over each other,
 1. Pick the samples of one plate, as above.
 2. Call `heat_map` with PICK, `stat`, `population`, and `parameter` when the statistic is of a stain. Common ones: `stat: "freq_parent"` for a percentage, `stat: "median"` with `parameter: "PE"` for a stain.
 3. Report `lowest`, `highest` and what the person asked about, with their wells. A null is an empty well or one without a value: `problems` says why. If `left_out_same_well` is there, more than one plate was picked: pick one and call it again.
-4. Tell the person that the same map is in FlowGo under Analyze, Heat map, in color. FlowGo does not write a heat map to a file yet.
+4. Tell the person that the same map is in FlowGo under Analyze, Heat map, in color.
+5. To save it as a picture, ask for the path unless the person gave one, and call `export_heat_map` with the same PICK, `stat`, `population` and `parameter`, and `path`, a full path ending in `.png`, `.pdf`, `.svg`, `.jpg` or `.pptx`. Tell the person what `warnings` says. Give `colors` only when the person asks for other colors.
 
 ## Do not
 

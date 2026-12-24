@@ -6,6 +6,7 @@ import { errorMessage, type PopulationRow, type ScaleRow, type StatName, type Tr
 import { heatStat, type HeatReply } from "../ui/heatmap/plate";
 import { readHeatColours, type HeatColours } from "../ui/heatmap/schemes";
 
+import { EXPORT_FORMATS, type ExportFormat, type ExportReport } from "./layouts";
 import type { Store } from "./store";
 
 export interface HeatmapState {
@@ -68,6 +69,9 @@ const START: HeatmapState = {
   reversed: false,
 };
 
+/** A name without the characters Windows refuses in a file's name. */
+const fileName = (name: string): string => name.replace(/[<>:"/\\|?*]+/g, "-");
+
 /** How many samples are looked through for one that has populations. */
 const TREES_TRIED = 8;
 
@@ -128,6 +132,39 @@ export class HeatmapStore {
     this.set(colours);
     remember({ scheme: this.state.scheme, reversed: this.state.reversed });
   };
+
+  /**
+   * Asks where to save and writes the plate there as a picture, with the
+   * colours chosen. The kind of file is chosen in the save box. `title` is
+   * the line above the plate and `name` the file's suggested name.
+   */
+  async savePicture(name: string, title: string | null): Promise<void> {
+    const { path, stat, parameter, scheme, reversed } = this.state;
+    const samples = [...this.samples];
+    const formats = Object.keys(EXPORT_FORMATS) as ExportFormat[];
+    const file = await this.main.host.pickSavePath({
+      title: "Save the heat map as a picture",
+      defaultName: `${fileName(name)}.png`,
+      filters: formats.map((format) => ({
+        name: EXPORT_FORMATS[format].filter,
+        extensions: format === "jpg" ? ["jpg", "jpeg"] : [format],
+      })),
+    });
+    if (file === null) return;
+    await this.main.perform("Saving the heat map", async () => {
+      const report = await this.main.host.call<ExportReport>("plate.export", {
+        samples,
+        path,
+        stat,
+        ...(heatStat(stat).parameter ? { parameter } : {}),
+        file,
+        colors: scheme,
+        reversed,
+        ...(title === null ? {} : { title }),
+      });
+      this.main.toast("info", "Saved the heat map as a picture.", [report.path, ...report.warnings]);
+    });
+  }
 
   /** A parameter worth starting on: the first with a marker, or else the first. */
   private firstMarker(): string | null {

@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { writeSyntheticFcs } from "./synthetic";
@@ -105,6 +105,22 @@ test("a plate is coloured by a statistic of a population, well by well", async (
   await expect(plate).toHaveAttribute("aria-busy", "false");
   await expect(plate).toHaveAccessibleName("Median of R670-A, Cells");
   await expect(well(page, "A2")).not.toHaveAccessibleName("A2: –");
+
+  // Saved as a picture, in the format of the file's name.
+  page.once("dialog", (dialog) => {
+    expect(dialog.defaultValue()).toBe("Heat map Median of R670-A Cells.png");
+    void dialog.accept(join(folder, "Heat.png"));
+  });
+  await page.getByRole("button", { name: "Save picture…" }).click();
+  const toast = page.locator(".toast", { hasText: "Saved the heat map as a picture." });
+  await toast.getByText("Details").click();
+  await expect(toast).toContainText("1 well has no value.");
+  expect(readFileSync(join(folder, "Heat.png")).subarray(1, 4).toString("latin1")).toBe("PNG");
+  page.once("dialog", (dialog) => void dialog.accept(join(folder, "Heat.svg")));
+  await page.getByRole("button", { name: "Save picture…" }).click();
+  await expect.poll(() => existsSync(join(folder, "Heat.svg"))).toBe(true);
+  // The wells wear the colours chosen on the screen: Viridis ends in yellow.
+  expect(readFileSync(join(folder, "Heat.svg"), "utf8")).toContain("#fde725");
 
   // A click shows the well; a double click opens its sample.
   await well(page, "B1").click();

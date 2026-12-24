@@ -356,6 +356,16 @@ fn extent(scene: &Scene) -> Option<[f64; 4]> {
                 let [width, height] = text_box_size(&text.text, text.size, text.width, text.height);
                 [text.x, text.y, text.x + width, text.y + height]
             }
+            SceneItem::Shape(shape) => [shape.x, shape.y, shape.x + shape.width, shape.y + shape.height],
+            SceneItem::Label(label) => {
+                let left = label.x - label.anchor * label.room;
+                [
+                    left,
+                    label.y - label.size,
+                    left + label.room,
+                    label.y + label.size * 0.3,
+                ]
+            }
         };
         bounds = Some(match bounds {
             Some([l, t, r, b]) => [l.min(left), t.min(top), r.max(right), b.max(bottom)],
@@ -382,10 +392,20 @@ fn moved(items: Vec<SceneItem>, dx: f64, dy: f64) -> impl Iterator<Item = SceneI
             text.y += dy;
             SceneItem::Text(text)
         }
+        SceneItem::Shape(mut shape) => {
+            shape.x += dx;
+            shape.y += dy;
+            SceneItem::Shape(shape)
+        }
+        SceneItem::Label(mut label) => {
+            label.x += dx;
+            label.y += dy;
+            SceneItem::Label(label)
+        }
     })
 }
 
-fn checked_dpi(dpi: Option<f64>) -> Result<f64, AppError> {
+pub(crate) fn checked_dpi(dpi: Option<f64>) -> Result<f64, AppError> {
     let dpi = dpi.unwrap_or(EXPORT_DPI);
     if dpi.is_finite() && DPI_RANGE.contains(&dpi) {
         Ok(dpi)
@@ -398,7 +418,7 @@ fn checked_dpi(dpi: Option<f64>) -> Result<f64, AppError> {
     }
 }
 
-fn checked_path(path: &Path) -> Result<(PathBuf, ExportFormat), AppError> {
+pub(crate) fn checked_path(path: &Path) -> Result<(PathBuf, ExportFormat), AppError> {
     let mut path = path.to_path_buf();
     if path.as_os_str().is_empty() {
         return Err(AppError::invalid("The image needs a file name."));
@@ -418,7 +438,7 @@ fn checked_path(path: &Path) -> Result<(PathBuf, ExportFormat), AppError> {
         "pptx" => ExportFormat::Pptx,
         _ => {
             return Err(AppError::invalid(format!(
-                "FlowGo exports a layout as .png, .jpg, .svg, .pdf or .pptx, not .{extension}."
+                "FlowGo writes pictures as .png, .jpg, .svg, .pdf or .pptx, not .{extension}."
             )));
         }
     };
@@ -474,7 +494,7 @@ fn points(scene: &Scene) -> (u32, u32) {
 
 /// Writes a scene to a file of `format` and gives its width and height
 /// (pixels, or points for a vector file) and the file's size.
-fn write_image(
+pub(crate) fn write_image(
     scene: &Scene,
     dpi: f64,
     format: ExportFormat,

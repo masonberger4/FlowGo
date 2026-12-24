@@ -579,7 +579,7 @@ fn gates_on(session: &Session, id: u64, sample: Option<u64>) -> Vec<Vec<(String,
         .iter()
         .filter_map(|item| match item {
             flowgo_layout::SceneItem::Plot(plot) => Some(plot),
-            flowgo_layout::SceneItem::Text(_) => None,
+            _ => None,
         })
         .map(|plot| {
             plot.outlines

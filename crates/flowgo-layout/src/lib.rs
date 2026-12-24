@@ -43,6 +43,7 @@ pub use model::{
 };
 pub use render::{Options, RenderError, Rendered, render_png, text_box_size};
 pub use scene::{
-    AxisScene, Body, LayerScene, OutlineScene, PlotScene, Scene, SceneItem, ShareScene, TextScene, TickScene,
+    AxisScene, Body, LabelScene, LayerScene, OutlineScene, PlotScene, Scene, SceneItem, Shape, ShapeScene,
+    ShareScene, TextScene, TickScene,
 };
 pub use vector::{PdfWriter, render_pdf, render_svg};
