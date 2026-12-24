@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::gate_report;
 use crate::error::AppError;
+use crate::gate_copies::{CopyGatesTo, SyncGates, Via};
 use crate::gating::GateReport;
 use crate::sample::{SAMPLE_KIND, SampleRecord};
 use crate::session::{Open, Session, WorkspaceState, run};
@@ -190,16 +191,19 @@ pub(crate) fn sync_commands(open: &Open, sample: u64) -> Result<Vec<Box<dyn Comm
         }
         let from = sample.to_string();
         let own = own_populations(open.model.tree(&from), open.model.tree(&tree_key(id)));
-        commands.push(Box::new(SyncTree {
-            from,
-            own,
-            group: tree_key(id),
-            to: group
-                .members(&open.samples)
-                .into_iter()
-                .filter(|member| *member != sample)
-                .map(|member| member.to_string())
-                .collect(),
+        commands.push(Box::new(SyncGates {
+            sync: SyncTree {
+                from,
+                own,
+                group: tree_key(id),
+                to: group
+                    .members(&open.samples)
+                    .into_iter()
+                    .filter(|member| *member != sample)
+                    .map(|member| member.to_string())
+                    .collect(),
+            },
+            name: group.name,
         }));
     }
     Ok(commands)
@@ -482,17 +486,20 @@ impl Command for JoinLiveGroups {
                 }
             }
         }
-        for (id, _, joined) in groups {
+        for (id, record, joined) in groups {
             if joined.is_empty() {
                 continue;
             }
             // Added next to what the sample has: a sample that fits two
             // groups gets the gates of both.
-            let copy = CopyTree {
-                from: format!("group:{id}"),
-                to: joined,
-                replace: false,
-                scales: true,
+            let copy = CopyGatesTo {
+                copy: CopyTree {
+                    from: format!("group:{id}"),
+                    to: joined,
+                    replace: false,
+                    scales: true,
+                },
+                via: Via::Joined { group: record.name },
             };
             copy.apply(edit)?;
         }
@@ -780,11 +787,16 @@ impl Session {
         // own label would count the group's tree as a sample.
         let batch = Batch::new(
             format!("Apply gates to group {}", record.name),
-            vec![Box::new(CopyTree {
-                from,
-                to,
-                replace: true,
-                scales: true,
+            vec![Box::new(CopyGatesTo {
+                copy: CopyTree {
+                    from,
+                    to,
+                    replace: true,
+                    scales: true,
+                },
+                via: Via::Group {
+                    group: record.name.clone(),
+                },
             })],
         );
         let step = run(open, |file| file.execute(&batch))?;

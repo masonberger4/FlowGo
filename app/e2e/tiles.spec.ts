@@ -282,8 +282,25 @@ test("a moved gate is offered to the other wells, and marks the one it left behi
   const percent = (name: RegExp) => page.getByRole("option", { name }).locator(".col-percent");
   await expect(percent(/A01-made/)).toHaveClass(/odd/);
   await expect(percent(/B02-made/)).not.toHaveClass(/odd/);
+  // The mark says why, and the rest of the plate is there to compare.
+  await expect(percent(/A01-made/)).toHaveAttribute("title", /points from the median of its plate/);
+  await page.getByRole("option", { name: /A01-made/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Why Cells is marked" }).click();
+  const math = page.getByRole("dialog", { name: "The math" });
+  await expect(math.locator('[data-math="result"]')).toHaveText("marked as far from the plate");
+  // H12 has no gates, so it is not among them.
+  await expect(math.getByRole("table", { name: "The samples compared" }).locator("tbody tr")).toHaveCount(95);
+  await math.getByRole("button", { name: "Close the math" }).click();
   await offer.getByRole("button", { name: /^Apply to (plate|all)$/ }).click();
   await expect(page.getByText(/Applied these gates to 95/)).toBeVisible();
   await expect(offer).toHaveCount(0);
   await expect(percent(/A01-made/)).not.toHaveClass(/odd/);
+
+  // On another well the gate says that it is a copy, and of which one.
+  await page.getByRole("option", { name: /B02-made/ }).click();
+  await page.getByRole("treeitem", { name: /Cells/ }).first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Why the gate is here" }).click();
+  await expect(math).toContainText("whose gates were applied to this sample");
+  await expect(math).toContainText("no record of a rule");
+  await math.getByRole("button", { name: "Close the math" }).click();
 });

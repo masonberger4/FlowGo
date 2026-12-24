@@ -23,7 +23,10 @@ Click a number to open its math. Built for every statistic wherever it is shown,
 - `ScaleRow.calculated` tells the interface which parameters have math for one event. Results of t-SNE, UMAP and FlowSOM have none.
 
 ## An automatic gate (`math.gate`, auto_record.rs)
-Why the gate is where it is, in the same window: auto-gate-record.md.
+Why the gate is where it is, also for a copied one, in the same window: auto-gate-record.md.
+
+## A sample far from its plate (`math.far`, plate_far.rs)
+Why the sample list marks it: app-panels.md. Its result is words, not a number.
 
 ## qFACS (`math.qfacs`, math_qfacs.rs)
 See app-qfacs.md.
@@ -60,6 +63,6 @@ See platforms.md.
 - `Work` keeps a copy of the population's values for the length of the call, 8 bytes per event.
 
 ## Not built
-The per-cell autofluorescence fit (no screen uses it), the curves' points on the qFACS charts, an agent tool for qFACS or LEGENDplex math (the agent cannot run them) or the platforms, how far a sample must be from its plate to be marked in the sample list, and the picked population's percent on a plate well's tooltip.
+The per-cell autofluorescence fit (no screen uses it), the curves' points on the qFACS charts, an agent tool for qFACS or LEGENDplex math (the agent cannot run them) or the platforms, an agent tool for `math.far` (its table of a whole plate is too long for a reply), and the picked population's percent on a plate well's tooltip.
 
 Tests: crates/flowgo-app/tests/math.rs (each number against its math, each input against what it opens to), flowgo-gate/src/work.rs (redone from the shown numbers alone), flowgo-comp/src/work.rs, math_qfacs.rs and math_legendplex.rs (every number of a made-up plate, with its steps redone from their text by `math::testing::check`, which a new kind can use), math_fit.rs (the same for the three platforms), app/e2e/math.spec.ts, compare.spec.ts, qfacs.spec.ts and legendplex.spec.ts.

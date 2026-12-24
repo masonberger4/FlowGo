@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { groupStore, useGroupState } from "../state/groups";
 import { keywordsStore } from "../state/keywords";
 import { mathStore } from "../state/math";
-import { useShares } from "../state/shares";
+import { farText, useShares } from "../state/shares";
 import { useAppState, useStore } from "../state/store";
 import { applyTargets, formatCount, formatPercent } from "./gateTree";
 import { type GroupsForm, GroupsPanel } from "./groups/GroupsPanel";
@@ -139,6 +139,11 @@ export function SampleList() {
     }
   };
 
+  const farTitle = (id: number): string | undefined => {
+    const far = odd.get(id);
+    return far === undefined ? undefined : `${picked} is ${farText(far)}. Right-click to see why it is marked.`;
+  };
+
   const menuItems = (): PopupItem[] => {
     const sample = samples.find((row) => row.id === focus);
     if (sample === undefined) return [];
@@ -146,6 +151,7 @@ export function SampleList() {
     const gated = tree !== null && tree.sample === sample.id && tree.populations.length > 0;
     const many = selected.size > 1 ? `${selected.size.toLocaleString("en-US")} samples` : null;
     const share = shares.get(sample.id);
+    const far = odd.has(sample.id);
     const math = (stat: string) => () =>
       mathStore(store).show({ command: "math.heatmap", args: { sample: sample.id, path, stat } });
     return [
@@ -178,6 +184,14 @@ export function SampleList() {
               ],
             },
           ]),
+      ...(far
+        ? [
+            {
+              label: `Why ${picked} is marked`,
+              run: () => mathStore(store).show({ command: "math.far", args: { sample: sample.id, path } }),
+            },
+          ]
+        : []),
       {
         label: "Show in folder",
         hint: sample.missing ? "File not found" : undefined,
@@ -290,7 +304,7 @@ export function SampleList() {
                   <>
                     <span
                       className={`col-percent tabular${odd.has(row.id) ? " odd" : ""}`}
-                      title={odd.has(row.id) ? `${picked} is far from the rest of the plate here` : undefined}
+                      title={farTitle(row.id)}
                     >
                       {odd.has(row.id) && <WarningIcon />}
                       {formatPercent(shares.get(row.id)?.percent)}

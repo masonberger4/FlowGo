@@ -6,7 +6,7 @@
 
 ## Percent and count in the sample list (PR 84)
 - With a population picked, SampleList.tsx shows its percent of parent and count for every sample in place of the events. app/src/state/shares.ts (`SharesStore`) asks `plate.heatmap` for both, eight samples at a time, again after every workspace revision.
-- `oddSamples` marks a sample more than 3.5 robust standard deviations (median absolute deviation) and more than 2 percentage points from the median of the samples with its plate and parameters, at least five of them. The limits are Claude's choice.
+- The engine's `plate.far` (crates/flowgo-app/src/plate_far.rs) is handed those percents and marks a sample more than 3.5 robust standard deviations (median absolute deviation) and more than 2 percentage points from the median of the samples with its plate and parameters, at least five of them. The limits are Claude's choice. "Why … is marked" on a right-click opens `math.far`, which reads the plate's percents again and gives each step from the same code.
 - A sample without the population shows a dash and sorts last both ways.
 
 ## Offer to apply a moved gate (PR 84)

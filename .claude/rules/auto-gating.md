@@ -8,6 +8,7 @@ paths:
   - "crates/flowgo-app/src/auto_beads.rs"
   - "crates/flowgo-app/src/auto.rs"
   - "crates/flowgo-app/src/auto_record.rs"
+  - "crates/flowgo-app/src/gate_copies.rs"
   - "crates/flowgo-app/src/plate.rs"
   - "crates/flowgo-app/src/groups.rs"
   - "app/src/plot/AutoPlate.tsx"
@@ -22,7 +23,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 
 - `auto-gating.md`: auto gating
 - `single-cells-gate.md`: the single cells gate and doublets
-- `auto-gate-record.md`: the rule kept with each automatic gate
+- `auto-gate-record.md`: the rule kept with each automatic gate, and where a copied one came from
 - `qfacs-bead-gates.md`: the gates on the peaks of a qFACS bead tube
 - `live-gate.md`: the live gate on a viability dye
 - `live-gate-size.md`: what cell size adds to its marks

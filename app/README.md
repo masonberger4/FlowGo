@@ -153,7 +153,12 @@ and both columns sort. `src/state/shares.ts` asks the engine for them
 and with an orange frame in All wells, when its percent is more than 3.5
 robust standard deviations (from the median absolute deviation) and more than
 2 percentage points from the median of the samples with its plate and
-parameters, of which there must be at least five.
+parameters, of which there must be at least five. The engine decides
+(`plate.far`); right-clicking a marked sample shows why, step by step.
+
+A gate that was placed automatically, or copied from another sample, a group
+or a template, has "Why the gate is here" in its right-click menu: the rule
+that placed it and, for a copy, where it came from.
 
 After a gate is moved, the line under the plot says that it changed on this
 sample only and offers to apply the sample's gates to its plate or to other

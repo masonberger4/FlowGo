@@ -29,6 +29,7 @@ use crate::derived::{self, SampleDerived};
 use crate::embed::{self, OutputRecord, SampleEmbedding};
 use crate::error::AppError;
 use crate::fit::{self, FitKind};
+use crate::gate_copies::{CopyGatesTo, Via, is_copy};
 use crate::gating::{
     GateReport, GateSpec, PopulationRow, ScaleRow, ScaleSpec, StatSpec, TreeReply, reshaped, rule_kind,
     rule_operands,
@@ -961,17 +962,19 @@ impl Session {
             }
         };
         let count = |id: PopulationId| evaluation.as_ref().and_then(|held| held.count(id));
-        let automatic: Vec<PopulationId> = {
+        let (mut automatic, mut copied) = (Vec::new(), Vec::new());
+        {
             let guard = self.lock();
             let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
-            let mut found = Vec::new();
             for (id, _) in def.populations() {
                 if is_auto(&open.file, &sample.key, id)? {
-                    found.push(id);
+                    automatic.push(id);
+                }
+                if is_copy(&open.file, &sample.key, id)? {
+                    copied.push(id);
                 }
             }
-            found
-        };
+        }
         for (id, stored) in def.populations() {
             let rule = stored.rule.on(|name| sample.position(name));
             let gate = match &rule {
@@ -996,6 +999,7 @@ impl Session {
                 of_total: percent(count(id), Some(sample.record.events)),
                 problem: sample.resolved.unresolved.get(&id).map(|why| sample.explain(why)),
                 auto: automatic.contains(&id),
+                copied: copied.contains(&id),
             });
         }
         Ok(reply)
@@ -1285,11 +1289,14 @@ impl Session {
                 format!("{others} samples")
             }
         );
-        let command = CopyTree {
-            from: arguments.from.to_string(),
-            to,
-            replace: !arguments.keep,
-            scales: true,
+        let command = CopyGatesTo {
+            copy: CopyTree {
+                from: arguments.from.to_string(),
+                to,
+                replace: !arguments.keep,
+                scales: true,
+            },
+            via: Via::Applied,
         };
         execute(open, vec![Box::new(command)], label, None)
     }

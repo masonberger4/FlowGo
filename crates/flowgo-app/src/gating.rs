@@ -507,6 +507,10 @@ pub struct PopulationRow {
     /// it is where it is.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
+    /// True when it was copied here from another sample, a group or a
+    /// template: `math.gate` says from where, and the rule behind it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub copied: bool,
 }
 
 /// A sample's gating tree with its counts.

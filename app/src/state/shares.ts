@@ -4,8 +4,8 @@
 // main store.
 
 import { useSyncExternalStore } from "react";
-import type { SampleRow } from "../engine/types";
 import type { HeatReply } from "../ui/heatmap/plate";
+import { formatPercent } from "../ui/gateTree";
 import type { Store } from "./store";
 import { pathOf } from "./tree";
 
@@ -15,56 +15,24 @@ export interface Share {
   count: number | null;
 }
 
+/** A sample far from its plate, as `plate.far` answers (crates/flowgo-app/src/plate_far.rs). */
+export interface Far {
+  sample: number;
+  /** The median percent of its plate. */
+  usual: number;
+  /** How many percentage points from it are still usual. */
+  limit: number;
+}
+
 export interface SharesState {
   /** The population, by its names from the top of the tree. Null when none is picked. */
   path: string[] | null;
   shares: ReadonlyMap<number, Share>;
-  /** The samples whose percent is far from the others of their plate. */
-  odd: ReadonlySet<number>;
+  /** The samples whose percent is far from the others of their plate, which the engine decides. */
+  odd: ReadonlyMap<number, Far>;
 }
 
-const NONE: SharesState = { path: null, shares: new Map(), odd: new Set() };
-
-/** Fewer samples than this do not show what is usual. */
-const ENOUGH = 5;
-/** How many robust standard deviations from the median is far. */
-const FAR = 3.5;
-/** Percentage points that are never far, however alike the others are. */
-const NEAR = 2;
-
-function median(values: readonly number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = sorted.length >> 1;
-  const high = sorted[middle] ?? 0;
-  return sorted.length % 2 === 1 ? high : ((sorted[middle - 1] ?? 0) + high) / 2;
-}
-
-/**
- * The samples whose percent is far from the median of their plate and
- * panel. How far the others spread is measured by the median distance from
- * that median, which a few bad wells do not move.
- */
-export function oddSamples(samples: readonly SampleRow[], shares: ReadonlyMap<number, Share>): Set<number> {
-  const plates = new Map<string, { id: number; percent: number }[]>();
-  for (const sample of samples) {
-    const percent = shares.get(sample.id)?.percent ?? null;
-    if (percent === null) continue;
-    const key = JSON.stringify([sample.plate, sample.panel]);
-    const plate = plates.get(key);
-    if (plate === undefined) plates.set(key, [{ id: sample.id, percent }]);
-    else plate.push({ id: sample.id, percent });
-  }
-  const odd = new Set<number>();
-  for (const plate of plates.values()) {
-    if (plate.length < ENOUGH) continue;
-    const usual = median(plate.map((row) => row.percent));
-    // 1.4826 makes the median distance a standard deviation for normal data.
-    const spread = 1.4826 * median(plate.map((row) => Math.abs(row.percent - usual)));
-    const limit = Math.max(FAR * spread, NEAR);
-    for (const row of plate) if (Math.abs(row.percent - usual) > limit) odd.add(row.id);
-  }
-  return odd;
-}
+const NONE: SharesState = { path: null, shares: new Map(), odd: new Map() };
 
 /** Samples asked for at a time, so that the engine is free for the plot in between. */
 const AT_ONCE = 8;
@@ -130,11 +98,19 @@ export class SharesStore {
       this.set({ ...this.state, shares: new Map([...this.state.shares, ...fresh]) });
     }
     // Only a whole plate shows what is far from it.
-    this.set({ path, shares: fresh, odd: oddSamples(samples, fresh) });
+    const percents = [...fresh].map(([id, share]) => [id, share.percent]);
+    const far = await this.main.host.call<Far[]>("plate.far", { shares: percents }).catch(() => []);
+    if (asked !== this.asked) return;
+    this.set({ path, shares: fresh, odd: new Map(far.map((row) => [row.sample, row])) });
   }
 }
 
 let current: SharesStore | null = null;
+
+/** Why a sample is marked, in a line for a tooltip. The menu's math has the rest. */
+export function farText(far: Far): string {
+  return `more than ${formatPercent(far.limit)} points from the median of its plate, ${formatPercent(far.usual)}%`;
+}
 
 /** The store of the picked population's shares, made on first use from the main store. */
 export function sharesStore(main: Store): SharesStore {

@@ -340,7 +340,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "explain_gate",
             command: "math.gate",
-            description: "Why an automatic gate is where it is: the rule and settings that placed it, what it was fitted to, why it was marked for a look, and whether it was changed since. Only for populations with auto true in gating_tree. Use it instead of guessing the reason.",
+            description: "Why an automatic or copied gate is where it is: the rule and settings that placed it, what it was fitted to, why it was marked for a look, whether it was changed since, and for a copy the sample, group or template it came from. Only for populations with auto or copied true in gating_tree. Use it instead of guessing the reason.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(
