@@ -335,6 +335,22 @@
   border-radius: 50%;
 }
 
+.qfacs-well-math {
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+
+.qfacs-well-math:hover,
+.qfacs-well-math:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
 .qfacs-well.flagged {
   border-color: var(--comp-caution);
   border-width: 2px;

@@ -1,12 +1,15 @@
-//! The math behind one event's compensated or unmixed value (`math.event`):
-//! the event's detector values, the matrix and what the solve gives.
+//! The math behind one event's value of a parameter FlowGo calculates
+//! (`math.event`). For a compensated or unmixed one that is the event's
+//! detector values, the matrix and what the solve gives; for a derived one,
+//! the values its formula names and each operation.
 //!
-//! A population's median cannot be worked out from its detectors' medians,
-//! so the math of an unmixed parameter is that of one event, and a
-//! statistic of one opens to the event it was read from.
+//! A population's median cannot be worked out from the medians of what went
+//! in, so the math of such a parameter is that of one event, and a statistic
+//! of one opens to the event it was read from.
 
 use std::path::Path;
 
+use flowgo_analysis::WorkedStep;
 use flowgo_comp::{EventWork, SpilloverMatrix, Unmixer};
 use flowgo_fcs::FcsFile;
 use flowgo_fcs::scale::flowjo_value;
@@ -14,11 +17,12 @@ use flowgo_gate::{EventMask, EventSource, PopulationId, StatWork, Work};
 use serde_json::json;
 
 use crate::analysis::Sampled;
+use crate::derived::SampleDerived;
 use crate::error::AppError;
 use crate::gating::StatSpec;
 use crate::math::{
-    EventMathArgs, Math, MathEvent, MathRow, MathTable, Open, arg, called, input, num, place,
-    population_name, step,
+    EventMathArgs, Math, MathEvent, MathInput, MathRow, MathStep, MathTable, Open, arg, called, input, num,
+    place, population_name, step,
 };
 use crate::plot;
 use crate::session::Session;
@@ -259,8 +263,128 @@ fn write(
     math
 }
 
+/// The math of one event's value of a result of the sample's matrix. The
+/// detectors' values are read from the file, as the unmixing does.
+fn unmixed_event(
+    sample: &Sampled,
+    matrix: Option<&SpilloverMatrix>,
+    parameter: usize,
+    event: u64,
+    open: impl Fn(usize) -> Open,
+) -> Result<Math, AppError> {
+    let (Some(unmixer), Some(matrix)) = (sample.unmixer.as_ref(), matrix) else {
+        return Err(AppError::internal("The sample's matrix is not there."));
+    };
+    let output = parameter - sample.file_parameters();
+    let path = Path::new(&sample.record.path);
+    let fcs = |e| AppError::fcs(path, &e);
+    let file = FcsFile::open(path).map_err(fcs)?;
+    let mut reader = file.events_in(event..event + 1, 1).map_err(fcs)?;
+    let block = reader
+        .next_block()
+        .map_err(fcs)?
+        .ok_or_else(|| AppError::internal("The event could not be read."))?;
+    let raw = unmixer
+        .inputs()
+        .iter()
+        .map(|input| block.value(0, *input))
+        .collect::<Result<Vec<f64>, _>>()
+        .map_err(fcs)?;
+    let work = unmixer
+        .work(matrix, output, &raw)
+        .map_err(|e| AppError::internal(format!("The matrix could not be worked through: {e}.")))?;
+    Ok(write(sample, matrix, unmixer, output, &work, |other| {
+        open(sample.file_parameters() + other)
+    }))
+}
+
+/// A number of a formula, or what stands in its place.
+fn shown(value: f64) -> String {
+    if value.is_nan() {
+        "not a number".into()
+    } else if value.is_infinite() {
+        if value > 0.0 { "infinity" } else { "-infinity" }.into()
+    } else {
+        num(value)
+    }
+}
+
+/// One operation of a formula with its numbers filled in.
+fn written_out(step: &WorkedStep) -> String {
+    let inside = |value: f64| {
+        let text = shown(value);
+        if text.starts_with('-') {
+            format!("({text})")
+        } else {
+            text
+        }
+    };
+    match step.values[..] {
+        [x, y] if !step.function => format!("{} {} {}", inside(x), step.sign, inside(y)),
+        [x] if !step.function => format!("{}({})", step.sign, shown(x)),
+        _ => {
+            let values: Vec<String> = step.values.iter().map(|value| shown(*value)).collect();
+            format!("{}({})", step.sign, values.join(", "))
+        }
+    }
+}
+
+/// Puts the working of one event's derived value into words. `values` are
+/// the event's values of the formula's inputs.
+fn write_derived(
+    sample: &Sampled,
+    derived: &SampleDerived,
+    values: &[f64],
+    open: impl Fn(usize) -> Open,
+) -> Math {
+    let mut math = Math {
+        formula: derived.text.clone(),
+        ..Math::default()
+    };
+    for (position, value) in derived.formula.inputs().iter().zip(values) {
+        math.inputs.push(MathInput {
+            name: called(sample, *position),
+            value: Some(shown(*value)),
+            open: sample.calculated().contains(position).then(|| open(*position)),
+        });
+    }
+    let work = derived.formula.work(values);
+    math.steps.extend(work.steps.iter().map(|step| MathStep {
+        what: String::new(),
+        math: written_out(step),
+        result: Some(shown(step.result)),
+    }));
+    let mut value = work.value;
+    if !value.is_finite() {
+        value = 0.0;
+        math.steps.push(step(
+            "Not a finite number, so the event is given 0",
+            shown(work.value),
+            value,
+        ));
+        math.notes.push("A division by zero or the logarithm of a negative number gives no finite number. FlowGo then uses 0, so that plots and gates can place the event. Whether FlowJo does the same is not checked.".into());
+    }
+    let single = f64::from(value as f32);
+    if single != value || math.steps.is_empty() {
+        math.steps.push(step(
+            "Kept in single precision",
+            format!("{} rounded", num(value)),
+            single,
+        ));
+    }
+    if work.steps.len() > 1 {
+        math.notes
+            .push(format!("FlowGo reads the formula as {}.", derived.reads_as));
+    }
+    math.notes
+        .push("The values that went in are the ones plots, gates and statistics use.".into());
+    math.notes
+        .push("FlowGo's derived parameters have not been compared with FlowJo's own.".into());
+    math
+}
+
 impl Session {
-    /// The math behind one event's compensated or unmixed value.
+    /// The math behind one event's compensated, unmixed or derived value.
     pub fn event_math(&self, arguments: &EventMathArgs) -> Result<Math, AppError> {
         // The sample and its matrix, as they are at one moment.
         let (sample, matrix) = {
@@ -276,24 +400,16 @@ impl Session {
         };
         let parameter = arguments.parameter;
         sample.check(parameter)?;
-        let output = parameter.checked_sub(sample.file_parameters());
-        let (Some(output), Some(unmixer), Some(matrix)) = (
-            output.filter(|_| parameter < sample.matrix_end()),
-            sample.unmixer.as_ref(),
-            matrix.as_ref(),
-        ) else {
-            return Err(AppError::invalid(if output.is_none() {
-                format!(
-                    "{} is measured by the cytometer, not calculated.",
-                    called(&sample, parameter)
-                )
+        if !sample.calculated().contains(&parameter) {
+            let name = called(&sample, parameter);
+            return Err(AppError::invalid(if parameter < sample.file_parameters() {
+                format!("{name} is measured by the cytometer, not calculated.")
             } else {
                 format!(
-                    "{} is not a compensated or unmixed parameter, and only those show the math of one event.",
-                    called(&sample, parameter)
+                    "{name} is not a compensated, unmixed or derived parameter, and only those show the math of one event."
                 )
             }));
-        };
+        }
 
         let population = arguments.population.map(PopulationId);
         let (held, mut source) = self.evaluate(&sample, &[parameter])?;
@@ -327,34 +443,28 @@ impl Session {
             )));
         };
 
-        // The detectors' values, read from the file as the unmixing does.
-        let path = Path::new(&sample.record.path);
-        let fcs = |e| AppError::fcs(path, &e);
-        let file = FcsFile::open(path).map_err(fcs)?;
-        let mut reader = file.events_in(event..event + 1, 1).map_err(fcs)?;
-        let block = reader
-            .next_block()
-            .map_err(fcs)?
-            .ok_or_else(|| AppError::internal("The event could not be read."))?;
-        let raw = unmixer
-            .inputs()
-            .iter()
-            .map(|input| block.value(0, *input))
-            .collect::<Result<Vec<f64>, _>>()
-            .map_err(fcs)?;
-        let work = unmixer
-            .work(matrix, output, &raw)
-            .map_err(|e| AppError::internal(format!("The matrix could not be worked through: {e}.")))?;
-
-        let mut math = write(&sample, matrix, unmixer, output, &work, |other| Open {
+        let open = |other: usize| Open {
             command: "math.event",
             args: json!({
                 "sample": sample.id,
                 "population": arguments.population,
-                "parameter": sample.file_parameters() + other,
+                "parameter": other,
                 "event": number,
             }),
-        });
+        };
+        let mut math = if let Some(derived) = sample.formula_at(parameter) {
+            let mut values = Vec::new();
+            for input in derived.formula.inputs() {
+                let mut value = [0.0];
+                source
+                    .read(*input, event, &mut value)
+                    .map_err(|e| plot::read_error(&e))?;
+                values.push(value[0]);
+            }
+            write_derived(&sample, derived, &values, open)
+        } else {
+            unmixed_event(&sample, matrix.as_ref(), parameter, event, open)?
+        };
         math.title = format!("{} of event {number}", called(&sample, parameter));
         math.place = place(&sample, population);
         let (previous, next) = neighbours(mask, event, events);
@@ -378,7 +488,7 @@ impl Session {
         math.result = Some(shown[0]).filter(|value| value.is_finite()).map(num);
         if math.result.is_none() {
             math.notes
-                .push("A detector has no number for this event, so this has no value.".into());
+                .push("A value that went in has no number for this event, or the result is too large, so this has no value.".into());
         }
         Ok(math)
     }
@@ -406,15 +516,15 @@ impl Session {
 
     /// Events that show how a statistic's values came about, each with its
     /// value: those a percentile lies between, or the one in the middle for
-    /// a statistic over all events. None for a parameter that is not a
-    /// result of the sample's matrix.
+    /// a statistic over all events. None for a parameter FlowGo does not
+    /// calculate event by event.
     pub(crate) fn example_events(
         &self,
         sample: &Sampled,
         request: &StatSpec,
         work: &StatWork,
     ) -> Result<Vec<(f64, u64)>, AppError> {
-        let own = sample.file_parameters()..sample.matrix_end();
+        let own = sample.calculated();
         let Some(parameter) = request.parameter.filter(|position| own.contains(position)) else {
             return Ok(Vec::new());
         };

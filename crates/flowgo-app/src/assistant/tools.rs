@@ -253,14 +253,14 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "show_event_math",
             command: "math.event",
-            description: "The math behind one event's compensated or unmixed value, in full: its detector values, the matrix row and coefficients, what autofluorescence removal took out, and how much light the fit leaves over. Without an event it takes the one at the population's median. Use it to explain unmixing; never work the steps out yourself.",
+            description: "The math behind one event's compensated, unmixed or derived value, in full. For a compensated or unmixed one: its detector values, the matrix row and coefficients, what autofluorescence removal took out, and how much light the fit leaves over. For a derived one: its formula, the values that went in and each operation. Without an event it takes the one at the population's median. Use it to explain unmixing and derived parameters; never work the steps out yourself.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(
                 json!({
                     "sample": sample(),
                     "population": id("The population's id from gating_tree; leave out for all events."),
-                    "parameter": id("The position of a compensated or unmixed parameter, from axis_scales."),
+                    "parameter": id("The position of a compensated, unmixed or derived parameter, from axis_scales."),
                     "event": id("The event, counted from 1 in the order of the file; leave out for the one in the middle.")
                 }),
                 &["sample", "parameter"],

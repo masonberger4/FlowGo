@@ -17,17 +17,23 @@ mod num;
 mod report;
 mod setup;
 mod template;
+mod work;
 mod workbook;
 
 pub use analysis::{
     CROSS_TOL, DEFAULT_BEAD_R2_MIN, DEFAULT_MIN_EVENTS, DEFAULT_SATURATION_K, FP_ASSUMED, FitRow, ISO_FP,
-    ISO_MISSING, Measurements, NO_ISO, NS_SHARE_MAX, Results, Settings, WellResult, WellStat, analyze,
+    ISO_MISSING, Interpolated, Measurements, NO_ISO, NS_SHARE_MAX, Results, Settings, WellResult, WellStat,
+    analyze,
 };
-pub use calc::{BEAD_LABELS, BeadCurve, FitResult, Model, fit_beads, ns_fit, one_site_fit};
+pub use calc::{
+    BEAD_LABELS, BeadCurve, BeadWork, FitResult, FitWork, LinearWork, Model, NdReason, TriedKd, fit_beads,
+    fit_work, ns_fit, one_site_fit,
+};
 pub use report::{ReportInfo, fit_curve, sig3, write_results};
 pub use setup::{
     BeadRun, CellLine, Experiment, Issue, LayoutLine, Level, NCOLS, Plate, ROWS, Reagent, Role, Setup, Well,
     expand_wells, isotype_mismatch, validate, well_name,
 };
 pub use template::write_blank_setup;
+pub use work::{FitRowWork, IsotypeWork, WellWork, fit_row_work, well_work};
 pub use workbook::{parse_cols, read_setup};

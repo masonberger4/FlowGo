@@ -18,11 +18,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::{Arc, PoisonError};
 
 use flowgo_gate::{CHUNK_EVENTS, PopulationId};
 use flowgo_legendplex::{
-    BeadEvents, BeadGates, BeadSet, BeadStat, Measurements, Results, Setup, analyze, apply_gates, bead_stat,
-    identify_beads, write_results,
+    BeadEvents, BeadGates, BeadSet, BeadStat, Identified, Measurements, Results, Setup, analyze, apply_gates,
+    bead_stat, identify_beads, write_results,
 };
 use serde::{Deserialize, Serialize};
 
@@ -189,6 +190,18 @@ pub struct RunReply {
     pub samples: Vec<SampleUse>,
     /// Why wells have no values.
     pub problems: Vec<String>,
+}
+
+/// The last run, kept so that the math of a number on the screen is of that
+/// number, whatever changed since.
+#[derive(Debug)]
+pub(crate) struct LastRun {
+    /// The workspace's revision when it started.
+    pub(crate) revision: u64,
+    /// The setup it used.
+    pub(crate) config: LegendplexConfig,
+    /// What it gave.
+    pub(crate) reply: RunReply,
 }
 
 /// What `legendplex.export` answers.
@@ -384,9 +397,34 @@ impl Session {
         self.legendplex_view(Some(config), Some(step))
     }
 
-    /// Measures every well of the stored setup and runs the analysis.
+    /// Measures every well of the stored setup and runs the analysis. The math of its numbers can
+    /// then be asked for (`math.legendplex`).
     pub fn legendplex_run(&self) -> Result<RunReply, AppError> {
-        let config = self.legendplex_stored()?.ok_or_else(|| {
+        let run = self.legendplex_measure()?;
+        let reply = run.reply.clone();
+        *self
+            .last_legendplex
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(run));
+        Ok(reply)
+    }
+
+    /// The last run of the open workspace.
+    pub(crate) fn last_legendplex(&self) -> Result<Arc<LastRun>, AppError> {
+        self.last_legendplex
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| AppError::invalid("Run the LEGENDplex analysis first."))
+    }
+
+    fn legendplex_measure(&self) -> Result<LastRun, AppError> {
+        let (config, revision) = {
+            let guard = self.lock();
+            let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+            (stored(open)?, open.file.revision())
+        };
+        let config = config.ok_or_else(|| {
             AppError::invalid("The workspace has no LEGENDplex setup yet: add the kit panel first.")
         })?;
         let setup = &config.setup;
@@ -477,17 +515,20 @@ impl Session {
             }
         }
         let results = analyze(setup, &measurements);
-        Ok(RunReply {
+        let reply = RunReply {
             results,
             measurements,
             gates,
             samples: uses,
             problems,
+        };
+        Ok(LastRun {
+            revision,
+            config,
+            reply,
         })
     }
 
-    /// Finds the beads of one well on its own events.
-    #[allow(clippy::type_complexity)]
     /// The four channels of a sample's events, within the parent population when one is set.
     fn legendplex_columns(
         &self,
@@ -584,14 +625,14 @@ impl Session {
         })
     }
 
-    fn legendplex_auto(
+    /// Finds the beads of a well: with its edited gates, or automatically.
+    pub(crate) fn legendplex_beads(
         &self,
         sample: &Sampled,
         config: &LegendplexConfig,
         well: &str,
-        beads: &[(BeadSet, u32)],
-        names: &BeadNames,
-    ) -> Result<(WellStats, (BeadGates, usize)), AppError> {
+    ) -> Result<Identified, AppError> {
+        let (beads, _) = panel(&config.setup);
         if beads.is_empty() {
             return Err(AppError::invalid("The kit panel lists no analytes."));
         }
@@ -603,11 +644,22 @@ impl Session {
             classification,
             reporter,
         };
-        let found = match config.edited_gates.get(well) {
-            Some(gates) => apply_gates(events, gates, beads),
-            None => identify_beads(events, beads)
-                .ok_or_else(|| AppError::invalid("FlowGo found no bead populations in its events."))?,
-        };
+        match config.edited_gates.get(well) {
+            Some(gates) => Ok(apply_gates(events, gates, &beads)),
+            None => identify_beads(events, &beads)
+                .ok_or_else(|| AppError::invalid("FlowGo found no bead populations in its events.")),
+        }
+    }
+
+    fn legendplex_auto(
+        &self,
+        sample: &Sampled,
+        config: &LegendplexConfig,
+        well: &str,
+        beads: &[(BeadSet, u32)],
+        names: &BeadNames,
+    ) -> Result<(WellStats, (BeadGates, usize)), AppError> {
+        let found = self.legendplex_beads(sample, config, well)?;
         let mut stats = BTreeMap::new();
         for (set, id, values) in &found.beads {
             for name in names.get(&(*set, *id)).into_iter().flatten() {
@@ -683,8 +735,7 @@ impl Session {
 
     /// Runs the analysis and writes the results workbook.
     pub fn legendplex_export(&self, arguments: &FileArgs) -> Result<ExportReply, AppError> {
-        let reply = self.legendplex_run()?;
-        let config = self.legendplex_stored()?.unwrap_or_default();
+        let LastRun { config, reply, .. } = self.legendplex_measure()?;
         let mut path = PathBuf::from(&arguments.path);
         if path.extension().is_none() {
             path.set_extension("xlsx");

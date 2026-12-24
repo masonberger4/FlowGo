@@ -420,3 +420,84 @@ fn a_rescaled_cytometer_has_a_step_for_it() {
     );
     assert_eq!(median["result"], math["result"]);
 }
+
+#[test]
+fn one_event_of_a_derived_parameter_opens_to_its_math() {
+    let (s, samples, [_, live]) = workspace("derived");
+    give_matrix(&s, samples[0], false);
+    for (name, formula) in [
+        ("Ratio", "[Comp-FITC-A] / [FSC-A]"),
+        ("Score", "log(abs([Ratio])) * 100 + -2 ^ 2"),
+        ("Broken", "ln(0 * [FSC-A] - 1)"),
+        ("Copy", "[FSC-A]"),
+    ] {
+        call(&s, "derived.put", json!({ "name": name, "formula": formula }));
+    }
+    let ask = |parameter: u64| {
+        let asked = json!({ "sample": samples[0], "population": live, "parameter": parameter });
+        call(&s, "math.event", asked)
+    };
+    // The parameters 0 to 10 are the file's, 11 to 13 the matrix's.
+    for parameter in 14..18 {
+        let math = ask(parameter);
+        let steps = math["steps"].as_array().unwrap();
+        assert_eq!(steps.last().unwrap()["result"], math["result"]);
+        let median = call(
+            &s,
+            "math.stat",
+            json!({ "sample": samples[0], "population": live, "stat": "median", "parameter": parameter }),
+        );
+        // The median opens to an event that has its value.
+        let open = median["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|input| input["open"]["command"] == "math.event")
+            .unwrap();
+        let opened = call(&s, "math.event", open["open"]["args"].clone());
+        assert_eq!(opened["result"], open["value"]);
+    }
+
+    let ratio = ask(14);
+    assert!(ratio["title"].as_str().unwrap().starts_with("Ratio of event "));
+    assert_eq!(ratio["formula"], "[Comp-FITC-A] / [FSC-A]");
+    let inputs = ratio["inputs"].as_array().unwrap();
+    let (stain, scatter) = (number(&inputs[0]["value"]), number(&inputs[1]["value"]));
+    assert_eq!(number(&ratio["steps"][0]["result"]), stain / scatter);
+    assert_eq!(f64::from((stain / scatter) as f32), number(&ratio["result"]));
+    // The unmixed value opens to its own math; what the cytometer measured does not.
+    let other = call(&s, "math.event", inputs[0]["open"]["args"].clone());
+    assert_eq!(other["result"], inputs[0]["value"]);
+    assert_eq!(other["event"], ratio["event"]);
+    assert!(inputs[1]["open"].is_null());
+
+    // A derived parameter made of another one, redone from the steps.
+    let score = ask(15);
+    let value = number(&score["inputs"][0]["value"]);
+    let back = call(&s, "math.event", score["inputs"][0]["open"]["args"].clone());
+    assert_eq!(back["result"], score["inputs"][0]["value"]);
+    let steps = score["steps"].as_array().unwrap();
+    let results: Vec<f64> = steps.iter().map(|step| number(&step["result"])).collect();
+    let log = value.abs().log10();
+    assert_eq!(results[..5], [value.abs(), log, log * 100.0, 4.0, -4.0]);
+    assert_eq!(steps[4]["math"], "-(4)");
+    assert_eq!(results[5], log * 100.0 + -4.0);
+    assert!(score.to_string().contains("FlowGo reads the formula as"));
+
+    let broken = ask(16);
+    assert_eq!(broken["result"], "0");
+    assert_eq!(broken["steps"][2]["result"], "not a number");
+    assert!(broken.to_string().contains("no finite number"));
+    let copy = ask(17);
+    assert_eq!(copy["inputs"][0]["value"], copy["result"]);
+
+    let scales = call(&s, "scales.list", json!({ "sample": samples[0] }));
+    let calculated: Vec<u64> = scales
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["calculated"] == true)
+        .map(|row| row["index"].as_u64().unwrap())
+        .collect();
+    assert_eq!(calculated, (11..18).collect::<Vec<u64>>());
+}

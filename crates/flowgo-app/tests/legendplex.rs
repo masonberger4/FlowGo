@@ -217,6 +217,26 @@ fn finds_the_concentrations_the_plate_was_made_with() {
     assert_eq!(run["gates"].as_object().unwrap().len(), 19);
     check(&run);
 
+    // The math of a run's numbers, down to the medians of its beads.
+    let same = |math: &Value, value: &Value| {
+        let result: f64 = math["result"].as_str().unwrap().parse().unwrap();
+        assert_eq!(Some(result), value.as_f64(), "{math}");
+    };
+    let of_well = |well: &Value, number: &str| {
+        json!({ "of": "well", "analyte": well["analyte"], "well": well["well"],
+            "sample": well["sample"], "number": number })
+    };
+    for well in run["results"]["wells"].as_array().unwrap() {
+        let math = call(&s, "math.legendplex", of_well(well, "mfi"));
+        same(&math, &well["mfi"]);
+        assert_eq!(math["steps"].as_array().unwrap().len(), 1, "{math}");
+        assert_eq!(math["tables"][0]["rows"].as_array().unwrap().len(), 3);
+        assert!(math["notes"].as_array().unwrap().is_empty(), "{math}");
+    }
+    let sample = &run["results"]["samples"][0];
+    let of_sample = json!({ "of": "sample", "analyte": sample["analyte"], "sample": sample["sample"] });
+    same(&call(&s, "math.legendplex", of_sample.clone()), &sample["mean"]);
+
     // Gating review: a well's events and gates; one well's gates stamped to every well.
     let first = &run["samples"][0];
     let well = first["well"].as_str().unwrap().to_owned();
@@ -248,7 +268,16 @@ fn finds_the_concentrations_the_plate_was_made_with() {
         )["edited"],
         true
     );
-    check(&call(&s, "legendplex.run", json!({})));
+    // The math stays that of the run, and says that the workspace has moved on.
+    let after = call(&s, "math.legendplex", of_sample.clone());
+    same(&after, &sample["mean"]);
+    assert!(after["notes"][0].as_str().unwrap().contains("has changed since"));
+    let stamped = call(&s, "legendplex.run", json!({}));
+    check(&stamped);
+    let of = &stamped["results"]["wells"][0];
+    let math = call(&s, "math.legendplex", of_well(of, "mfi"));
+    same(&math, &of["mfi"]);
+    assert!(math["tables"].to_string().contains("edited by hand"));
     let files = call(&s, "legendplex.files", json!({}));
     assert_eq!(files.as_array().unwrap().len(), 19);
     call(
@@ -290,6 +319,12 @@ fn finds_the_concentrations_the_plate_was_made_with() {
     );
     check(&run);
 
+    // The median is then the gate's own statistic.
+    let of = &run["results"]["wells"][0];
+    let math = call(&s, "math.legendplex", of_well(of, "mfi"));
+    same(&math, &of["mfi"]);
+    assert!(math["title"].as_str().unwrap().starts_with("Median of PE-A"));
+
     // Undo brings back the automatic setup.
     call(&s, "history.undo", json!({}));
     assert_eq!(call(&s, "legendplex.get", json!({}))["config"]["source"], "auto");
@@ -298,5 +333,7 @@ fn finds_the_concentrations_the_plate_was_made_with() {
     let export = call(&s, "legendplex.export", json!({ "path": out }));
     assert_eq!(export["analytes"], 3);
     assert!(dir.join("results.xlsx").is_file());
+    call(&s, "workspace.close", json!({}));
+    assert!(dispatch(&s, "math.legendplex", of_sample).is_err());
     let _ = fs::remove_dir_all(&dir);
 }

@@ -8,6 +8,8 @@ import type {
   SampleUse,
   WellResult,
 } from "../../state/qfacs";
+import { mathStore } from "../../state/math";
+import { useStore } from "../../state/store";
 import { short, whole } from "./format";
 
 /** Beads: four circles of rising size. */
@@ -379,6 +381,7 @@ function PlateRow({
   wells: WellResult[] | null;
   uses: SampleUse[] | null;
 }) {
+  const store = useStore();
   return (
     <>
       <div className="qfacs-plate-head">{row}</div>
@@ -436,6 +439,21 @@ function PlateRow({
               <span
                 className="qfacs-well-fill"
                 style={{ background: reagentColor(what.line.reagent), opacity }}
+              />
+            )}
+            {result !== null && result.pe !== null && (
+              <button
+                type="button"
+                className="qfacs-well-math"
+                aria-haspopup="dialog"
+                aria-label={`See the math of ${name}`}
+                title={`${lines.join("\n")}\nClick to see its math`}
+                onClick={() =>
+                  mathStore(store).show({
+                    command: "math.qfacs",
+                    args: { of: "well", plate, well: name },
+                  })
+                }
               />
             )}
           </div>

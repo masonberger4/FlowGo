@@ -256,7 +256,7 @@ export function StatsPanel() {
                         );
                       })}
                     </dl>
-                    {parameter.from_matrix && (statistics?.count ?? 0) > 0 && (
+                    {parameter.calculated && (statistics?.count ?? 0) > 0 && (
                       <p className="stat-card-event">
                         <MathNumber request={oneEvent(parameter.index)}>See the math of one event</MathNumber>
                       </p>

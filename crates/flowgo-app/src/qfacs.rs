@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flowgo_gate::PopulationId;
@@ -188,6 +189,18 @@ pub struct RunReply {
     pub bead_samples: BTreeMap<String, String>,
     /// Why wells or beads have no value.
     pub problems: Vec<String>,
+}
+
+/// The last run, kept so that the math of a number on the screen is of that
+/// number, whatever changed since.
+#[derive(Debug)]
+pub(crate) struct LastRun {
+    /// The workspace's revision when it started.
+    pub(crate) revision: u64,
+    /// The setup it used.
+    pub(crate) config: QfacsConfig,
+    /// What it gave.
+    pub(crate) reply: RunReply,
 }
 
 /// The reply of `qfacs.template`.
@@ -448,17 +461,35 @@ impl Session {
         })
     }
 
-    /// Measures every well and bead run of the stored setup and runs the analysis.
+    /// Measures every well and bead run of the stored setup and runs the analysis. The math of
+    /// its numbers can then be asked for (`math.qfacs`).
     pub fn qfacs_run(&self) -> Result<RunReply, AppError> {
-        let config = {
+        let run = self.qfacs_measure()?;
+        let reply = run.reply.clone();
+        *self.last_qfacs.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(run));
+        Ok(reply)
+    }
+
+    /// The last run of the open workspace.
+    pub(crate) fn last_qfacs(&self) -> Result<Arc<LastRun>, AppError> {
+        self.last_qfacs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| AppError::invalid("Run the qFACS analysis first."))
+    }
+
+    fn qfacs_measure(&self) -> Result<LastRun, AppError> {
+        let (config, revision) = {
             let guard = self.lock();
             let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
-            stored(open)?
-        }
-        .ok_or_else(|| {
-            AppError::invalid("The workspace has no qFACS setup yet: import a setup workbook first.")
-        })?
-        .fitted();
+            (stored(open)?, open.file.revision())
+        };
+        let config = config
+            .ok_or_else(|| {
+                AppError::invalid("The workspace has no qFACS setup yet: import a setup workbook first.")
+            })?
+            .fitted();
         let setup = &config.setup;
         let pe = setup.experiment.pe_parameter.trim().to_owned();
         let live = setup.experiment.live_gate.trim().to_owned();
@@ -598,12 +629,17 @@ impl Session {
             }
         }
         let results = analyze(setup, &measurements);
-        Ok(RunReply {
+        let reply = RunReply {
             results,
             measurements,
             samples: uses,
             bead_samples,
             problems,
+        };
+        Ok(LastRun {
+            revision,
+            config,
+            reply,
         })
     }
 
@@ -652,13 +688,7 @@ impl Session {
 
     /// Runs the analysis and writes the results workbook.
     pub fn qfacs_export(&self, arguments: &FileArgs) -> Result<ExportReply, AppError> {
-        let reply = self.qfacs_run()?;
-        let config = {
-            let guard = self.lock();
-            let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
-            stored(open)?
-        }
-        .unwrap_or_default();
+        let LastRun { config, reply, .. } = self.qfacs_measure()?;
         let workspace = self.state()?.name.unwrap_or_default();
         let files = self
             .samples()?

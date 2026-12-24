@@ -25,12 +25,18 @@ mod curve;
 mod kits;
 mod num;
 mod report;
+mod work;
 
 pub use analysis::{
-    Analyte, AnalyteResult, BeadSet, BeadStat, Exclusion, Flag, Issue, Measurements, Results, SampleResult,
-    SampleWell, Settings, Setup, StandardPoint, StandardWell, WellResult, analyze, standard_concentration,
+    Analyte, AnalyteResult, BeadSet, BeadStat, Exclusion, Flag, Issue, LimitWork, Measurements, Results,
+    SampleResult, SampleWell, Settings, Setup, StandardPoint, StandardWell, WellResult, analyze,
+    standard_concentration,
 };
-pub use beads::{BeadEvents, BeadGates, Identified, apply_gates, bead_stat, identify_beads};
-pub use curve::{Curve, Model, ModelChoice, fit_curve};
+pub use beads::{BeadEvents, BeadGates, Identified, SD_LIMIT, apply_gates, bead_stat, identify_beads};
+pub use curve::{
+    Curve, FitWork, FittedPoint, LOWEST_MFI, Model, ModelChoice, Nudged, ReadBack, fit_curve, fit_work,
+};
 pub use kits::{DEFAULT_TOP, KITS, Kit, kit};
+pub use num::{Middle, middle};
 pub use report::write_results;
+pub use work::{AnalyteWork, SampleWork, analyte_work, sample_work};

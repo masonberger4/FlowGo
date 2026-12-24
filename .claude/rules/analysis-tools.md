@@ -22,6 +22,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `a8-cell-images.md`: A8 cell images
 - `legendplex.md`: LEGENDplex
 - `app-qfacs.md`: qFACS
+- `show-math.md`: the math behind a derived value and the qFACS and LEGENDplex numbers
 - `app-assistant.md`: the AI assistant
 - `app-derived-params.md`: derived parameters
 - `app-keywords.md`: keyword editing

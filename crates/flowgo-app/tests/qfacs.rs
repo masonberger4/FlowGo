@@ -182,6 +182,11 @@ fn a_run_measures_wells_and_beads_through_the_gates() {
     assert!(view["populations"].as_array().unwrap().contains(&json!("Live")));
     assert!(view["parameters"].as_array().unwrap().contains(&json!(pe)));
 
+    // The math is that of a run's numbers.
+    let of_well = json!({ "of": "well", "plate": "P1", "well": "A01" });
+    let early = dispatch(&s, "math.qfacs", of_well.clone()).unwrap_err();
+    assert_eq!(early.message, "Run the qFACS analysis first.");
+
     let run = call(&s, "qfacs.run", json!({}));
     assert_eq!(run["bead_samples"]["S1"], json!("beads.fcs"));
     let got = run["measurements"]["beads"]["S1"].as_array().unwrap().clone();
@@ -218,6 +223,44 @@ fn a_run_measures_wells_and_beads_through_the_gates() {
     assert_eq!(run["results"]["wells"].as_array().unwrap().len(), 4);
     assert_eq!(run["problems"], json!([]));
 
+    // Numbers open to their math, down to the geometric means.
+    let math = call(&s, "math.qfacs", of_well.clone());
+    let well = &run["results"]["wells"][0];
+    let same = |math: &Value, value: &Value| {
+        let result: f64 = math["result"].as_str().unwrap().parse().unwrap();
+        assert_eq!(result, value.as_f64().unwrap());
+    };
+    same(&math, &well["abc"]);
+    let opened = &math["inputs"][0]["open"];
+    assert_eq!(opened["command"], json!("math.stat"));
+    same(&call(&s, "math.stat", opened["args"].clone()), &well["gmfi"]);
+    let bead = call(
+        &s,
+        "math.qfacs",
+        json!({ "of": "bead", "bead_run": "S1", "number": "slope" }),
+    );
+    same(&bead, &run["results"]["beads"][0]["slope"]);
+    for (k, row) in bead["tables"][0]["rows"].as_array().unwrap().iter().enumerate() {
+        same(&call(&s, "math.stat", row["open"]["args"].clone()), &got[k]);
+    }
+    let fit =
+        json!({ "of": "fit", "cell_line": "Line", "reagent": "Ab", "model": "NS", "number": "antigens" });
+    let fit = call(&s, "math.qfacs", fit);
+    assert!(
+        fit["notes"]
+            .to_string()
+            .contains("needs at least 5 points and has 3")
+    );
+    assert!(!math["notes"].to_string().contains("has changed since"));
+    assert!(
+        dispatch(
+            &s,
+            "math.qfacs",
+            json!({ "of": "bead", "bead_run": "S2", "number": "r2" })
+        )
+        .is_err()
+    );
+
     let out = dir.join("results");
     let export = call(&s, "qfacs.export", json!({ "path": out }));
     assert!(export["path"].as_str().unwrap().ends_with("results.xlsx"));
@@ -226,5 +269,10 @@ fn a_run_measures_wells_and_beads_through_the_gates() {
     // Storing the setup is one step of undo.
     call(&s, "history.undo", json!({}));
     assert_eq!(call(&s, "qfacs.get", json!({}))["stored"], json!(false));
+    // The math stays that of the run, and says that the workspace has moved on.
+    let after = call(&s, "math.qfacs", of_well.clone());
+    assert_eq!(after["result"], math["result"]);
+    assert!(after["notes"][0].as_str().unwrap().contains("has changed since"));
     call(&s, "workspace.close", json!({}));
+    assert!(dispatch(&s, "math.qfacs", of_well).is_err());
 }

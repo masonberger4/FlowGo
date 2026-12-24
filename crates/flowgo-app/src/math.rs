@@ -147,8 +147,8 @@ pub struct TableMathArgs {
     pub summary: Option<String>,
 }
 
-/// The arguments of `math.event`: one event's value of a compensated or
-/// unmixed parameter.
+/// The arguments of `math.event`: one event's value of a compensated,
+/// unmixed or derived parameter.
 #[derive(Debug, Deserialize)]
 pub struct EventMathArgs {
     /// The sample.
@@ -198,6 +198,44 @@ pub(crate) fn step(what: impl Into<String>, math: String, result: f64) -> MathSt
         result: Some(num(result)),
     }
 }
+
+/// An input that is derived too.
+pub(crate) fn opens(name: impl Into<String>, value: f64, open: Option<Open>) -> MathInput {
+    MathInput {
+        open,
+        ..input(name, num(value))
+    }
+}
+
+/// A row of a table.
+pub(crate) fn row(cells: Vec<String>, open: Option<Open>) -> MathRow {
+    MathRow { cells, open }
+}
+
+/// A row at the end of a table: its name, then sums under the last columns.
+pub(crate) fn total(name: &str, columns: usize, sums: &[f64]) -> Vec<String> {
+    let mut cells = vec![String::new(); columns - sums.len()];
+    cells[0] = name.to_owned();
+    cells.extend(sums.iter().map(|sum| num(*sum)));
+    cells
+}
+
+/// The names of a table's columns.
+pub(crate) fn names(columns: &[&str]) -> Vec<String> {
+    columns.iter().map(|name| (*name).to_owned()).collect()
+}
+
+/// A number added to or taken from another, written with its sign.
+pub(crate) fn plus(value: f64) -> String {
+    if value < 0.0 {
+        format!("− {}", num(-value))
+    } else {
+        format!("+ {}", num(value))
+    }
+}
+
+/// Said of the math of a run when the workspace has moved on.
+pub(crate) const CHANGED_SINCE: &str = "The workspace has changed since this run. The math is of the numbers as they were; run the analysis again to bring them up to date.";
 
 /// A table value in full.
 fn value_text(value: &Value) -> Option<String> {
@@ -272,7 +310,7 @@ struct Writer<'a> {
     /// The parameter's name, for a statistic of one.
     parameter: String,
     /// Events whose own math can be opened: a value and an event that has
-    /// it. Only for a compensated or unmixed parameter.
+    /// it. Only for a compensated, unmixed or derived parameter.
     examples: Vec<(f64, u64)>,
     math: Math,
 }
@@ -961,5 +999,93 @@ fn rounded(math: &mut Math, cell: &str) {
             math: format!("{full} rounded"),
             result: Some(cell.to_owned()),
         });
+    }
+}
+
+/// Checks that every kind of math passes.
+#[cfg(test)]
+pub(crate) mod testing {
+    use flowgo_analysis::Formula;
+
+    use super::*;
+
+    /// A calculation redone from its text alone, or nothing when it is in words.
+    fn redone(text: &str) -> Option<f64> {
+        let mut text = text.to_owned();
+        for (sign, plain) in [
+            ("×", "*"),
+            ("÷", "/"),
+            ("−", "-"),
+            ("²", "^2"),
+            ("log10(", "log("),
+        ] {
+            text = text.replace(sign, plain);
+        }
+        let formula = Formula::parse(&format!("{text} + 0 * [x]")).ok()?;
+        Some(formula.bind(&["x".to_owned()]).unwrap().work(&[0.0]).value)
+    }
+
+    /// The steps can be redone, the last gives `value` or `rounded`, tables
+    /// add up, and everything that `open` can open gives the number it stands
+    /// behind. Counts the steps redone.
+    pub(crate) fn check(
+        math: &Math,
+        value: Option<f64>,
+        rounded: Option<f64>,
+        open: &dyn Fn(&Open) -> Option<Math>,
+    ) -> usize {
+        let what = format!("{} of {}", math.title, math.place);
+        assert_eq!(math.result, value.map(num), "{what}");
+        let mut count = 0;
+        for step in &math.steps {
+            let result: f64 = step.result.as_ref().unwrap().parse().unwrap();
+            if let Some(again) = redone(&step.math) {
+                assert!(
+                    (again - result).abs() <= 1e-9 * result.abs().max(1.0),
+                    "{what}: {} gives {again}, not {result}",
+                    step.math
+                );
+                count += 1;
+            }
+        }
+        if value.is_some() {
+            let last = math.steps.last().unwrap().result.as_ref();
+            assert!(
+                last == math.result.as_ref() || last == rounded.map(num).as_ref(),
+                "{what}"
+            );
+        }
+        for input in &math.inputs {
+            if let Some(opened) = input.open.as_ref().and_then(open) {
+                assert_eq!(opened.result, input.value, "{what}: {}", input.name);
+            }
+        }
+        for table in &math.tables {
+            for row in &table.rows {
+                assert_eq!(row.cells.len(), table.columns.len(), "{what}");
+                let opened = row.open.as_ref().and_then(open);
+                if let Some(result) = opened.and_then(|math| math.result) {
+                    assert!(row.cells.contains(&result), "{what}: {:?} {result}", row.cells);
+                }
+            }
+            for total in &table.totals {
+                assert_eq!(total.len(), table.columns.len(), "{what}");
+                for (at, sum) in total
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .filter(|(_, sum)| !sum.is_empty())
+                {
+                    let sum: f64 = sum.parse().unwrap();
+                    let cells = table.rows.iter().map(|row| row.cells[at].parse::<f64>().unwrap());
+                    let again: f64 = cells.sum();
+                    assert!(
+                        (again - sum).abs() <= 1e-9 * sum.abs().max(1.0),
+                        "{what}: {again} {sum}"
+                    );
+                }
+            }
+        }
+        count
     }
 }
