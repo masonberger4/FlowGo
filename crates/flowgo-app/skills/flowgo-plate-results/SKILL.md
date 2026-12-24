@@ -15,7 +15,7 @@ Use this when the person wants a plate worked from start to finish. FlowGo makes
 ## Steps
 
 1. Call `list_samples` with `limit: 5` and read the names, the plate and `total`. If the plate is not clear, look at more rows and ask the person which one. Pick it the same way in every later call: `plate: "<plate>"`, or `name_contains: "<text>"` when several plates carry the same plate name. Below, PICK stands for that argument.
-2. Call `propose_controls` with PICK. Show the person the proposed controls and any kept control maps, and ask: "Are these the controls?" Wait for the answer. If the plate has no controls, or its files hold values that are unmixed already, skip step 4.
+2. Call `propose_controls` with PICK. Show the person the proposed controls and any kept control maps, and ask: "Are these the controls?" Wait for the answer. If FlowGo proposes none, ask which wells are unstained, which carry one stain only and which carry only the live/dead dye. If the plate has no controls, or its files hold values that are unmixed already, skip step 4.
 3. Call `begin_job` with `label: "Unmix and gate <plate>"`.
 4. Call `unmix_plate` with PICK and either `controls` as the person confirmed them, or `map` with the name of a control map. If it says that nothing was stored, call `end_job`, tell the person why and stop.
 5. Call `auto_gate_samples` with PICK only. Leave out `like` and `steps`: FlowGo picks the parameters. If its `notes` say that no Live gate was placed, go on and put that in the report.

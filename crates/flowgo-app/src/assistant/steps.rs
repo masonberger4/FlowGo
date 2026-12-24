@@ -6,6 +6,7 @@
 //! gives the same answer whichever model calls the tool.
 
 use flowgo_comp::autofluor::{AF_INDEX_OUTPUT, AF_OUTPUT};
+use flowgo_comp::{Output, is_autofluorescence};
 use serde_json::{Map, Value, json};
 
 use super::plates::{pick, picks, shortened};
@@ -154,6 +155,15 @@ fn paths(session: &Session, sample: u64) -> Result<Vec<(u64, Vec<String>)>, AppE
     }
 }
 
+/// Whether a calculated parameter is the cells' own glow and not a stain.
+fn glow((name, label): &(String, Option<String>)) -> bool {
+    name == AF_OUTPUT
+        || name == AF_INDEX_OUTPUT
+        || label
+            .as_ref()
+            .is_some_and(|label| is_autofluorescence(&Output::labelled(name.as_str(), label.as_str())))
+}
+
 /// Whether nothing in `all` lies inside `path`.
 fn innermost(path: &[String], all: &[Vec<String>]) -> bool {
     !all.iter()
@@ -197,7 +207,7 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
             let known = (parameter.name.clone(), parameter.label.clone());
             if parameter.calculated {
                 unmixed = true;
-                if known.0 != AF_OUTPUT && known.0 != AF_INDEX_OUTPUT && !stains.contains(&known) {
+                if !glow(&known) && !stains.contains(&known) {
                     stains.push(known);
                 }
             } else if known.1.as_deref().is_some_and(|label| !label.trim().is_empty())

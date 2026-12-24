@@ -526,13 +526,14 @@ fn the_whole_plate_skill_needs_no_choice_of_axes_or_columns() {
             { "sample": first[0], "use": "stain", "stain": "CD4" },
             { "sample": first[1], "use": "stain", "stain": "Live/Dead" },
             { "sample": first[2], "use": "unstained" },
-        ] })),
+        ], "method": "spectral" })),
     );
     assert_eq!(unmixed["assigned"], 96, "{unmixed}");
 
     // The unmixed stains are in the parameter list, so that an agent can
     // name them.
     let parameters = p.tool("sample_parameters", json!({ "sample": first[0] }));
+    assert!(parameters.to_string().contains("AF 1"), "{parameters}");
     let dye = parameters["parameters"]
         .as_array()
         .unwrap()
@@ -558,6 +559,7 @@ fn the_whole_plate_skill_needs_no_choice_of_axes_or_columns() {
         table["populations"],
         json!(["Cells", "Cells/Single Cells", "Cells/Single Cells/Live"])
     );
+    // The cells' own glow is no stain and gets no column.
     assert_eq!(table["stains"].as_array().unwrap().len(), 2, "{table}");
     assert_eq!(table["columns"], 3 * 2 + 2);
     p.tool("end_job", json!({}));
