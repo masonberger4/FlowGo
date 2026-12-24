@@ -1,6 +1,7 @@
 //! One running FlowGo: the open workspace, the event cache and the memory
 //! budget.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AppError, file_name};
 use crate::gating::ScaleSpec;
 use crate::groups::{GROUP_KIND, JoinLiveGroups};
+use crate::layout::LAYOUT_KIND;
+use crate::page_data::LastPageSlot;
 use crate::sample::{
     AddSamples, Inspected, PANEL_KIND, PanelRecord, RemoveSamples, SAMPLE_KIND, SampleRecord, expand, inspect,
 };
@@ -216,6 +219,17 @@ pub struct AppInfo {
     pub state: WorkspaceState,
 }
 
+/// A sample's parameter list, plate and cytometer.
+type PlateKey = (String, Option<String>, Option<String>);
+
+fn plate_key(sample: &SampleRecord) -> PlateKey {
+    (
+        sample.panel.clone(),
+        sample.plate().map(str::to_owned),
+        sample.cytometer().map(str::to_owned),
+    )
+}
+
 /// The open workspace file with the engine's copy of its samples, gates,
 /// scales and matrices.
 pub(crate) struct Open {
@@ -225,6 +239,10 @@ pub(crate) struct Open {
     pub(crate) samples: BTreeMap<u64, SampleRecord>,
     pub(crate) panels: HashMap<String, Arc<PanelRecord>>,
     pub(crate) model: Model,
+    /// How many steps changed anything but layouts.
+    data: u64,
+    /// The samples of each plate: see [`Open::plate_of`].
+    plates: OnceCell<HashMap<PlateKey, Vec<u64>>>,
 }
 
 impl Open {
@@ -237,6 +255,8 @@ impl Open {
             samples: BTreeMap::new(),
             panels: HashMap::new(),
             model,
+            data: 0,
+            plates: OnceCell::new(),
         };
         open.reload()?;
         Ok(open)
@@ -272,6 +292,8 @@ impl Open {
                 ),
             ));
         }
+        self.data += 1;
+        self.plates.take();
         self.samples = samples;
         self.panels = panels;
         self.model = Model::load(&self.file)?;
@@ -280,6 +302,12 @@ impl Open {
 
     /// Brings the engine's copy in line with the file after a step.
     fn follow(&mut self, step: &Step) -> Result<(), AppError> {
+        if step.changes.iter().any(|change| change.kind != LAYOUT_KIND) {
+            self.data += 1;
+        }
+        if step.changes.iter().any(|change| change.kind == SAMPLE_KIND) {
+            self.plates.take();
+        }
         for change in &step.changes {
             match change.kind.as_str() {
                 SAMPLE_KIND => {
@@ -303,6 +331,30 @@ impl Open {
         }
         self.model.apply(&self.file, step)?;
         Ok(())
+    }
+
+    /// Which opening this is and how often its data has changed. Steps on
+    /// layouts alone do not count, since a layout holds no data.
+    pub(crate) fn data_state(&self) -> (u64, u64) {
+        (self.opening, self.data)
+    }
+
+    /// The samples of `record`'s plate that were recorded with the same
+    /// parameters on the same cytometer, in the order of their ids. A large
+    /// workspace is looked through once for all of them.
+    pub(crate) fn plate_of(&self, record: &SampleRecord) -> impl Iterator<Item = &SampleRecord> {
+        let plates = self.plates.get_or_init(|| {
+            let mut plates: HashMap<PlateKey, Vec<u64>> = HashMap::new();
+            for (id, sample) in &self.samples {
+                plates.entry(plate_key(sample)).or_default().push(*id);
+            }
+            plates
+        });
+        plates
+            .get(&plate_key(record))
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.samples.get(id))
     }
 
     fn read<T: for<'de> Deserialize<'de>>(
@@ -391,6 +443,8 @@ pub struct Session {
     /// The default axes of unmixed dyes fitted so far, by the files they
     /// were fitted to and the matrix.
     pub(crate) unmixed_scales: Mutex<HashMap<UnmixedKey, Arc<[ScaleSpec]>>>,
+    /// The data of the last page of a layout that was drawn.
+    pub(crate) last_page: LastPageSlot,
     /// The t-SNE, UMAP or FlowSOM run in progress.
     pub(crate) jobs: crate::embed::Jobs,
     /// The open workspace's last qFACS run.
@@ -422,6 +476,7 @@ impl Session {
             default_scales: Mutex::new(HashMap::new()),
             fitted_scales: Mutex::new(HashMap::new()),
             unmixed_scales: Mutex::new(HashMap::new()),
+            last_page: LastPageSlot::default(),
             jobs: crate::embed::Jobs::default(),
             last_qfacs: Mutex::new(None),
             assistant_qfacs: Mutex::new(None),
@@ -866,6 +921,12 @@ pub(crate) fn in_workspace<T>(opening: u64, work: impl FnOnce() -> T) -> T {
     }
     let _back = Back(MEANT.with(|meant| meant.replace(Some(opening))));
     work()
+}
+
+/// The workspace the command on this thread is meant for, to pass on to the
+/// threads that work for it.
+pub(crate) fn meant() -> Option<u64> {
+    MEANT.with(std::cell::Cell::get)
 }
 
 /// Whether the command on this thread already knows its workspace.

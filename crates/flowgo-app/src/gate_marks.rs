@@ -10,8 +10,8 @@ use flowgo_gate::Scale;
 use flowgo_layout::model::parse_color;
 use flowgo_layout::{OutlineScene, PlotItem, ShareScene};
 
-use crate::analysis::Sampled;
-use crate::gating::{GateSpec, PopulationRow, Span, TreeReply};
+use crate::gating::{GateSpec, PopulationRow, Span};
+use crate::page_data::PageData;
 use crate::session::Session;
 
 /// The corners an ellipse is drawn with.
@@ -68,6 +68,7 @@ pub(crate) fn mark_of(row: &PopulationRow, points: Vec<[f64; 2]>, closed: bool) 
         shares: row
             .of_parent
             .map(|percent| ShareScene {
+                percent,
                 text: percent_text(percent),
                 color: INK,
             })
@@ -266,19 +267,12 @@ pub(crate) fn outline(
 }
 
 impl Session {
-    /// The gates of the first `shown` layers of a plot. `trees` keeps the
-    /// gating trees between the plots of a page. A layer that cannot be
+    /// The gates of the first `shown` layers of a plot. A layer that cannot be
     /// drawn has none: the plot already says why.
-    pub(crate) fn plot_gates(
-        &self,
-        plot: &PlotItem,
-        shown: usize,
-        samples: &BTreeMap<u64, Option<Sampled>>,
-        trees: &mut BTreeMap<u64, Option<TreeReply>>,
-    ) -> Vec<OutlineScene> {
+    pub(crate) fn plot_gates(&self, plot: &PlotItem, shown: usize, data: &mut PageData) -> Vec<OutlineScene> {
         let mut layers = Vec::new();
         for layer in &plot.layers[..shown] {
-            let Some(Some(sample)) = samples.get(&layer.sample) else {
+            let Some(sample) = data.sample(self, layer.sample) else {
                 continue;
             };
             let Some(x) = sample.position(&plot.x_param) else {
@@ -291,23 +285,26 @@ impl Session {
                 },
                 None => None,
             };
-            let Some(tree) = trees
-                .entry(layer.sample)
-                .or_insert_with(|| self.gate_tree(layer.sample).ok())
-            else {
+            let Some(tree) = data.tree(self, layer.sample) else {
                 continue;
             };
+            let mut gated = tree
+                .populations
+                .iter()
+                .filter(|row| row.parent == layer.population)
+                .peekable();
+            if gated.peek().is_none() {
+                layers.push((parse_color(&layer.color).unwrap_or(INK), Vec::new()));
+                continue;
+            }
             let (Ok((x_scale, _)), Ok(y_scale)) = (
-                self.scale_at(sample, x),
-                y.map(|y| self.scale_at(sample, y).map(|found| found.0))
+                self.scale_at(&sample, x),
+                y.map(|y| self.scale_at(&sample, y).map(|found| found.0))
                     .transpose(),
             ) else {
                 continue;
             };
-            let marks = tree
-                .populations
-                .iter()
-                .filter(|row| row.parent == layer.population)
+            let marks = gated
                 .filter_map(|row| {
                     let (points, closed) = outline(row.gate.as_ref()?, x, y, &x_scale, y_scale.as_ref())?;
                     Some(mark_of(row, points, closed))
@@ -354,6 +351,7 @@ mod tests {
             color: INK,
             dashed: false,
             shares: vec![ShareScene {
+                percent: share.trim_end_matches('%').parse().unwrap(),
                 text: share.to_owned(),
                 color: INK,
             }],
@@ -374,6 +372,7 @@ mod tests {
             (BLUE, vec![mark("Neg", 0.3, "4%"), mark("Pos", 0.5, "2%")]),
         ]);
         let share = |text: &str, color| ShareScene {
+            percent: text.trim_end_matches('%').parse().unwrap(),
             text: text.to_owned(),
             color,
         };
