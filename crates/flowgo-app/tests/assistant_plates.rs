@@ -751,6 +751,30 @@ fn a_plate_becomes_layouts_and_a_heat_map() {
         fs::write(Path::new(&folder).join("plate.png"), &png).unwrap();
     }
 
+    // The gates below Cells are on it, and can be left off.
+    assert_eq!(drawn[0]["gates"], true);
+    let gated = header["plots_with_gates"].as_u64().unwrap();
+    let plain = p.tool(
+        "make_layout",
+        with(json!({ "x": "FSC-A", "y": "SSC-A", "gates": false })),
+    );
+    let bare = call_tool(&p.session, "mcp", "show_layout", json!({ "id": plain["layout"] }));
+    let bare: Value = serde_json::from_str(&bare.text).unwrap();
+    assert_eq!(bare["plots_with_gates"], 0, "{bare}");
+    p.tool("undo", json!({}));
+    let all = p.tool(
+        "make_layout",
+        with(json!({ "x": "FSC-A", "y": "SSC-A", "arrange": "plate" })),
+    );
+    let shown = call_tool(&p.session, "mcp", "show_layout", json!({ "id": all["layout"] }));
+    let shown_header: Value = serde_json::from_str(&shown.text).unwrap();
+    // Every sample but the one whose gates were removed.
+    assert_eq!(shown_header["plots_with_gates"], 95, "{shown_header} {gated}");
+    if let Ok(folder) = std::env::var("FLOWGO_TEST_PICTURES") {
+        fs::write(Path::new(&folder).join("plate-gates.png"), shown.image.unwrap()).unwrap();
+    }
+    p.tool("undo", json!({}));
+
     // An overlay of a few, by default for histograms.
     let over = p.tool(
         "make_layout",

@@ -370,6 +370,8 @@ pub(crate) fn import_layouts(
                     y_param: Some(shortened(&spec.y, MAX_TEXT_CHARS)).filter(|y| !y.is_empty()),
                     y_mode: if spec.modal { YMode::Modal } else { YMode::Count },
                     legend: spec.legend,
+                    // Whether FlowJo draws gates here is not read yet.
+                    gates: false,
                     layers: Vec::new(),
                 },
                 layers,
@@ -786,7 +788,13 @@ impl LayoutsNow<'_> {
                     continue;
                 };
                 kept.insert(plot_link.item);
-                if plot == before {
+                // The file does not say whether FlowGo shows gates, so turning
+                // them on or off leaves FlowJo's figure as it was.
+                if (PlotItem {
+                    gates: before.gates,
+                    ..plot.clone()
+                }) == *before
+                {
                     continue;
                 }
                 let (spec, which, unwritten) = self.spec(plot, &group, written);

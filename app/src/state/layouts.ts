@@ -38,6 +38,8 @@ export interface PlotItem {
   y_param?: string | null;
   y_mode: YMode;
   legend: boolean;
+  /** Whether the gates drawn out of the populations shown are on the plot, with their percentages. Absent means no. */
+  gates?: boolean;
   layers: Layer[];
 }
 
@@ -451,6 +453,7 @@ export class LayoutStore {
       y_param: null,
       y_mode: "count",
       legend: true,
+      gates: true,
       layers: withLayers([], from),
     };
     if (plot.x_param === "") {

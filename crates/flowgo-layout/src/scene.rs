@@ -59,6 +59,15 @@ pub enum Body {
     },
 }
 
+/// A share written beside a gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareScene {
+    /// The share, such as `12.3%`.
+    pub text: String,
+    /// The colour of its letters: that of its layer when a plot has several.
+    pub color: [u8; 3],
+}
+
 /// The outline of a gate on a plot, ready to draw.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutlineScene {
@@ -70,6 +79,14 @@ pub struct OutlineScene {
     pub points: Vec<[f64; 2]>,
     /// Whether the last corner joins the first.
     pub closed: bool,
+    /// The colour of the line.
+    pub color: [u8; 3],
+    /// Whether the line is dashed, which marks a gate that keeps the events
+    /// outside it.
+    pub dashed: bool,
+    /// The gate's shares, one per layer that has it, beside or under its
+    /// name. They are never cut short, as a long name is.
+    pub shares: Vec<ShareScene>,
 }
 
 /// A plot, ready to draw.
