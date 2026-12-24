@@ -23,7 +23,7 @@ use serde_json::json;
 use crate::analysis::Sampled;
 use crate::auto::AutoTightness;
 use crate::error::AppError;
-use crate::math::{Math, MathInput, Open, input, num, place, population_name, step};
+use crate::math::{Math, MathInput, Open, input, num, place};
 use crate::session::Session;
 
 /// The kind of the record kept with an automatic gate.
@@ -242,9 +242,9 @@ impl AutoRecord {
                 match doublets {
                     Some(limit) => format!(
                         "{outline}. It is not stretched to take in doublets: events with {x} > {} and {} > {}",
-                        num(limit.area),
+                        brief(limit.area),
                         self.length(limit),
-                        num(limit.length)
+                        brief(limit.length)
                     ),
                     None => outline,
                 }
@@ -253,8 +253,8 @@ impl AutoRecord {
                 ratio,
                 per_scatter: true,
                 ..
-            } => format!("An event is kept when {x} ≤ {} × {y}", num(*ratio)),
-            AutoRule::Live { ratio, .. } => format!("An event is kept when {x} ≤ {}", num(*ratio)),
+            } => format!("An event is kept when {x} ≤ {} × {y}", brief(*ratio)),
+            AutoRule::Live { ratio, .. } => format!("An event is kept when {x} ≤ {}", brief(*ratio)),
             AutoRule::Contour { .. } => format!(
                 "The gate is the outline of equal density around the cluster on {x} and {y}, through the point that was clicked"
             ),
@@ -349,6 +349,16 @@ impl AutoRecord {
             Placed::Spread => "No gap between live and dead cells was found, so the line lies 3 standard deviations beside the live cells.".to_owned(),
         })
     }
+}
+
+/// A limit in a sentence, to four digits. The inputs give it in full.
+fn brief(value: f64) -> String {
+    let digits = value.abs().log10().floor();
+    if value == 0.0 || !digits.is_finite() {
+        return num(value);
+    }
+    let decimals = (3.0 - digits).max(0.0) as usize;
+    num(format!("{value:.decimals$}").parse().unwrap_or(value))
 }
 
 /// A share as a percentage, without the digits a product adds.
@@ -457,12 +467,6 @@ impl Session {
                     .parent
                     .map_or(Some(sample.record.events), |parent| held.count(parent));
                 if let (Some(now), Some(before)) = (held.count(id), before) {
-                    let of = population_name(&sample, stored.parent);
-                    math.steps.push(step(
-                        format!("Events of {of} inside {name} now"),
-                        format!("{now} of {before}"),
-                        now as f64,
-                    ));
                     math.result = Some(now.to_string());
                     math.inputs.push(MathInput {
                         name: "Events it keeps now".into(),

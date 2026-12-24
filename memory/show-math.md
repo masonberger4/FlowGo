@@ -22,6 +22,9 @@ Click a number to open its math. Built for every statistic wherever it is shown,
 - A result that is not a finite number has a step that makes it 0 (unverified against FlowJo, app-derived-params.md).
 - `ScaleRow.calculated` tells the interface which parameters have math for one event. Results of t-SNE, UMAP and FlowSOM have none.
 
+## An automatic gate (`math.gate`, auto_record.rs)
+Why the gate is where it is, in the same window: auto-gate-record.md.
+
 ## qFACS (`math.qfacs`, math_qfacs.rs)
 See app-qfacs.md.
 

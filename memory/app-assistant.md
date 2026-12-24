@@ -16,5 +16,5 @@
 - show_plot answers with a PNG as MCP image content (command `plot.picture`, picture.rs), drawn by the layout engine from the counts and scales of `plot.frame`. It draws the gates directly under the shown population and lists those it could not draw. In the panel's direct mode the model gets the text only.
 - begin_job and end_job: the edits of an assistant's tools in between are one undo step (workspace-journal.md). An edit by the person in between is a step of its own and splits the job. A job ends by itself after 15 minutes without a tool call.
 - `crates/flowgo-app/tests/assistant_plates.rs` runs a made-up 96-well plate from raw files to an exported table.
-- show_math gives the formula, inputs and steps of one statistic (show-math.md), show_event_math those of one event's compensated or unmixed value. There is none for a table cell.
+- show_math gives the formula, inputs and steps of one statistic (show-math.md), show_event_math those of one event's compensated or unmixed value, explain_gate the rule behind an automatic gate (auto-gate-record.md). There is none for a table cell.
 - Not built: tools for layouts, heat maps, qFACS and LEGENDplex; a cancel for a long tool call.
