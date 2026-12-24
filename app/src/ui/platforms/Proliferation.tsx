@@ -1,11 +1,13 @@
 import { useEffect, useRef } from "react";
 import "../../styles/cellcycle.css";
 import "../../styles/platforms.css";
+import { eventsMath, type MathRequest } from "../../state/math";
 import { usePlatformState } from "../../state/platformStore";
 import { proliferationStore, type ProliferationResult } from "../../state/proliferation";
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
 import { useEscape } from "../keys";
+import { MathNumber } from "../math/MathNumber";
 
 const number = (value: number, digits = 0) =>
   value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -83,18 +85,22 @@ function superscript(n: number): string {
     .join("")}`;
 }
 
-function Results({ result }: { result: ProliferationResult }) {
-  const facts: [string, string][] = [
-    ["Division index", number(result.division_index, 3)],
-    ["Proliferation index", maybe(result.proliferation_index, 3)],
-    ["% divided", number(result.percent_divided, 1)],
-    ["Expansion index", number(result.expansion_index, 3)],
-    ["Replication index", maybe(result.replication_index, 3)],
-    ["Peak ratio", number(result.ratio, 3)],
-    ["CV", number(result.cv, 1)],
-    ["RMSD", number(result.rmsd, 2)],
-    ["Events", number(result.events)],
-    ["On scale", number(result.on_scale)],
+function Results({ result, analysis }: { result: ProliferationResult; analysis: Record<string, unknown> }) {
+  const math = (of: string, generation?: number): MathRequest => ({
+    command: "math.proliferation",
+    args: { ...analysis, number: of, ...(generation === undefined ? {} : { generation }) },
+  });
+  const facts: [string, string, MathRequest][] = [
+    ["Division index", number(result.division_index, 3), math("division_index")],
+    ["Proliferation index", maybe(result.proliferation_index, 3), math("proliferation_index")],
+    ["% divided", number(result.percent_divided, 1), math("percent_divided")],
+    ["Expansion index", number(result.expansion_index, 3), math("expansion_index")],
+    ["Replication index", maybe(result.replication_index, 3), math("replication_index")],
+    ["Peak ratio", number(result.ratio, 3), math("ratio")],
+    ["CV", number(result.cv, 1), math("cv")],
+    ["RMSD", number(result.rmsd, 2), math("rmsd")],
+    ["Events", number(result.events), eventsMath(analysis)],
+    ["On scale", number(result.on_scale), math("on_scale")],
   ];
   return (
     <div className="cc-results">
@@ -114,18 +120,26 @@ function Results({ result }: { result: ProliferationResult }) {
                 <span className="cc-swatch pf-swatch" data-gen={g.index % 6} />
                 {g.index}
               </th>
-              <td>{number(g.percent, 1)}</td>
-              <td>{number(g.count)}</td>
-              <td>{number(g.mean)}</td>
+              <td>
+                <MathNumber request={math("percent", g.index)}>{number(g.percent, 1)}</MathNumber>
+              </td>
+              <td>
+                <MathNumber request={math("count", g.index)}>{number(g.count)}</MathNumber>
+              </td>
+              <td>
+                <MathNumber request={math("mean", g.index)}>{number(g.mean)}</MathNumber>
+              </td>
             </tr>
           ))}
         </tbody>
       </table>
       <dl className="cc-facts pf-facts" aria-label="Proliferation statistics">
-        {facts.map(([name, value]) => (
+        {facts.map(([name, value, request]) => (
           <div key={name}>
             <dt>{name}</dt>
-            <dd>{value}</dd>
+            <dd>
+              <MathNumber request={request}>{value}</MathNumber>
+            </dd>
           </div>
         ))}
       </dl>
@@ -268,7 +282,7 @@ export function Proliferation() {
           ) : result ? (
             <>
               <ProliferationChart result={result} />
-              <Results result={result} />
+              <Results result={result} analysis={state.analysis} />
             </>
           ) : (
             <p className="cc-empty">

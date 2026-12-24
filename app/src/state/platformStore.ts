@@ -21,6 +21,8 @@ export interface PlatformState<S, R> extends ShowPlatform {
   parameters: ScaleRow[];
   settings: S;
   result: R | null;
+  /** The arguments `result` answers, for the math behind its numbers. */
+  analysis: Record<string, unknown>;
   loading: boolean;
   problem: string | null;
 }
@@ -57,6 +59,7 @@ export class PlatformStore<S, R> {
       parameters: [],
       settings: this.spec.start,
       result: null,
+      analysis: {},
       loading: false,
       problem: null,
     };
@@ -119,7 +122,7 @@ export class PlatformStore<S, R> {
     try {
       const result = await this.main.host.call<R>(this.spec.command, args);
       if (asked !== this.asked) return;
-      this.set({ result, loading: false });
+      this.set({ result, analysis: args, loading: false });
     } catch (error) {
       if (asked !== this.asked) return;
       this.set({ result: null, loading: false, problem: errorMessage(error) });

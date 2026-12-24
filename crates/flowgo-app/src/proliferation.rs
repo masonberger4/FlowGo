@@ -10,13 +10,13 @@
 //! block of events, whatever the size of the sample. Nothing is stored: the
 //! interface asks again when a setting changes.
 
-use flowgo_gate::{CHUNK_EVENTS, EventSource};
 use flowgo_platforms::Histogram;
-use flowgo_platforms::proliferation::{self, MAX_PEAKS, Settings};
+use flowgo_platforms::proliferation::{self, MAX_PEAKS, ProliferationWork, Settings};
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::Sampled;
+use crate::binned::Binned;
 use crate::error::AppError;
-use crate::plot::{check_mask, read_error, selected};
 use crate::session::Session;
 
 /// The most bins a proliferation histogram may have.
@@ -27,7 +27,7 @@ const DEFAULT_BINS: usize = 256;
 const DEFAULT_DECADES: f64 = 5.0;
 
 /// The arguments of `platforms.proliferation`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct ProliferationArgs {
     /// The sample.
     pub sample: u64,
@@ -118,9 +118,62 @@ fn positive(value: Option<f64>, what: &str) -> Result<Option<f64>, AppError> {
     }
 }
 
+/// A fitted proliferation model with what it was fitted to.
+pub(crate) struct DyeFit {
+    /// The sample.
+    pub sample: Sampled,
+    /// The low and high end of the scale, in fluorescence.
+    pub ends: (f64, f64),
+    /// Where its events went.
+    pub binned: Binned,
+    /// The histogram of log10 fluorescence.
+    pub hist: Histogram,
+    /// The model and its working.
+    pub work: ProliferationWork,
+}
+
 impl Session {
     /// Fits FlowJo's proliferation model to one parameter of a population.
     pub fn proliferation(&self, arguments: &ProliferationArgs) -> Result<ProliferationResult, AppError> {
+        let DyeFit {
+            sample,
+            binned,
+            hist,
+            work,
+            ..
+        } = self.dye_fit(arguments)?;
+        let fitted = work.result;
+        Ok(ProliferationResult {
+            parameter_name: sample.names.get(arguments.parameter).cloned().unwrap_or_default(),
+            events: binned.events,
+            on_scale: binned.on_scale,
+            generations: fitted
+                .generations
+                .iter()
+                .map(|g| GenerationResult {
+                    index: g.index,
+                    mean: g.mean,
+                    count: g.count,
+                    percent: g.percent,
+                })
+                .collect(),
+            ratio: fitted.ratio,
+            cv: fitted.cv * 100.0,
+            division_index: fitted.indices.division_index,
+            proliferation_index: fitted.indices.proliferation_index,
+            percent_divided: fitted.indices.percent_divided,
+            expansion_index: fitted.indices.expansion_index,
+            replication_index: fitted.indices.replication_index,
+            rmsd: fitted.rmsd,
+            log_min: hist.lo(),
+            log_max: hist.hi(),
+            counts: hist.counts().to_vec(),
+            curves: fitted.curves,
+        })
+    }
+
+    /// The fit behind [`Session::proliferation`], with its working.
+    pub(crate) fn dye_fit(&self, arguments: &ProliferationArgs) -> Result<DyeFit, AppError> {
         let sample = self.sampled(arguments.sample)?;
         let position = arguments.parameter;
         sample.check(position)?;
@@ -154,31 +207,11 @@ impl Session {
         let cv = positive(arguments.cv, "The CV")?;
 
         let (lo, hi) = (min.log10(), max.log10());
-        let (mask, _) = self.population_mask(&sample, arguments.population, &[position])?;
-        let mut source = self.source(&sample, &[position])?;
-        check_mask(mask.as_ref(), source.event_count())?;
-        let events = mask.as_ref().map_or(source.event_count(), |m| m.count());
-        let mut counts = vec![0.0; bins];
         let scale = bins as f64 / (hi - lo);
-        let mut on_scale = 0_u64;
-        let mut xs = vec![0.0; CHUNK_EVENTS];
-        let total = source.event_count();
-        let mut first = 0_u64;
-        while first < total {
-            let len = (total - first).min(CHUNK_EVENTS as u64) as usize;
-            let xs = &mut xs[..len];
-            source.read(position, first, xs).map_err(|e| read_error(&e))?;
-            selected(mask.as_ref(), first as usize, len, |place| {
-                let x = xs[place];
-                if x.is_finite() && x >= min && x < max {
-                    let bin = (((x.log10() - lo) * scale).max(0.0) as usize).min(bins - 1);
-                    counts[bin] += 1.0;
-                    on_scale += 1;
-                }
-            });
-            first += len as u64;
-        }
-
+        let mut binned = self.binned(&sample, arguments.population, position, (min, max), bins, |x| {
+            (x.log10() - lo) * scale
+        })?;
+        let counts = std::mem::take(&mut binned.counts);
         let hist = Histogram::new(lo, hi, counts)
             .ok_or_else(|| AppError::internal("The proliferation histogram is not valid."))?;
         let settings = Settings {
@@ -187,34 +220,14 @@ impl Session {
             cv: cv.map(|c| c / 100.0),
             peaks: arguments.peaks,
         };
-        let fitted = proliferation::fit(&hist, &settings)
+        let work = proliferation::work(&hist, &settings)
             .map_err(|e| AppError::invalid(format!("No proliferation model: {e}.")))?;
-        Ok(ProliferationResult {
-            parameter_name: sample.names.get(position).cloned().unwrap_or_default(),
-            events,
-            on_scale,
-            generations: fitted
-                .generations
-                .iter()
-                .map(|g| GenerationResult {
-                    index: g.index,
-                    mean: g.mean,
-                    count: g.count,
-                    percent: g.percent,
-                })
-                .collect(),
-            ratio: fitted.ratio,
-            cv: fitted.cv * 100.0,
-            division_index: fitted.indices.division_index,
-            proliferation_index: fitted.indices.proliferation_index,
-            percent_divided: fitted.indices.percent_divided,
-            expansion_index: fitted.indices.expansion_index,
-            replication_index: fitted.indices.replication_index,
-            rmsd: fitted.rmsd,
-            log_min: lo,
-            log_max: hi,
-            counts: hist.counts().to_vec(),
-            curves: fitted.curves,
+        Ok(DyeFit {
+            sample,
+            ends: (min, max),
+            binned,
+            hist,
+            work,
         })
     }
 }

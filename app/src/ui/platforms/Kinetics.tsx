@@ -8,10 +8,12 @@ import {
   type KineticsSmoothing,
   type KineticsStatistic,
 } from "../../state/kinetics";
+import { eventsMath, type MathRequest } from "../../state/math";
 import { usePlatformState } from "../../state/platformStore";
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
 import { useEscape } from "../keys";
+import { MathNumber } from "../math/MathNumber";
 
 const number = (value: number, digits = 0) =>
   value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -138,8 +140,14 @@ function KineticsChart(props: {
   );
 }
 
-function Ranges(props: { result: KineticsResult; onRemove: (i: number) => void; baseline: boolean }) {
-  const { result, onRemove, baseline } = props;
+function Ranges(props: {
+  result: KineticsResult;
+  analysis: Record<string, unknown>;
+  onRemove: (i: number) => void;
+  baseline: boolean;
+}) {
+  const { result, analysis, onRemove, baseline } = props;
+  const math = (of: string, range = 0): MathRequest => ({ command: "math.kinetics", args: { ...analysis, number: of, range } });
   const unit = result.time_name ? "s" : "event";
   return (
     <div className="cc-results kn-results">
@@ -179,12 +187,24 @@ function Ranges(props: { result: KineticsResult; onRemove: (i: number) => void; 
                   <>
                     <td>{number(r.start_t, 2)}</td>
                     <td>{number(r.end_t, 2)}</td>
-                    <td>{number(r.peak_t, 2)}</td>
-                    <td>{number(r.peak, 2)}</td>
-                    <td>{number(r.mean_y, 2)}</td>
-                    <td>{number(r.slope, 3)}</td>
-                    <td>{number(r.auc, 1)}</td>
-                    <td>{number(r.dt, 2)}</td>
+                    <td>
+                      <MathNumber request={math("peak_t", i)}>{number(r.peak_t, 2)}</MathNumber>
+                    </td>
+                    <td>
+                      <MathNumber request={math("peak", i)}>{number(r.peak, 2)}</MathNumber>
+                    </td>
+                    <td>
+                      <MathNumber request={math("mean_y", i)}>{number(r.mean_y, 2)}</MathNumber>
+                    </td>
+                    <td>
+                      <MathNumber request={math("slope", i)}>{number(r.slope, 3)}</MathNumber>
+                    </td>
+                    <td>
+                      <MathNumber request={math("auc", i)}>{number(r.auc, 1)}</MathNumber>
+                    </td>
+                    <td>
+                      <MathNumber request={math("dt", i)}>{number(r.dt, 2)}</MathNumber>
+                    </td>
                   </>
                 )}
                 <td>
@@ -200,7 +220,9 @@ function Ranges(props: { result: KineticsResult; onRemove: (i: number) => void; 
       <dl className="cc-facts">
         <div>
           <dt>Events</dt>
-          <dd>{number(result.events)}</dd>
+          <dd>
+            <MathNumber request={eventsMath(analysis)}>{number(result.events)}</MathNumber>
+          </dd>
         </div>
         <div>
           <dt>Time</dt>
@@ -209,7 +231,9 @@ function Ranges(props: { result: KineticsResult; onRemove: (i: number) => void; 
         {result.threshold !== null && (
           <div>
             <dt>Threshold</dt>
-            <dd>{number(result.threshold, 2)}</dd>
+            <dd>
+              <MathNumber request={math("threshold")}>{number(result.threshold, 2)}</MathNumber>
+            </dd>
           </div>
         )}
       </dl>
@@ -354,6 +378,7 @@ export function Kinetics() {
               />
               <Ranges
                 result={result}
+                analysis={state.analysis}
                 baseline={threshold}
                 onRemove={(i) => void platform.change({ ranges: settings.ranges.filter((_, at) => at !== i) })}
               />

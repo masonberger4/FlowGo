@@ -9,13 +9,13 @@
 //! the sample. Nothing is stored: the interface asks again when a setting
 //! changes.
 
-use flowgo_gate::{CHUNK_EVENTS, EventSource};
 use flowgo_platforms::Histogram;
-use flowgo_platforms::cell_cycle::{self, Model, Peak, Settings};
+use flowgo_platforms::cell_cycle::{self, CycleWork, Model, Peak, Settings};
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::Sampled;
+use crate::binned::Binned;
 use crate::error::AppError;
-use crate::plot::{check_mask, read_error, selected};
 use crate::session::Session;
 
 /// The most bins a cell cycle histogram may have.
@@ -35,7 +35,7 @@ pub enum CellCycleModel {
 }
 
 /// The arguments of `platforms.cellcycle`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct CellCycleArgs {
     /// The sample.
     pub sample: u64,
@@ -136,9 +136,51 @@ pub struct CellCycleResult {
     pub curve_g2: Vec<f64>,
 }
 
+/// A fitted cell cycle with what it was fitted to.
+pub(crate) struct CycleFit {
+    /// The sample.
+    pub sample: Sampled,
+    /// Where its events went.
+    pub binned: Binned,
+    /// The histogram.
+    pub hist: Histogram,
+    /// The model and its working.
+    pub work: CycleWork,
+}
+
 impl Session {
     /// Fits a cell cycle model to one parameter of a population.
     pub fn cell_cycle(&self, arguments: &CellCycleArgs) -> Result<CellCycleResult, AppError> {
+        let CycleFit {
+            sample,
+            binned,
+            hist,
+            work,
+        } = self.cycle_fit(arguments)?;
+        let fitted = work.result;
+        Ok(CellCycleResult {
+            parameter_name: sample.names.get(arguments.parameter).cloned().unwrap_or_default(),
+            model: arguments.model,
+            events: binned.events,
+            on_scale: binned.on_scale,
+            g1: fitted.g1.into(),
+            s_count: fitted.s_count,
+            s_percent: fitted.s_percent,
+            g2: fitted.g2.into(),
+            g2_g1_ratio: fitted.g2_g1_ratio,
+            rmsd: fitted.rmsd,
+            fit_range: fitted.fit_range,
+            min: hist.lo(),
+            max: hist.hi(),
+            counts: hist.counts().to_vec(),
+            curve_g1: fitted.curves.g1,
+            curve_s: fitted.curves.s,
+            curve_g2: fitted.curves.g2,
+        })
+    }
+
+    /// The fit behind [`Session::cell_cycle`], with its working.
+    pub(crate) fn cycle_fit(&self, arguments: &CellCycleArgs) -> Result<CycleFit, AppError> {
         let sample = self.sampled(arguments.sample)?;
         let position = arguments.parameter;
         sample.check(position)?;
@@ -162,31 +204,11 @@ impl Session {
             ));
         }
 
-        let (mask, _) = self.population_mask(&sample, arguments.population, &[position])?;
-        let mut source = self.source(&sample, &[position])?;
-        check_mask(mask.as_ref(), source.event_count())?;
-        let events = mask.as_ref().map_or(source.event_count(), |m| m.count());
-        let mut counts = vec![0.0; bins];
         let scale = bins as f64 / (max - min);
-        let mut on_scale = 0_u64;
-        let mut xs = vec![0.0; CHUNK_EVENTS];
-        let total = source.event_count();
-        let mut first = 0_u64;
-        while first < total {
-            let len = (total - first).min(CHUNK_EVENTS as u64) as usize;
-            let xs = &mut xs[..len];
-            source.read(position, first, xs).map_err(|e| read_error(&e))?;
-            selected(mask.as_ref(), first as usize, len, |place| {
-                let x = xs[place];
-                if x.is_finite() && x >= min && x < max {
-                    let bin = (((x - min) * scale) as usize).min(bins - 1);
-                    counts[bin] += 1.0;
-                    on_scale += 1;
-                }
-            });
-            first += len as u64;
-        }
-
+        let mut binned = self.binned(&sample, arguments.population, position, (min, max), bins, |x| {
+            (x - min) * scale
+        })?;
+        let counts = std::mem::take(&mut binned.counts);
         let hist = Histogram::new(min, max, counts)
             .ok_or_else(|| AppError::internal("The cell cycle histogram is not valid."))?;
         let settings = Settings {
@@ -199,26 +221,13 @@ impl Session {
             g2_g1_ratio: arguments.g2_g1_ratio,
             equal_cv: arguments.equal_cv,
         };
-        let fitted = cell_cycle::fit(&hist, &settings)
+        let work = cell_cycle::work(&hist, &settings)
             .map_err(|e| AppError::invalid(format!("No cell cycle: {e}.")))?;
-        Ok(CellCycleResult {
-            parameter_name: sample.names.get(position).cloned().unwrap_or_default(),
-            model: arguments.model,
-            events,
-            on_scale,
-            g1: fitted.g1.into(),
-            s_count: fitted.s_count,
-            s_percent: fitted.s_percent,
-            g2: fitted.g2.into(),
-            g2_g1_ratio: fitted.g2_g1_ratio,
-            rmsd: fitted.rmsd,
-            fit_range: fitted.fit_range,
-            min,
-            max,
-            counts: hist.counts().to_vec(),
-            curve_g1: fitted.curves.g1,
-            curve_s: fitted.curves.s,
-            curve_g2: fitted.curves.g2,
+        Ok(CycleFit {
+            sample,
+            binned,
+            hist,
+            work,
         })
     }
 }

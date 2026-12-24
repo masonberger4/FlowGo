@@ -7,7 +7,7 @@ paths:
   - "crates/flowgo-image/**"
   - "crates/flowgo-legendplex/**"
   - "crates/flowgo-qfacs/**"
-  - "crates/flowgo-app/src/{embed,cellcycle,proliferation,kinetics,images,legendplex,qfacs,derived,keywords,export}.rs"
+  - "crates/flowgo-app/src/{embed,cellcycle,proliferation,kinetics,images,legendplex,qfacs,derived,keywords,export,binned,math_fit,math_cellcycle,math_proliferation,math_kinetics}.rs"
   - "crates/flowgo-app/src/assistant/**"
   - "app/src/ui/{assistant,cellcycle,cells,derived,embed,keywords,legendplex,platforms,qfacs}/**"
 ---
@@ -17,7 +17,7 @@ paths:
 Notes in `memory/`. Read the ones that bear on your task:
 
 - `dimred.md`, `app-embed.md`: t-SNE, UMAP and FlowSOM
-- `platforms.md`: cell cycle, proliferation and kinetics
+- `platforms.md`: cell cycle, proliferation and kinetics, and the math behind their numbers
 - `plugins.md`: plugins
 - `a8-cell-images.md`: A8 cell images
 - `legendplex.md`: LEGENDplex

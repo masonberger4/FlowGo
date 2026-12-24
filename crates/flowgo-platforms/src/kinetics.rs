@@ -196,11 +196,106 @@ impl fmt::Display for KineticsError {
 
 impl std::error::Error for KineticsError {}
 
+/// The working behind the statistic of one bin, or behind a threshold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ValueWork {
+    /// The events the statistic was taken over. With "only cells over
+    /// threshold" these are the ones over it.
+    pub events: usize,
+    /// How the value came about.
+    pub how: How,
+    /// The value.
+    pub value: f64,
+}
+
+/// How a statistic was worked out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum How {
+    /// A percentile, the median included, of the values from low to high.
+    Ranked {
+        /// The percentile, 0 to 100.
+        percentile: f64,
+        /// Its place among the values, counted from 0: `percentile / 100 ×
+        /// (events - 1)`.
+        place: f64,
+        /// The value at the place, rounded down.
+        low: f64,
+        /// The value at the place, rounded up.
+        high: f64,
+    },
+    /// An arithmetic mean.
+    Mean {
+        /// The sum of the values.
+        sum: f64,
+    },
+    /// A geometric mean.
+    GeometricMean {
+        /// The sum of the natural logarithms of the values above 0.
+        log_sum: f64,
+        /// Events with a value above 0.
+        positive: usize,
+    },
+    /// The percent of the events over the threshold.
+    PercentOver {
+        /// Events over it.
+        over: usize,
+    },
+}
+
+/// The working behind one smoothed point.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SmoothWork {
+    /// The bins it is a mean of: each one's number, weight and value before
+    /// smoothing.
+    pub parts: Vec<(usize, f64, f64)>,
+    /// The sum of weight × value.
+    pub sum: f64,
+    /// The sum of the weights.
+    pub weight: f64,
+    /// The smoothed value, `sum / weight`.
+    pub value: f64,
+}
+
+/// One point of the curve in a time range.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RangePoint {
+    /// Its bin.
+    pub bin: usize,
+    /// The time at the centre of the bin.
+    pub t: f64,
+    /// The curve's value.
+    pub y: f64,
+    /// The area between the point before it and this one; 0 for the first.
+    pub area: f64,
+}
+
+/// The working behind the statistics of a time range.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangeWork {
+    /// The points of the curve in the range.
+    pub points: Vec<RangePoint>,
+    /// The sum of the times.
+    pub sum_t: f64,
+    /// The mean of the times.
+    pub mean_t: f64,
+    /// The sum of the values.
+    pub sum_y: f64,
+    /// The sum of (t - mean t)².
+    pub sxx: f64,
+    /// The sum of (t - mean t) × (Y - mean Y).
+    pub sxy: f64,
+    /// The statistics.
+    pub stats: RangeStats,
+}
+
 /// A kinetics curve: one point per time bin.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Curve {
     span: TimeRange,
     threshold: Option<f64>,
+    threshold_work: Option<ValueWork>,
+    works: Vec<Option<ValueWork>>,
+    smoothing: Smoothing,
     counts: Vec<u64>,
     raw: Vec<Option<f64>>,
     shown: Vec<Option<f64>>,
@@ -257,6 +352,26 @@ impl Curve {
         &self.shown
     }
 
+    /// The working behind the threshold, when it is a percentile.
+    #[must_use]
+    pub fn threshold_work(&self) -> Option<ValueWork> {
+        self.threshold_work
+    }
+
+    /// The working behind the statistic of bin `i` before smoothing; `None`
+    /// for a bin with no value.
+    #[must_use]
+    pub fn bin_work(&self, i: usize) -> Option<ValueWork> {
+        self.works.get(i).copied().flatten()
+    }
+
+    /// The working behind the smoothed value of bin `i`; `None` for a bin
+    /// with no value, or a curve that is not smoothed.
+    #[must_use]
+    pub fn smooth_work(&self, i: usize) -> Option<SmoothWork> {
+        smoothed(&self.raw, &weights(self.smoothing)?, i)
+    }
+
     /// The (time, value) points of the curve as shown, skipping empty bins.
     pub fn points(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
         self.shown
@@ -269,33 +384,56 @@ impl Curve {
     /// `None` when no bin with a value has its centre in the range.
     #[must_use]
     pub fn range_stats(&self, range: TimeRange) -> Option<RangeStats> {
-        let pts: Vec<(f64, f64)> = self.points().filter(|&(t, _)| range.contains(t)).collect();
-        let &(t0, y0) = pts.first()?;
-        let (mut peak_t, mut peak) = (t0, y0);
-        for &(t, y) in &pts {
-            if y > peak {
-                (peak_t, peak) = (t, y);
+        self.range_work(range).map(|work| work.stats)
+    }
+
+    /// The statistics of a time range with the working behind them.
+    #[must_use]
+    pub fn range_work(&self, range: TimeRange) -> Option<RangeWork> {
+        let mut points: Vec<RangePoint> = Vec::new();
+        for (bin, value) in self.shown.iter().enumerate() {
+            let t = self.center(bin);
+            if let Some(y) = *value
+                && range.contains(t)
+            {
+                let area = points
+                    .last()
+                    .map_or(0.0, |before| (t - before.t) * (before.y + y) / 2.0);
+                points.push(RangePoint { bin, t, y, area });
             }
         }
-        let n = pts.len() as f64;
-        let mean_t = pts.iter().map(|p| p.0).sum::<f64>() / n;
-        let mean_y = pts.iter().map(|p| p.1).sum::<f64>() / n;
-        let sxx: f64 = pts.iter().map(|p| (p.0 - mean_t).powi(2)).sum();
-        let sxy: f64 = pts.iter().map(|p| (p.0 - mean_t) * (p.1 - mean_y)).sum();
+        let first = *points.first()?;
+        let (mut peak_t, mut peak) = (first.t, first.y);
+        for point in &points {
+            if point.y > peak {
+                (peak_t, peak) = (point.t, point.y);
+            }
+        }
+        let n = points.len() as f64;
+        let sum_t = points.iter().map(|p| p.t).sum::<f64>();
+        let sum_y = points.iter().map(|p| p.y).sum::<f64>();
+        let (mean_t, mean_y) = (sum_t / n, sum_y / n);
+        let sxx: f64 = points.iter().map(|p| (p.t - mean_t).powi(2)).sum();
+        let sxy: f64 = points.iter().map(|p| (p.t - mean_t) * (p.y - mean_y)).sum();
         let slope = if sxx > 0.0 { sxy / sxx } else { 0.0 };
-        let auc = pts
-            .windows(2)
-            .map(|w| (w[1].0 - w[0].0) * (w[0].1 + w[1].1) / 2.0)
-            .sum();
-        Some(RangeStats {
+        let stats = RangeStats {
             start_t: range.start,
             end_t: range.end,
             peak_t,
             peak,
             mean_y,
             slope,
-            auc,
+            auc: points.iter().map(|p| p.area).sum(),
             dt: range.end - range.start,
+        };
+        Some(RangeWork {
+            points,
+            sum_t,
+            mean_t,
+            sum_y,
+            sxx,
+            sxy,
+            stats,
         })
     }
 }
@@ -374,6 +512,7 @@ pub fn curve(times: &[f64], values: &[f64], settings: &Settings) -> Result<Curve
         return Err(KineticsError::BadAxis);
     }
 
+    let mut threshold_work = None;
     let threshold = match settings.threshold {
         Some(Threshold::Absolute(t)) => Some(t),
         Some(Threshold::PercentileOf { range, percentile }) => {
@@ -388,7 +527,9 @@ pub fn curve(times: &[f64], values: &[f64], settings: &Settings) -> Result<Curve
                 return Err(KineticsError::EmptyThresholdRange);
             }
             v.sort_unstable_by(f64::total_cmp);
-            Some(ranked(&v, percentile))
+            let work = ranked(&v, percentile);
+            threshold_work = Some(work);
+            Some(work.value)
         }
         None => None,
     };
@@ -437,16 +578,25 @@ pub fn curve(times: &[f64], values: &[f64], settings: &Settings) -> Result<Curve
         }
     }
 
-    let raw: Vec<Option<f64>> = (0..bins)
+    let works: Vec<Option<ValueWork>> = (0..bins)
         .map(|b| {
             let bin = &mut buf[starts[b]..starts[b + 1]];
             bin_statistic(bin, settings, threshold)
         })
         .collect();
-    let shown = smooth(&raw, settings.smoothing);
+    let raw: Vec<Option<f64>> = works.iter().map(|work| work.map(|w| w.value)).collect();
+    let shown = match weights(settings.smoothing) {
+        Some(weights) => (0..bins)
+            .map(|i| smoothed(&raw, &weights, i).map(|work| work.value))
+            .collect(),
+        None => raw.clone(),
+    };
     Ok(Curve {
         span,
         threshold,
+        threshold_work,
+        works,
+        smoothing: settings.smoothing,
         counts,
         raw,
         shown,
@@ -462,14 +612,18 @@ fn check_percentile(p: f64) -> Result<(), KineticsError> {
 }
 
 /// The statistic of one bin's values (reordered in place).
-fn bin_statistic(bin: &mut [f64], settings: &Settings, threshold: Option<f64>) -> Option<f64> {
+fn bin_statistic(bin: &mut [f64], settings: &Settings, threshold: Option<f64>) -> Option<ValueWork> {
     if bin.is_empty() {
         return None;
     }
     if settings.statistic == Statistic::PercentOverThreshold {
         let t = threshold?;
         let over = bin.iter().filter(|&&y| y > t).count();
-        return Some(100.0 * over as f64 / bin.len() as f64);
+        return Some(ValueWork {
+            events: bin.len(),
+            how: How::PercentOver { over },
+            value: 100.0 * over as f64 / bin.len() as f64,
+        });
     }
     let vals: &mut [f64] = if settings.over_threshold_only {
         let t = threshold?;
@@ -497,59 +651,85 @@ fn bin_statistic(bin: &mut [f64], settings: &Settings, threshold: Option<f64>) -
             vals.sort_unstable_by(f64::total_cmp);
             Some(ranked(vals, p))
         }
-        Statistic::Mean => Some(vals.iter().sum::<f64>() / vals.len() as f64),
+        Statistic::Mean => {
+            let sum = vals.iter().sum::<f64>();
+            Some(ValueWork {
+                events: vals.len(),
+                how: How::Mean { sum },
+                value: sum / vals.len() as f64,
+            })
+        }
         Statistic::GeometricMean => {
-            let (sum, n) = vals
+            let (log_sum, positive) = vals
                 .iter()
                 .filter(|&&y| y > 0.0)
                 .fold((0.0, 0usize), |(s, n), &y| (s + y.ln(), n + 1));
-            (n > 0).then(|| (sum / n as f64).exp())
+            (positive > 0).then(|| ValueWork {
+                events: vals.len(),
+                how: How::GeometricMean { log_sum, positive },
+                value: (log_sum / positive as f64).exp(),
+            })
         }
         Statistic::PercentOverThreshold => None,
     }
 }
 
 /// The `p`th percentile of sorted values, interpolating between ranks.
-fn ranked(sorted: &[f64], p: f64) -> f64 {
-    let pos = p / 100.0 * (sorted.len() - 1) as f64;
-    let lo = pos.floor() as usize;
-    let hi = pos.ceil() as usize;
-    sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo as f64)
+fn ranked(sorted: &[f64], p: f64) -> ValueWork {
+    let place = p / 100.0 * (sorted.len() - 1) as f64;
+    let low = sorted[place.floor() as usize];
+    let high = sorted[place.ceil() as usize];
+    ValueWork {
+        events: sorted.len(),
+        how: How::Ranked {
+            percentile: p,
+            place,
+            low,
+            high,
+        },
+        value: low + (high - low) * (place - place.floor()),
+    }
 }
 
-fn smooth(raw: &[Option<f64>], smoothing: Smoothing) -> Vec<Option<f64>> {
+/// The weight of a bin by its distance from the one that is smoothed, or
+/// nothing when the curve is not smoothed.
+fn weights(smoothing: Smoothing) -> Option<Vec<f64>> {
     let (half, gaussian) = match smoothing {
-        Smoothing::None => return raw.to_vec(),
+        Smoothing::None => return None,
         Smoothing::MovingAverage { half_width } => (half_width, false),
         Smoothing::Gaussian { half_width } => (half_width, true),
     };
-    if half == 0 {
-        return raw.to_vec();
-    }
     let sigma = half as f64 / 2.0;
-    let weights: Vec<f64> = (0..=half)
-        .map(|d| {
-            if gaussian {
-                (-0.5 * (d as f64 / sigma).powi(2)).exp()
-            } else {
-                1.0
-            }
-        })
-        .collect();
-    (0..raw.len())
-        .map(|i| {
-            raw[i]?;
-            let lo = i.saturating_sub(half);
-            let hi = (i + half).min(raw.len() - 1);
-            let (mut s, mut w) = (0.0, 0.0);
-            for (j, v) in raw.iter().enumerate().take(hi + 1).skip(lo) {
-                if let Some(v) = v {
-                    let wj = weights[i.abs_diff(j)];
-                    s += wj * v;
-                    w += wj;
+    (half > 0).then(|| {
+        (0..=half)
+            .map(|d| {
+                if gaussian {
+                    (-0.5 * (d as f64 / sigma).powi(2)).exp()
+                } else {
+                    1.0
                 }
-            }
-            Some(s / w)
-        })
-        .collect()
+            })
+            .collect()
+    })
+}
+
+/// Bin `i` smoothed with its neighbours.
+fn smoothed(raw: &[Option<f64>], weights: &[f64], i: usize) -> Option<SmoothWork> {
+    (*raw.get(i)?)?;
+    let half = weights.len() - 1;
+    let hi = (i + half).min(raw.len() - 1);
+    let parts: Vec<(usize, f64, f64)> = (i.saturating_sub(half)..=hi)
+        .filter_map(|j| Some((j, weights[i.abs_diff(j)], raw[j]?)))
+        .collect();
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for &(_, w, value) in &parts {
+        sum += w * value;
+        weight += w;
+    }
+    Some(SmoothWork {
+        parts,
+        sum,
+        weight,
+        value: sum / weight,
+    })
 }

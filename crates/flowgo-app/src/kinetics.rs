@@ -15,7 +15,7 @@ use std::path::Path;
 
 use flowgo_fcs::FcsFile;
 use flowgo_gate::{CHUNK_EVENTS, EventSource};
-use flowgo_platforms::kinetics::{self, Settings, Smoothing, Statistic, Threshold, TimeRange};
+use flowgo_platforms::kinetics::{self, Curve, Settings, Smoothing, Statistic, Threshold, TimeRange};
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::Sampled;
@@ -59,7 +59,7 @@ pub enum KineticsSmoothing {
 }
 
 /// The arguments of `platforms.kinetics`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct KineticsArgs {
     /// The sample.
     pub sample: u64,
@@ -191,9 +191,60 @@ fn percentile(p: f64) -> Result<f64, AppError> {
     }
 }
 
+/// A kinetics curve with what it was made from.
+pub(crate) struct TimeCurve {
+    /// The sample.
+    pub sample: Sampled,
+    /// The position of its time parameter and the seconds in one unit of it
+    /// as the event source shows it, or nothing when the event number stands
+    /// in for time.
+    pub time: Option<(usize, f64)>,
+    /// Events of the population.
+    pub events: u64,
+    /// The curve and its working.
+    pub curve: Curve,
+}
+
 impl Session {
     /// A statistic of one parameter of a population against time.
     pub fn kinetics(&self, arguments: &KineticsArgs) -> Result<KineticsResult, AppError> {
+        let TimeCurve {
+            sample,
+            time,
+            events,
+            curve,
+        } = self.time_curve(arguments)?;
+        let span = curve.span();
+        Ok(KineticsResult {
+            parameter_name: sample.names.get(arguments.parameter).cloned().unwrap_or_default(),
+            time_name: time.and_then(|(t, _)| sample.names.get(t).cloned()),
+            events,
+            span: (span.start, span.end),
+            threshold: curve.threshold(),
+            counts: curve.counts().to_vec(),
+            raw: curve.raw().to_vec(),
+            values: curve.values().to_vec(),
+            ranges: arguments
+                .ranges
+                .iter()
+                .map(|&(a, b)| {
+                    curve.range_stats(TimeRange::new(a, b)).map(|s| RangeResult {
+                        start_t: s.start_t,
+                        end_t: s.end_t,
+                        peak_t: s.peak_t,
+                        peak: s.peak,
+                        mean_y: s.mean_y,
+                        slope: s.slope,
+                        auc: s.auc,
+                        dt: s.dt,
+                    })
+                })
+                .collect(),
+        })
+    }
+
+    /// The curve behind [`Session::kinetics`], with its working.
+    pub(crate) fn time_curve(&self, arguments: &KineticsArgs) -> Result<TimeCurve, AppError> {
         let sample = self.sampled(arguments.sample)?;
         let position = arguments.parameter;
         sample.check(position)?;
@@ -283,33 +334,11 @@ impl Session {
 
         let curve = kinetics::curve(&times, &values, &settings)
             .map_err(|e| AppError::invalid(format!("No kinetics curve: {e}.")))?;
-        drop((times, values));
-        let span = curve.span();
-        Ok(KineticsResult {
-            parameter_name: sample.names.get(position).cloned().unwrap_or_default(),
-            time_name: time.and_then(|(t, _)| sample.names.get(t).cloned()),
+        Ok(TimeCurve {
+            sample,
+            time,
             events,
-            span: (span.start, span.end),
-            threshold: curve.threshold(),
-            counts: curve.counts().to_vec(),
-            raw: curve.raw().to_vec(),
-            values: curve.values().to_vec(),
-            ranges: arguments
-                .ranges
-                .iter()
-                .map(|&(a, b)| {
-                    curve.range_stats(TimeRange::new(a, b)).map(|s| RangeResult {
-                        start_t: s.start_t,
-                        end_t: s.end_t,
-                        peak_t: s.peak_t,
-                        peak: s.peak,
-                        mean_y: s.mean_y,
-                        slope: s.slope,
-                        auc: s.auc,
-                        dt: s.dt,
-                    })
-                })
-                .collect(),
+            curve,
         })
     }
 }

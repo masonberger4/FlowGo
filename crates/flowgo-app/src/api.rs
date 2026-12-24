@@ -68,6 +68,9 @@
 //! | `math.event` | [`EventMathArgs`](crate::math::EventMathArgs) | [`Math`](crate::math::Math): the math behind one event's compensated, unmixed or derived value |
 //! | `math.gate` | [`GateMathArgs`](crate::auto_record::GateMathArgs) | [`Math`](crate::math::Math): why an automatic gate is where it is |
 //! | `math.qfacs` | [`QfacsMathArgs`](crate::math_qfacs::QfacsMathArgs) | [`Math`](crate::math::Math): the math behind one number of the last qFACS run |
+//! | `math.cellcycle` | [`CellCycleMathArgs`](crate::math_cellcycle::CellCycleMathArgs) | [`Math`](crate::math::Math): the math behind one number of a cell cycle |
+//! | `math.proliferation` | [`ProliferationMathArgs`](crate::math_proliferation::ProliferationMathArgs) | [`Math`](crate::math::Math): the math behind one number of a proliferation model |
+//! | `math.kinetics` | [`KineticsMathArgs`](crate::math_kinetics::KineticsMathArgs) | [`Math`](crate::math::Math): the math behind one number of a kinetics curve |
 //! | `math.legendplex` | [`LegendplexMathArgs`](crate::math_legendplex::LegendplexMathArgs) | [`Math`](crate::math::Math): the math behind one number of the last LEGENDplex run |
 //! | `embed.run` | [`RunArgs`](crate::embed::RunArgs) | [`RunReport`](crate::embed::RunReport) |
 //! | `embed.list` | [`ListArgs`](crate::embed::ListArgs) | list of [`EmbedRow`](crate::embed::EmbedRow) |
@@ -252,6 +255,9 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "math.event" => json(session.event_math(&args(arguments)?)?),
         "math.gate" => json(session.gate_math(&args(arguments)?)?),
         "math.qfacs" => json(session.qfacs_math(&args(arguments)?)?),
+        "math.cellcycle" => json(session.cell_cycle_math(&args(arguments)?)?),
+        "math.proliferation" => json(session.proliferation_math(&args(arguments)?)?),
+        "math.kinetics" => json(session.kinetics_math(&args(arguments)?)?),
         "math.legendplex" => json(session.legendplex_math(&args(arguments)?)?),
         "embed.run" => json(session.run_embedding(args(arguments)?)?),
         "embed.list" => json(session.embeddings(&args(arguments)?)?),

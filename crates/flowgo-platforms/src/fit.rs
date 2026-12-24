@@ -2,6 +2,39 @@
 //! the normal distribution function it needs. Small and dependency free: a
 //! platform fits at most a dozen parameters to a few hundred bins.
 
+/// One number a fit found by trying: where it started, where it ended, and
+/// what the sum the fit makes small becomes when the number alone is moved.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Searched {
+    /// Where the search started.
+    pub start: f64,
+    /// What it found.
+    pub value: f64,
+    /// The sum with this number 1% lower. `None` when the model has no such
+    /// curve.
+    pub lower: Option<f64>,
+    /// The sum with this number 1% higher.
+    pub higher: Option<f64>,
+}
+
+impl Searched {
+    /// Moves `value` by 1% each way and asks `sum` what that gives.
+    pub(crate) fn new(start: f64, value: f64, sum: impl Fn(f64) -> Option<f64>) -> Self {
+        Self {
+            start,
+            value,
+            lower: sum(value * 0.99),
+            higher: sum(value * 1.01),
+        }
+    }
+}
+
+/// How far a bin's count is from the model, as the fits weigh it: divided by
+/// the square root of the count, or by 1 for an empty bin.
+pub(crate) fn weighted(count: f64, model: f64) -> f64 {
+    (count - model) / count.max(1.0).sqrt()
+}
+
 /// The normal cumulative distribution at `z` standard deviations.
 pub(crate) fn normal_cdf(z: f64) -> f64 {
     0.5 * erfc(-z / std::f64::consts::SQRT_2)

@@ -6,7 +6,7 @@ import { pickDyeParameter, proliferationArguments, type ProliferationState } fro
 const row = (index: number, name: string, label?: string): ScaleRow =>
   ({ index, name, label, scale: { type: "linear" }, stored: false }) as unknown as ScaleRow;
 
-const shown = { open: true, sample: 4, sampleName: "A01", population: 9, populationName: "Live", parameters: [], result: null, loading: false, problem: null };
+const shown = { open: true, sample: 4, sampleName: "A01", population: 9, populationName: "Live", parameters: [], result: null, analysis: {}, loading: false, problem: null };
 
 describe("parameter picks", () => {
   it("finds a proliferation dye by name or label, area first", () => {
