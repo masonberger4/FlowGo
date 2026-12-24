@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::{Sampled, StatArgs};
 use crate::error::AppError;
 use crate::gating::StatSpec;
+use crate::math::{Math, StatMathArgs};
 use crate::session::Session;
 
 /// The arguments of `plate.heatmap`.
@@ -22,6 +23,25 @@ use crate::session::Session;
 pub struct HeatmapArgs {
     /// The samples, usually those of one plate.
     pub samples: Vec<u64>,
+    /// What each cell shows.
+    #[serde(flatten)]
+    pub of: HeatmapStat,
+}
+
+/// The arguments of `math.heatmap`: the number of one sample in the reply
+/// of `plate.heatmap`.
+#[derive(Debug, Deserialize)]
+pub struct HeatmapMathArgs {
+    /// The sample.
+    pub sample: u64,
+    /// What the cell shows.
+    #[serde(flatten)]
+    pub of: HeatmapStat,
+}
+
+/// The statistic a heat map shows, named the same way for every sample.
+#[derive(Debug, Deserialize)]
+pub struct HeatmapStat {
     /// The population's names from the top of the tree down. Empty is all
     /// events.
     #[serde(default)]
@@ -106,16 +126,17 @@ impl Session {
     /// One statistic of one population for each of the samples, placed on
     /// their plate.
     pub fn plate_heatmap(&self, arguments: &HeatmapArgs) -> Result<HeatmapReply, AppError> {
-        if arguments.stat == "freq_of" {
+        let of = &arguments.of;
+        if of.stat == "freq_of" {
             return Err(AppError::invalid("A heat map cannot show the statistic freq_of."));
         }
         // The statistic itself is checked once, so a mistake in it is an
         // error and not the same reason in every well.
         StatSpec {
             population: None,
-            stat: arguments.stat.clone(),
-            parameter: arguments.parameter.as_ref().map(|_| 0),
-            percentile: arguments.percentile,
+            stat: of.stat.clone(),
+            parameter: of.parameter.as_ref().map(|_| 0),
+            percentile: of.percentile,
             of: None,
         }
         .request()?;
@@ -130,7 +151,7 @@ impl Session {
                 .or_else(|| well_of_name(&sample.record.name))
                 .map(str::to_owned);
             let position = well.as_deref().and_then(well_position);
-            let (value, problem) = match self.heatmap_value(&sample, arguments) {
+            let (value, problem) = match self.heatmap_value(&sample, of) {
                 Ok(value) => (value, None),
                 Err(error) => (None, Some(error.message)),
             };
@@ -150,9 +171,31 @@ impl Session {
         Ok(HeatmapReply { cells, low, high })
     }
 
-    fn heatmap_value(&self, sample: &Sampled, arguments: &HeatmapArgs) -> Result<Option<f64>, AppError> {
+    fn heatmap_value(&self, sample: &Sampled, of: &HeatmapStat) -> Result<Option<f64>, AppError> {
+        let reply = self.statistics(&StatArgs {
+            sample: sample.id,
+            requests: vec![of.request(sample)?],
+        })?;
+        Ok(reply.values.first().copied().flatten())
+    }
+
+    /// The math behind the number of one sample on a heat map.
+    pub fn heatmap_math(&self, arguments: &HeatmapMathArgs) -> Result<Math, AppError> {
+        let request = arguments.of.request(&self.sampled(arguments.sample)?)?;
+        self.statistic_math(&StatMathArgs {
+            sample: arguments.sample,
+            request,
+            front: None,
+        })
+    }
+}
+
+impl HeatmapStat {
+    /// The statistic of this sample: its own population and parameter with
+    /// these names.
+    fn request(&self, sample: &Sampled) -> Result<StatSpec, AppError> {
         let mut population = None;
-        for name in &arguments.path {
+        for name in &self.path {
             let found = sample.def.as_ref().and_then(|def| {
                 def.populations()
                     .find(|(_, stored)| stored.parent == population && &stored.name == name)
@@ -161,28 +204,24 @@ impl Session {
                 return Err(AppError::not_found(format!(
                     "{} has no population named {}.",
                     sample.record.name,
-                    arguments.path.join(" / ")
+                    self.path.join(" / ")
                 )));
             };
             population = Some(id);
         }
-        let parameter = match &arguments.parameter {
+        let parameter = match &self.parameter {
             Some(name) => Some(sample.position(name).ok_or_else(|| {
                 AppError::not_found(format!("{} has no parameter named {name}.", sample.record.name))
             })?),
             None => None,
         };
-        let reply = self.statistics(&StatArgs {
-            sample: sample.id,
-            requests: vec![StatSpec {
-                population: population.map(|id| id.0),
-                stat: arguments.stat.clone(),
-                parameter,
-                percentile: arguments.percentile,
-                of: None,
-            }],
-        })?;
-        Ok(reply.values.first().copied().flatten())
+        Ok(StatSpec {
+            population: population.map(|id| id.0),
+            stat: self.stat.clone(),
+            parameter,
+            percentile: self.percentile,
+            of: None,
+        })
     }
 }
 

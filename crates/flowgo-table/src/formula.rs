@@ -1081,12 +1081,21 @@ pub fn explain(
     row: usize,
     column: usize,
 ) -> Result<FormulaWork, FormulaError> {
+    let problem = fill(definition, rows).into_iter().nth(column).flatten();
+    problem.map_or_else(|| explain_filled(definition, rows, row, column), Err)
+}
+
+/// Like [`explain`], over rows that [`fill`] has filled and for a column it
+/// gave no problem for. For the working of many cells of one table.
+pub fn explain_filled(
+    definition: &TableDefinition,
+    rows: &[Vec<Value>],
+    row: usize,
+    column: usize,
+) -> Result<FormulaWork, FormulaError> {
     let Some(ColumnValue::Formula(text)) = definition.columns.get(column).map(|c| &c.value) else {
         return error("the column holds no formula");
     };
-    if let Some(problem) = fill(definition, rows).swap_remove(column) {
-        return Err(problem);
-    }
     let formula = Formula::parse(text)?;
     let labels = labels(definition);
     let columns = |name: &str| find(&labels, name);

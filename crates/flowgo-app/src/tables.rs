@@ -279,7 +279,7 @@ impl TableRecord {
 
 /// Lists why formula columns cannot be computed, and says whether the
 /// table has a formula, which may read hidden columns.
-fn formula_problems(definition: &TableDefinition, problems: &mut Problems) -> bool {
+pub(crate) fn formula_problems(definition: &TableDefinition, problems: &mut Problems) -> bool {
     let mut any = false;
     for (column, problem) in definition.columns.iter().zip(formula::check(definition)) {
         if matches!(column.value, ColumnValue::Formula(_)) {
@@ -476,6 +476,10 @@ pub struct RunTable {
     /// table for a Tableau data connection (see [`flowgo_table::LongSink`]).
     #[serde(default)]
     pub layout: Option<String>,
+    /// Whether an Excel export has a second sheet, `Math`, with the formula,
+    /// inputs and steps of every calculated number. Off by default.
+    #[serde(default)]
+    pub math: bool,
 }
 
 /// One row of a preview.
@@ -577,11 +581,12 @@ fn table_report(open: &Open, step: Option<Step>) -> Result<TableReport, AppError
     })
 }
 
-fn table_error(error: TableError) -> AppError {
+pub(crate) fn table_error(error: TableError) -> AppError {
     AppError::new("io", format!("The table could not be written: {error}."))
 }
 
 /// Where an export goes and in which format.
+#[derive(PartialEq)]
 enum Format {
     Xlsx,
     Csv,
@@ -604,7 +609,7 @@ fn format_of(path: &Path) -> Result<Format, AppError> {
 
 /// Keeps the first problems and counts the rest.
 #[derive(Default)]
-struct Problems {
+pub(crate) struct Problems {
     lines: Vec<String>,
     more: usize,
 }
@@ -808,7 +813,7 @@ impl Session {
     /// One sample's row: its name and one value per column given. Formula
     /// columns are left empty for the table engine to compute, and so are
     /// hidden columns unless `hidden` says a formula may read them.
-    fn table_row(
+    pub(crate) fn table_row(
         &self,
         id: u64,
         columns: &[&ColumnRecord],
@@ -953,6 +958,11 @@ impl Session {
                 )));
             }
         };
+        if arguments.math && (tableau || format == Format::Csv) {
+            return Err(AppError::invalid(
+                "The math is a second sheet of an Excel file in FlowJo's layout, so it needs a path ending in .xlsx.",
+            ));
+        }
         if tableau {
             return self.export_tableau(&path, format, &mut definition, &table, &samples, visible);
         }
@@ -962,6 +972,9 @@ impl Session {
         };
         let mut problems = Problems::default();
         let rows = match format {
+            Format::Xlsx if arguments.math => {
+                self.export_with_math(&path, &table, &samples, options, arguments, &mut problems)?
+            }
             Format::Xlsx => {
                 let sink = XlsxFile::create(&path).map_err(table_error)?;
                 self.write_table(&definition, options, sink, &samples, &columns, &mut problems)?

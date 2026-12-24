@@ -375,6 +375,10 @@ export function TableEditor() {
                     </select>
                   </label>
                   <div className="fj-space" />
+                  <label className="tables-math" title="Adds a sheet to the Excel file with the formula, the values that went in and each step of every number">
+                    <input type="checkbox" checked={state.math} onChange={(event) => tables.setMath(event.target.checked)} />
+                    With the math
+                  </label>
                   <button
                     type="button"
                     className="button primary"

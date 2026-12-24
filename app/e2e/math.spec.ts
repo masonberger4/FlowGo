@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
@@ -75,8 +76,45 @@ test("numbers open to their math", async ({ page }) => {
   await preview.getByRole("row", { name: /^Mean/ }).getByRole("cell").nth(0).getByRole("button").click();
   await expect(math.getByRole("heading", { name: "Mean of Share" })).toBeVisible();
   await page.keyboard.press("Escape");
+  await expect(math).toBeHidden();
+
+  // The export has the math on a sheet of its own when it is asked for.
+  const file = join(process.env.FLOWGO_E2E_DIR ?? "", "Shares with math.xlsx");
+  await tables.getByRole("checkbox", { name: "With the math" }).check();
+  page.once("dialog", (dialog) => void dialog.accept(file));
+  await tables.getByRole("button", { name: "Export…" }).click();
+  await expect(page.locator(".toast", { hasText: "The math is on the sheet Math." })).toBeVisible();
+  expect(existsSync(file)).toBe(true);
   await page.keyboard.press("Escape");
   await expect(tables).toBeHidden();
+
+  // The counts and percents of the gating tree and the sample list, by a right-click.
+  const shown = (await share.getAttribute("title")) ?? "";
+  for (const [row, group] of [
+    [page.getByRole("treeitem", { name: /Cells/ }), "See the math"],
+    [page.getByRole("option", { name: /fortessa/ }), "See the math of Cells"],
+  ] as const) {
+    await row.click({ button: "right" });
+    await page.getByRole("menuitem", { name: group }).click();
+    await page.getByRole("menuitem", { name: "Percent of parent" }).click();
+    await expect(math.getByRole("heading", { name: "Percent of parent" })).toBeVisible();
+    await expect(math.locator('[data-math="result"]')).toHaveText(shown);
+    await page.keyboard.press("Escape");
+    await expect(math).toBeHidden();
+  }
+
+  // The number of a well on the heat map.
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Heat map", exact: true }).click();
+  await page.getByRole("gridcell", { name: /^A1:/ }).click();
+  await page.getByLabel("Population").selectOption({ label: "Cells" });
+  await page.getByLabel("Statistic").selectOption({ label: "Median" });
+  await expect(page.getByRole("grid")).toHaveAttribute("aria-busy", "false");
+  await page.locator(".heat-number").getByRole("button").click();
+  await expect(math.getByRole("heading", { name: /^Median of/ })).toBeVisible();
+  await expect(math).toContainText("Cells · fortessa");
+  await page.keyboard.press("Escape");
+  await expect(math).toBeHidden();
   await engine(page, "workspace.close");
 });
 

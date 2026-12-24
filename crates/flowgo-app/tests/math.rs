@@ -501,3 +501,159 @@ fn one_event_of_a_derived_parameter_opens_to_its_math() {
         .collect();
     assert_eq!(calculated, (11..18).collect::<Vec<u64>>());
 }
+
+#[test]
+fn a_heat_map_well_opens_to_its_math() {
+    let (s, samples, _) = workspace("heatmap");
+    for (stat, parameter) in [("count", None), ("freq_parent", None), ("median", Some("FSC-A"))] {
+        let of = json!({ "path": ["Cells", "Live"], "stat": stat, "parameter": parameter });
+        let mut asked = of.clone();
+        asked["samples"] = json!(samples);
+        let map = call(&s, "plate.heatmap", asked);
+        for (sample, cell) in samples.iter().zip(map["cells"].as_array().unwrap()) {
+            let mut asked = of.clone();
+            asked["sample"] = (*sample).into();
+            let math = call(&s, "math.heatmap", asked);
+            assert_eq!(number(&math["result"]), cell["value"].as_f64().unwrap(), "{stat}");
+            let name = cell["name"].as_str().unwrap();
+            assert_eq!(math["place"], format!("Cells / Live · {name}"));
+        }
+    }
+    let missing = json!({ "sample": samples[0], "path": ["Dead"], "stat": "count" });
+    assert_eq!(
+        dispatch(&s, "math.heatmap", missing).unwrap_err().code,
+        "not_found"
+    );
+}
+
+#[test]
+fn a_control_behind_a_plot_opens_to_its_math() {
+    let (s, samples, [cells, live]) = workspace("control");
+    // The control's own gate is another one, so that using it would show.
+    let gate = json!({ "type": "polygon", "x": 0, "y": 1,
+        "vertices": [[0, 0], [30_000, 0], [30_000, 30_000], [0, 30_000]] });
+    let made = call(
+        &s,
+        "gates.add",
+        json!({ "sample": samples[0], "name": "Low", "parent": live, "gate": gate }),
+    );
+    let low = made["ids"][0].as_u64().unwrap();
+    let frame = s.plot_frame(
+        &serde_json::from_value(json!({ "sample": samples[0], "x": 0, "y": 1, "control": samples[1] }))
+            .unwrap(),
+    );
+    let gates = frame.unwrap().header["gates"].clone();
+    for population in [cells, live, low] {
+        let row = gates
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|gate| gate["id"] == population)
+            .unwrap();
+        let front = json!({ "sample": samples[0], "x": 0, "y": 1 });
+        let math = call(
+            &s,
+            "math.stat",
+            json!({ "sample": samples[1], "population": population, "stat": "freq_parent", "front": front }),
+        );
+        assert_eq!(number(&math["result"]), row["of_parent"].as_f64().unwrap());
+        assert!(math["place"].as_str().unwrap().ends_with("two.fcs"));
+        assert!(math["notes"].to_string().contains("in the gates of one.fcs"));
+        // Its counts are those behind the plot too.
+        let open = &math["inputs"][0]["open"];
+        let opened = call(&s, "math.stat", open["args"].clone());
+        assert_eq!(number(&opened["result"]), row["count"].as_f64().unwrap());
+    }
+}
+
+#[test]
+fn a_table_is_exported_with_its_math() {
+    use calamine::{Data, Reader, Xlsx, open_workbook};
+
+    let (s, samples, _) = workspace("export");
+    let columns = json!([
+        { "kind": "statistic", "path": ["Cells"], "stat": "freq_parent" },
+        { "kind": "statistic", "path": ["Cells", "Live"], "stat": "count", "rename": "Live", "hidden": true },
+        { "kind": "keyword", "name": "$FIL" },
+        { "kind": "statistic", "path": [], "stat": "median", "parameter": "FSC-A" },
+        { "kind": "statistic", "path": ["Dead"], "stat": "count" },
+        { "kind": "formula", "formula": "<Cell column=\"Live\"/> * 2", "rename": "Twice" },
+        { "kind": "formula", "formula": "<Cell column=\"Live\"/> / <Cell column=\"Live\"[1]/> * 100", "rename": "Of first" }
+    ]);
+    let folder = std::env::temp_dir().join(format!("flowgo-math-export-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    // With and without the formula that reads another row.
+    for take in [7, 6] {
+        let columns = &columns.as_array().unwrap()[..take];
+        let made = call(
+            &s,
+            "tables.create",
+            json!({ "name": format!("T{take}"), "columns": columns }),
+        );
+        let id = made["ids"][0].as_u64().unwrap();
+        let path = folder.join("table.xlsx");
+        let plain = folder.join("plain.xlsx");
+        call(&s, "tables.export", json!({ "id": id, "path": plain }));
+        let report = call(
+            &s,
+            "tables.export",
+            json!({ "id": id, "path": path, "math": true }),
+        );
+        assert_eq!(report["rows"], 2);
+
+        let mut book: Xlsx<_> = open_workbook(&path).unwrap();
+        assert_eq!(book.sheet_names(), ["Sheet0", "Math"]);
+        // The table is the one exported without the math.
+        let table = book.worksheet_range("Sheet0").unwrap();
+        let mut other: Xlsx<_> = open_workbook(&plain).unwrap();
+        assert_eq!(table, other.worksheet_range("Sheet0").unwrap());
+
+        let sheet = book.worksheet_range("Math").unwrap();
+        let lines: Vec<&[Data]> = sheet.rows().collect();
+        assert_eq!(lines[0][0], Data::String("Sample".into()));
+        let results = |sample: &str, column: &str| -> Vec<Data> {
+            lines
+                .iter()
+                .filter(|line| line[0] == *sample && line[1] == *column && line[2] == *"Result")
+                .map(|line| line[5].clone())
+                .collect()
+        };
+        // Every calculated number of the table has its result here, once.
+        let rows: Vec<&[Data]> = table.rows().collect();
+        for row in &rows[1..] {
+            let name = row[0].to_string();
+            for (at, header) in rows[0].iter().enumerate().skip(1) {
+                let header = header.to_string();
+                let explained = results(&name, &header);
+                if header == "$FIL" {
+                    assert!(explained.is_empty());
+                } else if row[at] != Data::Empty {
+                    assert_eq!(explained, [row[at].clone()], "{name}, {header}");
+                }
+            }
+        }
+        // A hidden column a formula reads is explained too, but has no Mean.
+        assert_eq!(results("two.fcs", "Live (hidden)").len(), 1);
+        assert!(results("Mean", "Live (hidden)").is_empty());
+        // An empty cell says why.
+        let why = lines
+            .iter()
+            .any(|line| line[0] == *"one.fcs" && line[2] == *"Note" && line[3].to_string().contains("Dead"));
+        assert!(why);
+        // Steps have what they were worked out from, and no step was lost.
+        let of = |part: &str| lines.iter().filter(|line| line[2] == *part).count();
+        assert!(of("Step") >= of("Result") - 2 && of("Input") > 0);
+        assert_eq!(of("Formula"), of("Result"));
+        fs::remove_file(&path).unwrap();
+
+        for bad in [
+            json!({ "id": id, "path": folder.join("t.csv"), "math": true }),
+            json!({ "id": id, "path": path, "math": true, "layout": "tableau" }),
+        ] {
+            assert_eq!(dispatch(&s, "tables.export", bad).unwrap_err().code, "invalid");
+        }
+        assert!(!path.exists());
+    }
+    fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(samples.len(), 2);
+}

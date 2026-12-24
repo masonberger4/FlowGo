@@ -1293,8 +1293,16 @@ impl Session {
         counted.frame(&sample, arguments.population)
     }
 
-    /// The frame of a control's events behind a plot of `sample`.
-    fn control_frame(&self, sample: &Sampled, control: u64, arguments: &PlotArgs) -> Result<Frame, AppError> {
+    /// A control the way it lies behind a plot of `sample`: its events in
+    /// the gates of `sample` and on the plot's scales. Also gives where the
+    /// control has the parameters of the plot's axes.
+    pub(crate) fn behind(
+        &self,
+        sample: &Sampled,
+        control: u64,
+        x: usize,
+        y: Option<usize>,
+    ) -> Result<(Sampled, usize, Option<usize>), AppError> {
         let mut behind = self.sampled(control)?.gated_as(sample);
         // An axis with no stored scale is on the default of the sample in
         // front, which may differ from the control's.
@@ -1307,8 +1315,14 @@ impl Session {
             behind.resolved.scales.set(at, scale);
             Ok(at)
         };
-        let x = place(arguments.x)?;
-        let y = arguments.y.map(&mut place).transpose()?;
+        let x = place(x)?;
+        let y = y.map(&mut place).transpose()?;
+        Ok((behind, x, y))
+    }
+
+    /// The frame of a control's events behind a plot of `sample`.
+    fn control_frame(&self, sample: &Sampled, control: u64, arguments: &PlotArgs) -> Result<Frame, AppError> {
+        let (behind, x, y) = self.behind(sample, control, arguments.x, arguments.y)?;
         let counted = self.plot_counts(&behind, x, y, arguments.population, arguments.bins)?;
         let mut frame = counted.frame(sample, arguments.population)?;
 

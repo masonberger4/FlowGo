@@ -4,8 +4,10 @@ import type { StatName } from "../../engine/types";
 import type { ThemeName } from "../../plot/colormap";
 import { groupStore, useGroupState } from "../../state/groups";
 import { heatmapStore, useHeatmapState } from "../../state/heatmap";
+import type { MathRequest } from "../../state/math";
 import { useAppState, useStore } from "../../state/store";
 import { plural } from "../gateTree";
+import { MathNumber } from "../math/MathNumber";
 import { parameterTitle } from "../statistics";
 import {
   formatHeat,
@@ -78,6 +80,17 @@ export function HeatmapScreen() {
       () => store.toast("error", "FlowGo could not reach the clipboard."),
     );
   };
+
+  /** The math of a well's number, once the numbers are those of the choices above. */
+  const math = (cell: HeatCell | null): MathRequest | null =>
+    cell === null || cell.value === null || state.loading
+      ? null
+      : {
+          command: "math.heatmap",
+          args: { sample: cell.sample, path: state.path, stat: state.stat, ...(stat.parameter ? { parameter: state.parameter } : {}) },
+        };
+  /** The well a number at an end of the scale is from. */
+  const wellAt = (value: number | null) => reply?.cells.find((cell) => cell.value !== null && cell.value === value) ?? null;
 
   const what = `${stat.label}${stat.parameter && state.parameter ? ` of ${state.parameter}` : ""}`;
   const where = state.path.length === 0 ? "All events" : state.path.join(" / ");
@@ -209,11 +222,15 @@ export function HeatmapScreen() {
                 }}
               />
               <div className="heat-ends">
-                <span className="heat-low">{formatHeat(low, stat.percent)}</span>
+                <span className="heat-low" title="The smallest value on the plate">
+                  <MathNumber request={math(wellAt(low))}>{formatHeat(low, stat.percent)}</MathNumber>
+                </span>
                 {scheme.kind === "diverging" && low !== null && high !== null && (
-                  <span className="heat-middle">{formatHeat((low + high) / 2, stat.percent)}</span>
+                  <span className="heat-middle" title="Halfway between the two ends">{formatHeat((low + high) / 2, stat.percent)}</span>
                 )}
-                <span className="heat-high">{formatHeat(high, stat.percent)}</span>
+                <span className="heat-high" title="The largest value on the plate">
+                  <MathNumber request={math(wellAt(high))}>{formatHeat(high, stat.percent)}</MathNumber>
+                </span>
               </div>
             </div>
             <div className="heat-colours">
@@ -239,14 +256,16 @@ export function HeatmapScreen() {
                 <p className="clip" title={picked.name}>
                   {picked.name}
                 </p>
-                <p className="heat-number">{formatHeat(picked.value, stat.percent)}</p>
+                <p className="heat-number" title={picked.value === null ? undefined : "Click to see the math"}>
+                  <MathNumber request={math(picked)}>{formatHeat(picked.value, stat.percent)}</MathNumber>
+                </p>
                 {picked.problem && <p className="heat-problem">{picked.problem}</p>}
                 <button type="button" className="button" onClick={() => open(picked)}>
                   Open this sample
                 </button>
               </div>
             ) : (
-              <p className="heat-hint">Click a well to see its value. Double-click to open the sample.</p>
+              <p className="heat-hint">Click a well to see its value, and the value to see its math. Double-click to open the sample.</p>
             )}
 
             {grid.doubled > 0 && (

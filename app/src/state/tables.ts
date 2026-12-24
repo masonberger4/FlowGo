@@ -161,6 +161,8 @@ export interface TablesState {
   parameters: ScaleRow[];
   preview: TablePreview | null;
   loading: boolean;
+  /** An export has the math of its numbers on a second sheet. */
+  math: boolean;
 }
 
 const EMPTY: TablesState = {
@@ -175,6 +177,7 @@ const EMPTY: TablesState = {
   parameters: [],
   preview: null,
   loading: false,
+  math: false,
 };
 
 export class TablesStore {
@@ -313,24 +316,24 @@ export class TablesStore {
       columns: table.columns.map((column, i) => (i === at ? ({ ...column, ...patch } as ColumnRecord) : column)),
     }));
 
-  /** Asks where to save, and writes the table there as Excel or CSV. */
+  setMath = (math: boolean): void => this.set({ math });
+
+  /** Asks where to save, and writes the table there as Excel or CSV. The math needs Excel, for its own sheet. */
   async exportTable(): Promise<void> {
     const table = this.current();
     if (!table) return;
-    const { group } = this.state;
+    const { group, math } = this.state;
     const path = await this.main.host.pickSavePath({
-      title: "Export the table",
+      title: math ? "Export the table with its math" : "Export the table",
       defaultName: `${table.name}.xlsx`,
-      filters: [
-        { name: "Excel workbook", extensions: ["xlsx"] },
-        { name: "CSV", extensions: ["csv"] },
-      ],
+      filters: [{ name: "Excel workbook", extensions: ["xlsx"] }, ...(math ? [] : [{ name: "CSV", extensions: ["csv"] }])],
     });
     if (path === null) return;
     await this.main.perform(`Exporting ${table.name}`, async () => {
-      const report = await this.main.host.call<TableExported>("tables.export", { id: table.id, group, path });
+      const report = await this.main.host.call<TableExported>("tables.export", { id: table.id, group, path, math });
       const rows = report.rows === 1 ? "1 sample" : `${report.rows.toLocaleString("en-US")} samples`;
-      this.main.toast("info", `Exported ${table.name}: ${rows}, ${report.columns} columns.`, [report.path, ...report.problems]);
+      const sheet = math ? " The math is on the sheet Math." : "";
+      this.main.toast("info", `Exported ${table.name}: ${rows}, ${report.columns} columns.${sheet}`, [report.path, ...report.problems]);
     });
   }
 
