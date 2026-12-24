@@ -98,7 +98,7 @@
 //! | `comp.run` | [`RunArgs`](crate::comp::RunArgs) | [`Preview`](crate::comp::Preview) |
 //! | `comp.apply` | [`ApplyArgs`](crate::comp::ApplyArgs) | [`CompReport`](crate::comp::CompReport) |
 //! | `comp.assign` | [`AssignArgs`](crate::comp::AssignArgs) | `CompReport` |
-//! | `comp.remove` | `id` | `CompReport` |
+//! | `comp.remove` | [`RemoveArgs`](crate::comp::RemoveArgs) | `CompReport` |
 //! | `comp.list` | | list of [`MatrixRow`](crate::comp::MatrixRow) |
 //! | `comp.get` | `id` | [`StoredMatrix`](crate::comp::StoredMatrix) |
 //! | `comp.propose` | [`ProposeArgs`](crate::controlmap::ProposeArgs) | [`Proposal`](crate::controlmap::Proposal) |

@@ -62,6 +62,7 @@ pub mod keywords;
 pub mod kinetics;
 pub mod layout;
 pub mod legendplex;
+pub mod lost_gates;
 pub mod math;
 pub mod math_cellcycle;
 mod math_event;

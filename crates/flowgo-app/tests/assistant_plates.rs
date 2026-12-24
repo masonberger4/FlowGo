@@ -441,7 +441,36 @@ fn a_raw_plate_becomes_a_table_in_one_undoable_job() {
             "type": "range", "x": p.at(first[0], &unmixed), "range": { "min": 1_000.0 }
         } }),
     );
-    p.tool("assign_compensation", json!({ "samples": [first[0]] }));
+    // Each way to take its parameter away is held back, with the gate named,
+    // and stores nothing until the person has said yes.
+    let labels = p.labels();
+    let other = json!([
+        { "sample": first[1], "use": "stain", "stain": "Red" },
+        { "sample": first[2], "use": "unstained" },
+    ]);
+    let recipe = json!({
+        "controls": other, "method": "compensation", "samples": [first[0]], "name": "Other",
+    });
+    for (tool, arguments) in [
+        ("assign_compensation", json!({ "samples": [first[0]] })),
+        ("apply_compensation", recipe.clone()),
+        ("unmix_plate", recipe),
+    ] {
+        let outcome = call_tool(&p.session, "mcp", tool, arguments);
+        assert!(outcome.held && outcome.error, "{tool}: {}", outcome.text);
+        for part in [
+            "Held back: This takes away parameters that gates of 1 sample use.",
+            &format!("Bright (on {unmixed}, 1 sample)"),
+            &format!("call {tool} again with confirmed: true"),
+        ] {
+            assert!(outcome.text.contains(part), "{tool}: {}", outcome.text);
+        }
+    }
+    assert_eq!(p.labels(), labels);
+    p.tool(
+        "assign_compensation",
+        json!({ "samples": [first[0]], "confirmed": true }),
+    );
     let shown = p.tool("plate_gates", json!({ "plate": "Plate_001", "limit": 50 }));
     assert_eq!(shown["problems"].as_array().unwrap().len(), 1, "{shown}");
     let problem = shown["problems"][0]["problem"].as_str().unwrap();

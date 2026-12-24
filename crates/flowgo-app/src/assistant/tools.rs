@@ -31,7 +31,14 @@ pub enum Confirm {
     UnlessKeep,
     /// When another workspace is open, since it would be closed.
     IfWorkspaceOpen,
+    /// When the samples' gates would lose a parameter to the new matrix.
+    /// The tool finds that out itself, once it has the matrix, and answers
+    /// with an error of code `held`.
+    IfGatesLost,
 }
+
+/// The code of the error by which a tool holds a step back while it runs.
+pub(super) const HELD: &str = "held";
 
 /// One tool.
 #[derive(Debug, Clone)]
@@ -576,11 +583,14 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "apply_compensation",
             command: "comp.apply",
-            description: "Builds the matrix from the same controls as preview_compensation, stores it and gives it to the picked samples, as one undo step. Send the same controls, method, autofluorescence and name as in the preview. Pick who gets the matrix with samples, plate, group or name_contains; with none of them it is only stored. A sample without the matrix's detectors is left out and listed.",
+            description: "Builds the matrix from the same controls as preview_compensation, stores it and gives it to the picked samples, as one undo step. Send the same controls, method, autofluorescence and name as in the preview. Pick who gets the matrix with samples, plate, group or name_contains; with none of them it is only stored. A sample without the matrix's detectors is left out and listed. It is held back when gates of those samples are on parameters the new matrix does not give: tell the person which gates before asking.",
             edits: true,
-            confirm: Confirm::Never,
+            confirm: Confirm::IfGatesLost,
             schema: object(
-                picking(building(json!({})), "The samples that get the matrix."),
+                picking(
+                    building(json!({ "confirmed": confirmed() })),
+                    "The samples that get the matrix.",
+                ),
                 &["controls"],
             ),
         },
@@ -601,14 +611,15 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "unmix_plate",
             command: "comp.unmix",
-            description: "Unmixes (or compensates) a plate in one undo step: takes the controls, builds the matrix, stores it with its quality figures and gives it to the picked samples. The controls are those in controls, plus the wells of the control map in map; with neither, FlowGo's own proposal from the names (see propose_controls). Controls may be on another plate. save_map keeps the controls that are wells of the picked samples as a control map for the next plate. The reply grades every stain (good, weak, poor) with the reasons: tell the person plainly when a control is weak or poor. It also says when many samples carry light that no row of the matrix explains (unexplained_light), such as a dye without a control: tell the person first, because every stain's results are off in those samples. detectors_below_zero lists samples in which part of the cells read below zero in the files themselves: name the samples and the stains that come out too low there. Nothing is stored when no matrix can be built.",
+            description: "Unmixes (or compensates) a plate in one undo step: takes the controls, builds the matrix, stores it with its quality figures and gives it to the picked samples. The controls are those in controls, plus the wells of the control map in map; with neither, FlowGo's own proposal from the names (see propose_controls). Controls may be on another plate. save_map keeps the controls that are wells of the picked samples as a control map for the next plate. The reply grades every stain (good, weak, poor) with the reasons: tell the person plainly when a control is weak or poor. It also says when many samples carry light that no row of the matrix explains (unexplained_light), such as a dye without a control: tell the person first, because every stain's results are off in those samples. detectors_below_zero lists samples in which part of the cells read below zero in the files themselves: name the samples and the stains that come out too low there. Nothing is stored when no matrix can be built. It is held back when gates of those samples are on parameters the new matrix does not give: tell the person which gates before asking.",
             edits: true,
-            confirm: Confirm::Never,
+            confirm: Confirm::IfGatesLost,
             schema: object(
                 picking(
                     building(json!({
                         "map": text("The name of a control map whose wells are looked up among the picked samples."),
                         "save_map": text("Keep the controls as a control map of this name."),
+                        "confirmed": confirmed(),
                     })),
                     "The samples to unmix: the plate. At least one of samples, plate, group or name_contains is needed.",
                 ),
@@ -618,12 +629,15 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "assign_compensation",
             command: "comp.assign",
-            description: "Gives a stored matrix to the picked samples, or takes their matrix away when matrix is left out.",
+            description: "Gives a stored matrix to the picked samples, or takes their matrix away when matrix is left out. It is held back when gates of those samples are on parameters the new matrix does not give: tell the person which gates before asking.",
             edits: true,
-            confirm: Confirm::Never,
+            confirm: Confirm::IfGatesLost,
             schema: object(
                 picking(
-                    json!({ "matrix": id("The matrix's id from list_compensation; leave out to take the samples' matrix away.") }),
+                    json!({
+                        "matrix": id("The matrix's id from list_compensation; leave out to take the samples' matrix away."),
+                        "confirmed": confirmed(),
+                    }),
                     "The samples.",
                 ),
                 &[],
@@ -1038,15 +1052,7 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
     // A yes to closing one workspace is no yes to closing the next.
     let yes = yes && !(moved && tool.confirm == Confirm::IfWorkspaceOpen);
     if !yes && let Some(why) = needs_ok(session, &tool, &arguments) {
-        return Outcome {
-            text: format!(
-                "Held back: {why} Ask the person first, and call {} again with confirmed: true only if they say yes.",
-                tool.name
-            ),
-            error: true,
-            held: true,
-            image: None,
-        };
+        return held_back(tool.name, &why);
     }
     // While the assistant has a job open, the edits of this call are part
     // of it. The job itself is opened and closed outside one.
@@ -1067,10 +1073,10 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
         "list_compensation" => plates::list_compensation(session),
         "compensation_channels" => plates::channels(session, arguments),
         "preview_compensation" => plates::preview(session, arguments),
-        "apply_compensation" => plates::apply(session, arguments),
+        "apply_compensation" => plates::apply(session, arguments, yes),
         "propose_controls" => plates::propose(session, arguments),
-        "unmix_plate" => plates::unmix(session, arguments),
-        "assign_compensation" => plates::assign(session, arguments),
+        "unmix_plate" => plates::unmix(session, arguments, yes),
+        "assign_compensation" => plates::assign(session, arguments, yes),
         "show_plot" => plates::show_plot(session, arguments).map(|(header, png)| {
             image = Some(png);
             header
@@ -1163,13 +1169,26 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
             held: false,
             image,
         },
+        Err(error) if error.code == HELD => held_back(tool.name, &error.message),
         Err(error) => Outcome::failed(error.message),
+    }
+}
+
+/// The answer to a step that waits for the person's yes.
+fn held_back(tool: &str, why: &str) -> Outcome {
+    Outcome {
+        text: format!(
+            "Held back: {why} Ask the person first, and call {tool} again with confirmed: true only if they say yes."
+        ),
+        error: true,
+        held: true,
+        image: None,
     }
 }
 
 fn needs_ok(session: &Session, tool: &Tool, arguments: &Map<String, Value>) -> Option<String> {
     match tool.confirm {
-        Confirm::Never => None,
+        Confirm::Never | Confirm::IfGatesLost => None,
         Confirm::Always => Some(format!("{} removes or replaces work.", tool.name)),
         Confirm::UnlessKeep => (!arguments.get("keep").and_then(Value::as_bool).unwrap_or(false))
             .then(|| "copied gates replace the gates the samples have now.".to_string()),

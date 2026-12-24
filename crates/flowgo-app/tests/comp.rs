@@ -765,6 +765,122 @@ fn plots_gates_and_statistics_read_the_matrix_of_a_sample() {
 }
 
 #[test]
+fn a_matrix_that_takes_gates_away_can_be_held_back() {
+    let c = controls("held");
+    let matrix = |name: &str, controls: Value| {
+        let mut matrix = call(
+            &c.session,
+            "comp.run",
+            json!({ "controls": controls, "method": "compensation" }),
+        )["matrix"]
+            .clone();
+        matrix["name"] = json!(name);
+        matrix
+    };
+    let mut fewer = c.uses();
+    fewer
+        .as_array_mut()
+        .unwrap()
+        .retain(|used| used["sample"] != c.pe);
+    let (whole, fewer) = (matrix("Whole", c.uses()), matrix("Fewer", fewer));
+    let both = json!([c.fitc, c.pe]);
+    let first = call(
+        &c.session,
+        "comp.apply",
+        json!({ "matrix": whole, "samples": both, "hold": true }),
+    );
+    assert_eq!(first["done"], true, "no gate, so nothing to hold for: {first}");
+    let first = first["matrix"].clone();
+
+    let gate = |sample: u64, name: &str, parent: Option<u64>, parameter: usize| {
+        call(
+            &c.session,
+            "gates.add",
+            json!({ "sample": sample, "name": name, "parent": parent, "gate": {
+                "type": "range", "x": parameter, "range": { "min": -100_000.0 }
+            } }),
+        )["ids"][0]
+            .as_u64()
+            .unwrap()
+    };
+    // Comp-B2-A is the second result; the smaller matrix lacks it.
+    for sample in [c.fitc, c.pe] {
+        let cells = gate(sample, "Cells", None, 0);
+        gate(sample, "Green", Some(cells), NAMES.len());
+        let live = gate(sample, "Live", Some(cells), NAMES.len() + 1);
+        if sample == c.pe {
+            gate(sample, "Inner", Some(live), 0);
+        }
+    }
+    let revision = || call(&c.session, "workspace.state", json!({}))["revision"].clone();
+    let before = revision();
+
+    // Held: the reply names the gate, and nothing was stored.
+    let held = call(
+        &c.session,
+        "comp.apply",
+        json!({ "matrix": fewer, "samples": both, "hold": true }),
+    );
+    assert_eq!(held["done"], false);
+    assert_eq!(held["matrix"], Value::Null);
+    assert_eq!(held["assigned"], json!([]));
+    assert_eq!(
+        held["held"]["gates"],
+        json!([{ "gate": "Cells/Live", "parameters": ["Comp-B2-A"], "samples": 2 }])
+    );
+    assert_eq!(held["held"]["inside"], json!(["Cells/Live/Inner"]));
+    assert_eq!(
+        held["held"]["text"],
+        "This takes away parameters that gates of 2 samples use. 1 gate would show no events: \
+         Cells/Live (on Comp-B2-A, 2 samples). So would the 1 population that depends on it. \
+         The gates stay stored, and work again once the parameters are back."
+    );
+    assert_eq!(revision(), before);
+
+    // Taking the matrix off, or deleting it, takes the other gate too.
+    for (command, arguments) in [
+        ("comp.assign", json!({ "samples": both, "hold": true })),
+        ("comp.remove", json!({ "id": first, "hold": true })),
+    ] {
+        let held = call(&c.session, command, arguments);
+        assert_eq!(held["done"], false, "{command}");
+        let gates: Vec<&str> = held["held"]["gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|gate| gate["gate"].as_str().unwrap())
+            .collect();
+        assert_eq!(gates, ["Cells/Green", "Cells/Live"], "{command}");
+    }
+    assert_eq!(revision(), before);
+
+    // A matrix with the same results has nothing to hold for.
+    let again = call(
+        &c.session,
+        "comp.apply",
+        json!({ "matrix": whole, "samples": both, "hold": true }),
+    );
+    assert_eq!(again["done"], true);
+    assert!(again.get("held").is_none());
+
+    // Without `hold` the step goes through, and what is lost already is not
+    // lost a second time.
+    let done = call(
+        &c.session,
+        "comp.apply",
+        json!({ "matrix": fewer, "samples": both }),
+    );
+    assert_eq!(done["done"], true);
+    let gone = call(
+        &c.session,
+        "comp.assign",
+        json!({ "samples": both, "hold": true }),
+    );
+    assert_eq!(gone["held"]["gates"].as_array().unwrap().len(), 1);
+    assert_eq!(gone["held"]["gates"][0]["gate"], "Cells/Green");
+}
+
+#[test]
 fn a_gate_that_loses_its_parameter_to_another_matrix_is_named() {
     let c = controls("lost");
     let matrix = |name: &str, controls: Value| {

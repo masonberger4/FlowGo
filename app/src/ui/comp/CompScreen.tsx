@@ -3,6 +3,7 @@ import { compStore, useCompState } from "../../state/comp";
 import { useAppState, useStore } from "../../state/store";
 import { ControlsPanel } from "./ControlsPanel";
 import { BackIcon } from "./icons";
+import { LostGates } from "./LostGates";
 import { ResultPanel } from "./ResultPanel";
 import { useEscape } from "../keys";
 import "../../styles/comp.css";
@@ -37,6 +38,7 @@ export function CompScreen() {
         <ControlsPanel comp={comp} state={state} />
         <ResultPanel comp={comp} state={state} />
       </div>
+      <LostGates comp={comp} asking={state.asking} />
     </main>
   );
 }

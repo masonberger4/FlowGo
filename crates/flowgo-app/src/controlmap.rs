@@ -135,6 +135,11 @@ pub struct UnmixArgs {
     /// The matrix's name.
     #[serde(default)]
     pub name: Option<String>,
+    /// Stop before anything is stored when gates of the samples would lose
+    /// a parameter they are on. The report then says which, in `held`, and
+    /// the preview has the matrix, for `comp.apply`.
+    #[serde(default)]
+    pub hold: bool,
 }
 
 /// The reply of `comp.unmix`.
@@ -544,7 +549,17 @@ impl Session {
                 autofluorescence,
                 quality: preview.quality.clone(),
             },
+            hold: arguments.hold,
         })?;
+        if report.held.is_some() {
+            return Ok(UnmixReply {
+                controls,
+                preview,
+                report,
+                saved_map: None,
+                notes,
+            });
+        }
 
         let mut saved_map = None;
         if let Some(name) = arguments
