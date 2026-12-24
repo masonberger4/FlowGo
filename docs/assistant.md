@@ -25,7 +25,8 @@ on screen when the workspace changes.
 
 It can also make layouts: histograms of a few samples laid over each other,
 one plot per sample in a grid, or a whole plate with each plot at the place
-of its well. And it can read a plate's heat map, one number per well.
+of its well. The plots show the gates drawn on those parameters, with the
+percentages of the gating tree. And it can read a plate's heat map, one number per well.
 
 To unmix a plate in one step, tell the agent which wells are the controls
 and what each is for. Several wells may carry the same stain: FlowGo grades

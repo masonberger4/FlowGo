@@ -4,7 +4,8 @@
 - Stored form: one journal object of kind "layout" per layout, holding its items. A layer names sample id, population id and colour; a plot names parameters by short name.
 - Measured (4-core cloud container, synthetic data; measure again before reuse): 10 pages x 10 overlay plots x 8 layers over 8 samples of 1M events at 300 dpi took 5.9 s; peak memory 391 MiB, of which 384 MiB is the event cache.
 - Lesson: tiny-skia smooths shapes cut by the pixmap edge differently, so band rendering draws 4 spare rows above and below each band; bands then match a single pass to within 16 of 255 in a handful of pixels.
-- Choices: default y axis Normalized To Mode; 256 bins with light smoothing; density plots show the first layer only, 128 bins; export default 300 dpi, range 36 to 1200; legend under the plot. Not built: gates on layout plots.
+- Choices: default y axis Normalized To Mode; 256 bins with light smoothing; density plots show the first layer only, 128 bins; export default 300 dpi, range 36 to 1200; legend under the plot.
+- Gate labels (`place_label`): inside the gate where most of it stays free, above a small one so that its events stay in sight, never over another label while there is room. Only a name is cut, never a share.
 
 ## Export formats
 - The format comes from the extension (.png, .svg, .pdf, .pptx, .jpg, .jpeg; others refused).

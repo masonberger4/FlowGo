@@ -11,7 +11,7 @@ use std::io::Write;
 use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 use crate::model::{TEXT_ASCENT, TEXT_BORDER, TEXT_BOX_PADDING, TEXT_LINE_HEIGHT, YMode};
-use crate::scene::{AxisScene, Body, LayerScene, PlotScene, Scene, SceneItem, TextScene};
+use crate::scene::{AxisScene, Body, LayerScene, OutlineScene, PlotScene, Scene, SceneItem, TextScene};
 use crate::text::Font;
 
 /// The longest side of an image, in pixels.
@@ -96,6 +96,8 @@ const GREY: [u8; 3] = [110, 110, 110];
 const TICK_TEXT: f32 = 7.0;
 const TITLE_TEXT: f32 = 8.0;
 const LEGEND_ROW: f32 = 11.0;
+/// The height of a line of a gate's label.
+const LABEL_ROW: f32 = 8.5;
 
 fn paint(color: [u8; 3], alpha: u8) -> Paint<'static> {
     let mut paint = Paint::default();
@@ -473,6 +475,213 @@ fn draw_density(band: &mut Band<'_>, plot: &PlotScene, layer: &LayerScene, bins:
     }
 }
 
+/// A line of dashes along `corners`, or a whole line.
+fn outline_line<P: Painter + ?Sized>(band: &mut P, corners: &[(f32, f32)], color: [u8; 3], dashed: bool) {
+    const DASH: f32 = 4.0;
+    const GAP: f32 = 2.5;
+    // How far into the pattern the line is, so that it runs on around corners.
+    let mut phase = 0.0f32;
+    for pair in corners.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        if !dashed {
+            band.line(from, to, 1.0, color);
+            continue;
+        }
+        let length = (to.0 - from.0).hypot(to.1 - from.1);
+        let at = |along: f32| {
+            let part = along / length;
+            (from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part)
+        };
+        let mut start = -phase;
+        while start < length {
+            let (first, last) = (start.max(0.0), (start + DASH).min(length));
+            if last > first {
+                band.line(at(first), at(last), 1.0, color);
+            }
+            start += DASH + GAP;
+        }
+        phase = (phase + length) % (DASH + GAP);
+    }
+}
+
+/// The gates over the data: all outlines, then their names and shares, so
+/// that no line runs through a number.
+fn draw_outlines<P: Painter + ?Sized>(band: &mut P, plot: &PlotScene) {
+    let (x, y, width, height) = (
+        plot.x as f32,
+        plot.y as f32,
+        plot.width as f32,
+        plot.height as f32,
+    );
+    let (right, bottom) = (x + width, y + height);
+    let placed: Vec<Vec<(f32, f32)>> = plot
+        .outlines
+        .iter()
+        .map(|outline| {
+            let mut corners: Vec<(f32, f32)> = outline
+                .points
+                .iter()
+                .filter(|point| point[0].is_finite() && point[1].is_finite())
+                .map(|point| {
+                    (
+                        x + point[0].clamp(0.0, 1.0) as f32 * width,
+                        bottom - point[1].clamp(0.0, 1.0) as f32 * height,
+                    )
+                })
+                .collect();
+            if let (true, Some(first)) = (outline.closed, corners.first().copied()) {
+                corners.push(first);
+            }
+            corners
+        })
+        .collect();
+    for (outline, corners) in plot.outlines.iter().zip(&placed) {
+        outline_line(band, corners, outline.color, outline.dashed);
+    }
+
+    let ascent = band.font().map_or(TICK_TEXT * 0.7, |font| font.ascent(TICK_TEXT));
+    let mut taken: Vec<[f32; 4]> = Vec::new();
+    for (outline, corners) in plot.outlines.iter().zip(&placed) {
+        if corners.is_empty() || (outline.label.is_empty() && outline.shares.is_empty()) {
+            continue;
+        }
+        let gate = corners.iter().fold(
+            [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+            |[l, t, r, b], at| [l.min(at.0), t.min(at.1), r.max(at.0), b.max(at.1)],
+        );
+        let (rows, place) = place_label(band, outline, gate, [x, y, right, bottom], &taken);
+        // Paper behind the letters, thin enough to see the data through.
+        let [left, top, end, base] = place;
+        band.rect(left, top, end - left, base - top, [255, 255, 255], 190);
+        for (row, (words, color)) in rows.iter().enumerate() {
+            let line = top + LABEL_ROW * row as f32 + ascent + 0.5;
+            text(band, words, left + 1.0, line, TICK_TEXT, 0.0, false, *color);
+        }
+        taken.push(place);
+    }
+}
+
+/// The lines of a gate's label, each with its colour, and the rectangle they
+/// take as left, top, right and bottom.
+///
+/// The label stands inside the gate at its upper left where it leaves most of
+/// the gate free. A small gate has it outside, above first, so that its
+/// events stay in sight. It keeps clear of the labels in `taken`.
+fn place_label<P: Painter + ?Sized>(
+    band: &P,
+    outline: &OutlineScene,
+    gate: [f32; 4],
+    area: [f32; 4],
+    taken: &[[f32; 4]],
+) -> (Vec<(String, [u8; 3])>, [f32; 4]) {
+    /// The room between an outline or the box and a label.
+    const INSET: f32 = 2.0;
+    /// The width under which a gate is too narrow for a cut name.
+    const NARROW: f32 = 36.0;
+    type Rows = Vec<(String, [u8; 3])>;
+    let wide = |text: &str| band.font().map_or(0.0, |font| font.width(text, TICK_TEXT));
+    let size = |rows: &Rows| {
+        let widest = rows.iter().map(|row| wide(&row.0)).fold(0.0, f32::max);
+        (widest + 2.0, LABEL_ROW * rows.len() as f32)
+    };
+    let (gate_width, gate_height) = (gate[2] - gate[0] - 2.0 * INSET, gate[3] - gate[1] - INSET);
+    let (area_width, area_height) = (area[2] - area[0] - 2.0 * INSET, area[3] - area[1] - 2.0 * INSET);
+
+    // The name over the shares. Only the name is ever cut.
+    let stacked = |room: f32| -> Rows {
+        let mut rows = Rows::new();
+        if !outline.label.is_empty() {
+            rows.push((fitted(band, &outline.label, TICK_TEXT, room - 2.0), outline.color));
+        }
+        rows.extend(
+            outline
+                .shares
+                .iter()
+                .map(|share| (share.text.clone(), share.color)),
+        );
+        // More shares than the box has room for end in a mark that says so.
+        let most = ((area_height / LABEL_ROW) as usize).max(1);
+        if rows.len() > most {
+            rows.truncate(most);
+            if let Some(last) = rows.last_mut() {
+                *last = ("…".to_owned(), BLACK);
+            }
+        }
+        rows
+    };
+    // One share stands beside the name where there is width for both.
+    let short: Rows = match outline.shares.as_slice() {
+        [share] if !outline.label.is_empty() => {
+            let line = format!("{} {}", outline.label, share.text);
+            if wide(&line) + 2.0 <= area_width {
+                vec![(line, share.color)]
+            } else {
+                stacked(area_width)
+            }
+        }
+        _ => stacked(area_width),
+    };
+    let full = stacked(area_width);
+    let cut = stacked(gate_width.min(area_width));
+
+    let mut choices: Vec<(Rows, f32, f32)> = Vec::new();
+    let (inside_x, inside_y) = (gate[0] + INSET, gate[1] + INSET);
+    // Down from the top of the gate, so that gates which share an edge or a
+    // place each keep their label inside. A name is cut to stay inside a
+    // gate that is not narrow, such as a quadrant: outside it, the label
+    // would stand in the quadrant next to it.
+    for (rows, least) in [(&short, 0.0), (&full, 0.0), (&cut, NARROW)] {
+        let (width, height) = size(rows);
+        if width <= gate_width && gate_width >= least && 2.5 * height <= gate_height {
+            let mut down = 0.0;
+            while down + height <= gate_height {
+                choices.push((rows.clone(), inside_x, inside_y + down));
+                down += LABEL_ROW;
+            }
+        }
+    }
+    let (short_width, short_height) = size(&short);
+    let slid = inside_x.min(area[2] - INSET - short_width).max(area[0] + INSET);
+    choices.push((short.clone(), slid, gate[1] - INSET - short_height));
+    let (cut_width, cut_height) = size(&cut);
+    if cut_width <= gate_width && cut_height <= gate_height {
+        choices.push((cut, inside_x, inside_y));
+    }
+    choices.push((short.clone(), slid, gate[3] + INSET));
+    choices.push((short.clone(), gate[2] + INSET, inside_y));
+    choices.push((short.clone(), gate[0] - INSET - short_width, inside_y));
+
+    let rectangle = |rows: &Rows, left: f32, top: f32| {
+        let (width, height) = size(rows);
+        [left, top, left + width, top + height]
+    };
+    let within = |r: &[f32; 4]| r[0] >= area[0] && r[1] >= area[1] && r[2] <= area[2] && r[3] <= area[3];
+    let free = |r: &[f32; 4]| {
+        taken
+            .iter()
+            .all(|t| r[2] <= t[0] || r[0] >= t[2] || r[3] <= t[1] || r[1] >= t[3])
+    };
+    for (rows, left, top) in &choices {
+        let place = rectangle(rows, *left, *top);
+        if within(&place) && free(&place) {
+            return (rows.clone(), place);
+        }
+    }
+    // Nowhere beside the gate: the first free line down from its top, or
+    // over another label when the box is full of them.
+    let start = inside_y.min(area[3] - INSET - short_height).max(area[1] + INSET);
+    let mut top = start;
+    while top + short_height <= area[3] {
+        let place = rectangle(&short, slid, top);
+        if free(&place) {
+            return (short, place);
+        }
+        top += LABEL_ROW;
+    }
+    let place = rectangle(&short, slid, start);
+    (short, place)
+}
+
 pub(crate) fn draw_plot<P: Painter + ?Sized>(band: &mut P, plot: &PlotScene) {
     let (x, y, width, height) = (
         plot.x as f32,
@@ -506,41 +715,7 @@ pub(crate) fn draw_plot<P: Painter + ?Sized>(band: &mut P, plot: &PlotScene) {
     }
 
     let (right, bottom) = (x + width, y + height);
-    for outline in &plot.outlines {
-        let corners: Vec<(f32, f32)> = outline
-            .points
-            .iter()
-            .filter(|point| point[0].is_finite() && point[1].is_finite())
-            .map(|point| {
-                (
-                    x + point[0].clamp(0.0, 1.0) as f32 * width,
-                    bottom - point[1].clamp(0.0, 1.0) as f32 * height,
-                )
-            })
-            .collect();
-        for pair in corners.windows(2) {
-            band.line(pair[0], pair[1], 1.0, BLACK);
-        }
-        if let (true, Some(first), Some(last)) = (outline.closed, corners.first(), corners.last()) {
-            band.line(*last, *first, 1.0, BLACK);
-        }
-        let left = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
-        let top = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
-        if left.is_finite() && top.is_finite() && !outline.label.is_empty() {
-            let ascent = band.font().map_or(TICK_TEXT * 0.7, |font| font.ascent(TICK_TEXT));
-            let label = fitted(band, &outline.label, TICK_TEXT, (right - left - 4.0).max(20.0));
-            text(
-                band,
-                &label,
-                left + 2.0,
-                (top + 2.0 + ascent).min(bottom - 2.0),
-                TICK_TEXT,
-                0.0,
-                false,
-                BLACK,
-            );
-        }
-    }
+    draw_outlines(band, plot);
 
     // The box, over the data so that its edge stays crisp.
     for (from, to) in [

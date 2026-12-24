@@ -55,6 +55,7 @@ mod error;
 pub mod export;
 pub mod fit;
 pub mod flowjo;
+mod gate_marks;
 pub mod gating;
 pub mod groups;
 pub mod images;
