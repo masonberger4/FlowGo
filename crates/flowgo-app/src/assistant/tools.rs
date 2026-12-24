@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde_json::{Map, Value, json};
 
-use super::{plates, qfacs, skills, steps};
+use super::{layouts, plates, qfacs, skills, steps, workspaces};
 use crate::{AppError, Reply, Session, dispatch};
 
 /// The longest tool reply sent to a model, in characters.
@@ -29,6 +29,8 @@ pub enum Confirm {
     /// For `copy_gates`: unless `keep` is true, since copies replace the
     /// gates a sample has.
     UnlessKeep,
+    /// When another workspace is open, since it would be closed.
+    IfWorkspaceOpen,
 }
 
 /// One tool.
@@ -153,6 +155,41 @@ pub fn tools() -> Vec<Tool> {
             edits: false,
             confirm: Confirm::Never,
             schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "list_workspaces",
+            command: "app.info",
+            description: "The workspace files opened on this computer before, newest first, with their full paths, and which one is open now.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "open_workspace",
+            command: "workspace.open",
+            description: "Opens a FlowGo workspace (.flowgo) in the person's window. The one that is open is closed; everything in it is already saved in its file. That needs the person's yes. Sample ids start again in every workspace.",
+            edits: true,
+            confirm: Confirm::IfWorkspaceOpen,
+            schema: object(
+                json!({ "path": text("The full path of the .flowgo file; list_workspaces shows those opened before."), "confirmed": confirmed() }),
+                &["path"],
+            ),
+        },
+        Tool {
+            name: "create_workspace",
+            command: "workspace.create",
+            description: "Makes a new FlowGo workspace and opens it in the person's window: empty, or with the samples, gates, tables and layouts of a FlowJo .wsp file. Never replaces a file. When another workspace is open it is closed, with everything saved in its file, and that needs the person's yes. Then add FCS files with add_samples.",
+            edits: true,
+            confirm: Confirm::IfWorkspaceOpen,
+            schema: object(
+                json!({
+                    "path": text("The full path of the new .flowgo file, in a folder that exists."),
+                    "from_flowjo": text("The full path of a FlowJo .wsp file to bring in. The file itself is not changed."),
+                    "fcs_folders": { "type": "array", "items": { "type": "string" }, "description": "With from_flowjo: more folders to look for its FCS files in." },
+                    "confirmed": confirmed()
+                }),
+                &["path"],
+            ),
         },
         Tool {
             name: "list_samples",
@@ -340,10 +377,40 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "list_layouts",
             command: "layouts.list",
-            description: "The workspace's layouts with their ids.",
+            description: "The workspace's layouts: id, name, the size of the page, and how many plots of which parameters it has. show_layout shows one.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "show_layout",
+            command: "layouts.render",
+            description: "A picture of a layout's page as it will be exported, and what could not be drawn. Look at it after make_layout.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({ "id": id("The layout's id, from make_layout or list_layouts.") }),
+                &["id"],
+            ),
+        },
+        Tool {
+            name: "heat_map",
+            command: "plate.heatmap",
+            description: "One number for every well of a plate, in the plate's own rows and columns: a statistic of one population. Changes nothing. A null is an empty well or one without a value; problems says why.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                picking(
+                    json!({
+                        "population": text("The population's path as plate_gates names it, such as Cells/Single Cells; leave out for all events."),
+                        "stat": { "type": "string", "enum": layouts::HEAT_STATS, "description": "The statistic." },
+                        "parameter": text("The parameter's name or label from sample_parameters, for a statistic of a parameter."),
+                        "percentile": { "type": "number", "description": "0 to 100, for percentile." }
+                    }),
+                    "The samples of one plate.",
+                ),
+                &["stat"],
+            ),
         },
         Tool {
             name: "list_compensation",
@@ -481,7 +548,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "auto_gate_samples",
             command: "gates.auto.plate",
-            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x against a scatter area on y). Each step is placed inside the one before. to_check in the reply lists the gates that do not fit the rest of the plate, with the reason: look at those with show_plot. Pick the samples with samples, plate, group or name_contains. Leave like and steps out and FlowGo places its usual gates (Cells, Single Cells, and Live where a viability dye is found by name) on the parameters it picks itself; the reply says which.",
+            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x against a scatter area on y). Each step is placed inside the one before. to_check in the reply has the gates that do not fit the rest of the plate, grouped by gate and reason with up to three to open for each: look at those with show_plot. Pick the samples with samples, plate, group or name_contains. Leave like and steps out and FlowGo places its usual gates (Cells, Single Cells, and Live where a viability dye is found by name) on the parameters it picks itself; the reply says which.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(
@@ -850,6 +917,28 @@ pub fn tools() -> Vec<Tool> {
             schema: object(json!({}), &[]),
         },
         Tool {
+            name: "make_layout",
+            command: "layouts.create",
+            description: "Makes a layout page of plots of one population, as one step of undo: overlay (histograms of up to 12 samples in one plot), grid (one plot per sample, side by side) or plate (one plot per sample, each at the place of its well). FlowGo sets sizes and places. Look at it with show_layout and write it with export_layout.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                picking(
+                    json!({
+                        "name": text("The layout's name."),
+                        "population": text("The population's path as plate_gates names it, such as Cells/Single Cells; leave out for all events."),
+                        "x": text("The x parameter's name or label, from sample_parameters."),
+                        "y": text("The y parameter's name or label; leave out for histograms."),
+                        "arrange": { "type": "string", "enum": ["overlay", "grid", "plate"], "description": "Left out: overlay for histograms of up to 12 samples, otherwise grid." },
+                        "columns": id("The plots in a row of a grid; FlowGo picks when left out."),
+                        "count_axis": { "type": "string", "enum": ["percent_of_max", "count"], "description": "The y axis of histograms: percent_of_max (default) compares samples of different sizes." }
+                    }),
+                    "The samples to draw.",
+                ),
+                &["x"],
+            ),
+        },
+        Tool {
             name: "export_table",
             command: "tables.export",
             description: "Writes a table to a .xlsx or .csv file, as FlowJo exports it or long for Tableau, and with the math of its numbers on a second sheet if asked. Replacing a file that exists needs the person's OK.",
@@ -922,11 +1011,33 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
         Value::Null => Map::new(),
         _ => return Outcome::failed("The arguments must be a JSON object."),
     };
+    // Ids an agent holds mean other samples once the person has opened
+    // another workspace, so its next step stops here, once.
+    let looks = matches!(
+        tool.name,
+        "read_skill"
+            | "workspace_state"
+            | "list_workspaces"
+            | "open_workspace"
+            | "create_workspace"
+            | "list_samples"
+    );
+    let moved = session.assistant.moved_to(session.opening());
+    if moved {
+        session.assistant.end_job();
+        if !looks {
+            return Outcome::failed(
+                "Another workspace was opened, or this one was closed, since your last step, so this was not done. Sample, table and matrix ids start again in every workspace. Call workspace_state, tell the person which workspace is open, and ask before you go on there.",
+            );
+        }
+    }
     let yes = arguments
         .remove("confirmed")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    if !yes && let Some(why) = needs_ok(&tool, &arguments) {
+    // A yes to closing one workspace is no yes to closing the next.
+    let yes = yes && !(moved && tool.confirm == Confirm::IfWorkspaceOpen);
+    if !yes && let Some(why) = needs_ok(session, &tool, &arguments) {
         return Outcome {
             text: format!(
                 "Held back: {why} Ask the person first, and call {} again with confirmed: true only if they say yes.",
@@ -940,13 +1051,17 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
     // While the assistant has a job open, the edits of this call are part
     // of it. The job itself is opened and closed outside one.
     let job = match tool.name {
-        "begin_job" | "end_job" => None,
+        // Another workspace has its own undo history.
+        "begin_job" | "end_job" | "open_workspace" | "create_workspace" => None,
         _ => session.assistant.job(),
     };
     let mut image = None;
     // The tools of `plates` call the session directly, so a fault in one is
     // caught here as `dispatch` catches it for the others.
     let work = AssertUnwindSafe(|| match tool.name {
+        "list_workspaces" => Ok(workspaces::list(session)),
+        "open_workspace" => workspaces::open(session, &arguments),
+        "create_workspace" => workspaces::create(session, &arguments),
         "list_samples" => plates::list_samples(session, arguments),
         "plate_gates" => plates::plate_gates(session, arguments),
         "list_compensation" => plates::list_compensation(session),
@@ -960,6 +1075,13 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
             image = Some(png);
             header
         }),
+        "list_layouts" => layouts::list(session),
+        "make_layout" => layouts::make(session, arguments),
+        "show_layout" => layouts::show(session, &arguments).map(|(header, png)| {
+            image = Some(png);
+            header
+        }),
+        "heat_map" => layouts::heat_map(session, arguments),
         "auto_gate_samples" => steps::auto_gate(session, arguments),
         "results_table" => steps::results_table(session, arguments),
         "check_plate" => steps::check_plate(session, arguments),
@@ -1024,7 +1146,11 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
         }
         _ => run(session, tool.command, arguments),
     });
-    let result = crate::session::in_job(job, || catch_unwind(work)).unwrap_or_else(|_| {
+    let result = crate::session::in_workspace(session.opening(), || {
+        crate::session::in_job(job, || catch_unwind(work))
+    });
+    session.assistant.moved_to(session.opening());
+    let result = result.unwrap_or_else(|_| {
         Err(AppError::internal(format!(
             "FlowGo hit a fault while running {}. The workspace is safe: every finished step is on disk.",
             tool.name
@@ -1041,12 +1167,13 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
     }
 }
 
-fn needs_ok(tool: &Tool, arguments: &Map<String, Value>) -> Option<String> {
+fn needs_ok(session: &Session, tool: &Tool, arguments: &Map<String, Value>) -> Option<String> {
     match tool.confirm {
         Confirm::Never => None,
         Confirm::Always => Some(format!("{} removes or replaces work.", tool.name)),
         Confirm::UnlessKeep => (!arguments.get("keep").and_then(Value::as_bool).unwrap_or(false))
             .then(|| "copied gates replace the gates the samples have now.".to_string()),
+        Confirm::IfWorkspaceOpen => workspaces::closes(session, tool.name, arguments),
         Confirm::IfFileExists => {
             let path = arguments.get("path").and_then(Value::as_str)?;
             let mut path = std::path::PathBuf::from(path);

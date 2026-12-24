@@ -21,6 +21,7 @@ import {
   type TreeReply,
   type WorkspaceState,
 } from "../engine/types";
+import { forWorkspace } from "../host/workspace";
 import type { Host } from "../host";
 import { findPath, pathOf } from "./tree";
 import { unsavedForFlowJo } from "./unsaved";
@@ -134,13 +135,19 @@ export class Store {
   private nextToast = 1;
   /** The parameters of the sample on the plot, as the plot last read them. */
   private parameters: { sample: number; rows: readonly { index: number; name: string }[] } | null = null;
+  /** Another workspace was opened while an action was running here: see `sync`. */
+  private behind = false;
   /** Counts the gating trees asked for, so a late answer is not shown. */
   private treeAsked = 0;
 
   /** What closes the app once the question on closing is answered, when it is not the window. */
   private leaving: (() => void) | null = null;
 
-  constructor(readonly host: Host) {}
+  readonly host: Host;
+
+  constructor(host: Host) {
+    this.host = forWorkspace(host, () => this.state.workspace.path);
+  }
 
   get = (): AppState => this.state;
 
@@ -185,6 +192,10 @@ export class Store {
     } finally {
       this.set({ busy: null });
       void this.refreshMemory();
+      if (this.behind) {
+        this.behind = false;
+        await this.sync().catch(() => {});
+      }
     }
   }
 
@@ -432,7 +443,22 @@ export class Store {
   sync = async (): Promise<void> => {
     const workspace = await this.host.call<WorkspaceState>("workspace.state");
     const before = this.state.workspace;
-    if (workspace.revision !== before.revision || workspace.path !== before.path) await this.follow(workspace);
+    if (workspace.path === before.path) {
+      if (workspace.revision !== before.revision) await this.follow(workspace);
+      return;
+    }
+    // An action under way, such as a save dialog, belongs to the workspace
+    // on screen. The screen moves on when it is over.
+    if (this.state.busy !== null) {
+      this.behind = true;
+      return;
+    }
+    await this.adopt(workspace);
+    if (workspace.open && before.open) {
+      this.toast("info", `${workspace.name} is open now.`, [
+        `${before.name} is saved as it was. To go back to it, pick Open… in the workspace menu.`,
+      ]);
+    }
   };
 
   undo = (): Promise<void> => this.step("history.undo");

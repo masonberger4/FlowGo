@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -218,6 +219,8 @@ pub struct AppInfo {
 /// The open workspace file with the engine's copy of its samples, gates,
 /// scales and matrices.
 pub(crate) struct Open {
+    /// Which opening this is: see [`Session::opening`].
+    opening: u64,
     pub(crate) file: WorkspaceFile,
     pub(crate) samples: BTreeMap<u64, SampleRecord>,
     pub(crate) panels: HashMap<String, Arc<PanelRecord>>,
@@ -227,7 +230,9 @@ pub(crate) struct Open {
 impl Open {
     fn load(file: WorkspaceFile) -> Result<Open, AppError> {
         let model = Model::load(&file)?;
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         let mut open = Open {
+            opening: NEXT.fetch_add(1, Ordering::Relaxed),
             file,
             samples: BTreeMap::new(),
             panels: HashMap::new(),
@@ -371,6 +376,9 @@ pub struct Session {
     pub(crate) config: SessionConfig,
     budget: MemoryBudget,
     open: Mutex<Option<Open>>,
+    /// The number and the path of the open workspace, for a look that does
+    /// not wait for `open`. Written only while `open` is locked.
+    now_open: Mutex<Option<(u64, String)>>,
     cache: Mutex<Option<EventCache>>,
     /// The latest evaluation of each sample's gates, by the sample's id.
     pub(crate) evaluations: Evaluations,
@@ -408,6 +416,7 @@ impl Session {
             config,
             budget,
             open: Mutex::new(None),
+            now_open: Mutex::new(None),
             cache: Mutex::new(None),
             evaluations,
             default_scales: Mutex::new(HashMap::new()),
@@ -499,7 +508,11 @@ impl Session {
         }
         let open = Open::load(WorkspaceFile::open(path)?)?;
         let state = open.state()?;
-        let previous = self.lock().replace(open);
+        let previous = {
+            let mut slot = self.lock();
+            self.set_now_open(Some((open.opening, open.file.path().display().to_string())));
+            slot.replace(open)
+        };
         // Sample ids start again in every workspace.
         self.forget_results();
         if let Some(previous) = previous {
@@ -509,6 +522,38 @@ impl Session {
         }
         self.remember(path);
         Ok(state)
+    }
+
+    /// Notes which workspace is open. The command that opened it goes on
+    /// in it.
+    fn set_now_open(&self, now: Option<(u64, String)>) {
+        MEANT.with(|meant| {
+            if meant.get().is_some() {
+                meant.set(Some(now.as_ref().map_or(0, |(opening, _)| *opening)));
+            }
+        });
+        *self.now_open.lock().unwrap_or_else(PoisonError::into_inner) = now;
+    }
+
+    /// The number of the open workspace, 0 when none is open. Each opening
+    /// has its own, also of the same file.
+    pub(crate) fn opening(&self) -> u64 {
+        self.now_open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map_or(0, |(opening, _)| *opening)
+    }
+
+    /// The number of the workspace at `path`, written as in
+    /// [`WorkspaceState::path`], or [`GONE`] when it is not the open one.
+    pub(crate) fn opening_of(&self, path: &str) -> u64 {
+        self.now_open
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|(_, open)| open == path)
+            .map_or(GONE, |(opening, _)| *opening)
     }
 
     /// Drops what was computed for the workspace that was open.
@@ -526,7 +571,12 @@ impl Session {
     /// Closes the open workspace. Nothing needs saving: every edit was
     /// written when it was made.
     pub fn close_workspace(&self) -> Result<WorkspaceState, AppError> {
-        if let Some(open) = self.lock().take() {
+        let closed = {
+            let mut slot = self.lock();
+            self.set_now_open(None);
+            slot.take()
+        };
+        if let Some(open) = closed {
             self.forget_results();
             open.file.close()?;
         }
@@ -791,6 +841,48 @@ pub(crate) fn in_job<T>(job: Option<Job>, work: impl FnOnce() -> T) -> T {
     work()
 }
 
+thread_local! {
+    /// The workspace the command running on this thread is meant for: see
+    /// [`in_workspace`].
+    static MEANT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Stands for a workspace that is not open any more in [`in_workspace`].
+pub(crate) const GONE: u64 = u64::MAX;
+
+/// Runs `work` for the workspace with this number ([`Session::opening`]).
+///
+/// An assistant can open another workspace while the interface still shows
+/// the one before, or while a long command runs. Sample ids start again in
+/// every workspace, so what was meant for the one would land in the other.
+/// While `work` runs, edits and reads of samples on this thread are refused
+/// once another workspace is open.
+pub(crate) fn in_workspace<T>(opening: u64, work: impl FnOnce() -> T) -> T {
+    struct Back(Option<u64>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            MEANT.with(|meant| meant.set(self.0));
+        }
+    }
+    let _back = Back(MEANT.with(|meant| meant.replace(Some(opening))));
+    work()
+}
+
+/// Whether the command on this thread already knows its workspace.
+pub(crate) fn has_workspace() -> bool {
+    MEANT.with(std::cell::Cell::get).is_some()
+}
+
+impl Open {
+    /// An error when the running command was meant for another workspace.
+    pub(crate) fn check_meant(&self) -> Result<(), AppError> {
+        match MEANT.with(std::cell::Cell::get) {
+            Some(meant) if meant != self.opening => Err(AppError::other_workspace()),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Runs one journal call and brings the engine's copy of the samples in
 /// line with the file.
 ///
@@ -801,6 +893,7 @@ pub(crate) fn run<F>(open: &mut Open, call: F) -> Result<Option<Step>, AppError>
 where
     F: FnOnce(&mut WorkspaceFile) -> Result<Option<Step>, JournalError>,
 {
+    open.check_meant()?;
     open.file.set_job(JOB.with(|slot| slot.borrow().clone()));
     let result = call(&mut open.file);
     open.file.set_job(None);

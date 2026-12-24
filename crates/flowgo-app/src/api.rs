@@ -109,6 +109,13 @@
 //! | `assistant.skills_save` | `folder` | [`Saved`](crate::assistant::skills::Saved): the skills as SKILL.md files |
 //! | `assistant.tools` | | the assistant's tools, as MCP lists them |
 //!
+//! Any command may carry `$workspace`, the path of the workspace it is meant
+//! for, as [`WorkspaceState`](crate::WorkspaceState) gives it. When another
+//! one is open by then, an edit, an export or a look at a sample is refused
+//! with the code `other_workspace`. The interface sends it always, since an
+//! assistant can open a workspace while the screen still shows the one
+//! before.
+//!
 //! Gates, scales and statistics name a parameter by its position in the
 //! sample, counted from 0, as `panel.get` lists them.
 
@@ -121,7 +128,7 @@ use serde_json::Value;
 
 use crate::error::AppError;
 use crate::plot::Frame;
-use crate::session::Session;
+use crate::session::{GONE, Session, has_workspace, in_workspace};
 
 /// What a command sends back.
 #[derive(Debug, Clone, PartialEq)]
@@ -183,12 +190,38 @@ fn json<T: serde::Serialize>(value: T) -> Result<Reply, AppError> {
 /// the code `internal`, so a bug in one feature cannot stop the app. The
 /// workspace file is safe in that case too: an edit that did not finish was
 /// never written.
-pub fn dispatch(session: &Session, command: &str, arguments: Value) -> Result<Reply, AppError> {
-    catch_unwind(AssertUnwindSafe(|| route(session, command, arguments))).unwrap_or_else(|_| {
-        Err(AppError::internal(format!(
-            "FlowGo hit a fault while running {command}. Your workspace is safe: every finished step is on disk."
-        )))
-    })
+pub fn dispatch(session: &Session, command: &str, mut arguments: Value) -> Result<Reply, AppError> {
+    let meant = arguments
+        .as_object_mut()
+        .and_then(|arguments| arguments.remove(MEANT_FOR));
+    let meant = match &meant {
+        Some(Value::String(path)) => Some(session.opening_of(path)),
+        _ => None,
+    };
+    if meant == Some(GONE) && writes_file(command) {
+        return Err(AppError::other_workspace());
+    }
+    let work = || {
+        catch_unwind(AssertUnwindSafe(|| route(session, command, arguments))).unwrap_or_else(|_| {
+            Err(AppError::internal(format!(
+                "FlowGo hit a fault while running {command}. Your workspace is safe: every finished step is on disk."
+            )))
+        })
+    };
+    match meant {
+        Some(opening) => in_workspace(opening, work),
+        // Part of a longer command, which began with its own workspace.
+        None if has_workspace() => work(),
+        None => in_workspace(session.opening(), work),
+    }
+}
+
+/// The argument with the path of the workspace a command is meant for.
+const MEANT_FOR: &str = "$workspace";
+
+/// Whether a command writes a file from the open workspace.
+fn writes_file(command: &str) -> bool {
+    command.ends_with(".export") || matches!(command, "flowjo.save" | "layouts.batch" | "templates.save")
 }
 
 fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, AppError> {

@@ -50,6 +50,14 @@ impl AppError {
         AppError::new("no_workspace", "No workspace is open.")
     }
 
+    /// A command was meant for a workspace that is not the open one.
+    pub fn other_workspace() -> AppError {
+        AppError::new(
+            "other_workspace",
+            "Another workspace was opened in the meantime, so this was not done. Nothing was changed.",
+        )
+    }
+
     /// A bug in the engine that was caught before it could stop the app.
     pub fn internal(message: impl Into<String>) -> AppError {
         AppError::new("internal", message)

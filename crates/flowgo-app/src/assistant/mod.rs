@@ -17,6 +17,7 @@
 //! that removes work or replaces a file waits for the person's OK.
 
 pub mod client;
+pub mod layouts;
 pub mod mcp;
 pub mod plates;
 pub mod qfacs;
@@ -24,6 +25,7 @@ pub mod server;
 pub mod skills;
 pub mod steps;
 pub mod tools;
+pub mod workspaces;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -133,6 +135,8 @@ pub struct AssistantState {
     pub(crate) server: Mutex<ServerStatus>,
     /// The job an assistant has open: see [`AssistantState::begin_job`].
     job: Mutex<Option<OpenJob>>,
+    /// The workspace that was open after the last tool call, by its number.
+    seen: Mutex<u64>,
 }
 
 /// A job an assistant opened with `begin_job`.
@@ -190,6 +194,7 @@ impl AssistantState {
             activity: Mutex::new(VecDeque::new()),
             server: Mutex::new(ServerStatus::default()),
             job: Mutex::new(None),
+            seen: Mutex::new(0),
         }
     }
 
@@ -242,6 +247,14 @@ impl AssistantState {
                 None
             }
         }
+    }
+
+    /// Notes the workspace that is open and says whether it is another one
+    /// than after the last tool call. A first workspace is no change.
+    pub(crate) fn moved_to(&self, opening: u64) -> bool {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = std::mem::replace(&mut *seen, opening);
+        before != 0 && before != opening
     }
 
     /// The settings now.
