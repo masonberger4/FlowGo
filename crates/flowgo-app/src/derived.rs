@@ -138,6 +138,10 @@ pub(crate) fn stored(open: &Open) -> Result<BTreeMap<u64, DerivedRecord>, AppErr
 #[derive(Debug, Clone)]
 pub(crate) struct SampleDerived {
     pub(crate) formula: BoundFormula,
+    /// The formula, as the person wrote it.
+    pub(crate) text: String,
+    /// The formula as FlowGo reads it, with every operation in parentheses.
+    pub(crate) reads_as: String,
     pub(crate) min: f64,
     pub(crate) max: f64,
 }
@@ -155,15 +159,17 @@ pub(crate) fn for_sample(
         if names.contains(&record.name) {
             continue;
         }
-        let Ok(formula) = Formula::parse(&record.formula) else {
+        let Ok(parsed) = Formula::parse(&record.formula) else {
             continue;
         };
-        let Ok(formula) = formula.bind(names) else {
+        let Ok(formula) = parsed.bind(names) else {
             continue;
         };
         names.push(record.name.clone());
         fitted.push(SampleDerived {
             formula,
+            text: record.formula.clone(),
+            reads_as: parsed.to_string(),
             min: record.min,
             max: record.max,
         });

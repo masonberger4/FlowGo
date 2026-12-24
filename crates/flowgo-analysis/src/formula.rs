@@ -187,6 +187,29 @@ impl Op {
     }
 }
 
+/// One operation of a formula, computed for one event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorkedStep {
+    /// The operation as a formula writes it: `+`, or a function's name.
+    pub sign: String,
+    /// True for a function, which is written before its values.
+    pub function: bool,
+    /// The values it was given: one or two.
+    pub values: Vec<f64>,
+    /// What it gives, which may not be a finite number.
+    pub result: f64,
+}
+
+/// A formula computed for one event, one operation at a time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormulaWork {
+    /// The operations in the order they are done.
+    pub steps: Vec<WorkedStep>,
+    /// What the last one gives, before anything that is not a finite
+    /// number becomes 0.
+    pub value: f64,
+}
+
 fn invalid(why: impl Into<String>) -> AnalysisError {
     AnalysisError::Invalid(why.into())
 }
@@ -298,9 +321,60 @@ impl BoundFormula {
     pub fn evaluate(&self, inputs: &[&[f64]], out: &mut [f64]) {
         let values = eval(&self.root, inputs, out.len());
         for (out, value) in out.iter_mut().zip(values) {
-            *out = if value.is_finite() { value } else { 0.0 };
+            *out = kept(value);
         }
     }
+
+    /// Computes the formula for one event and keeps every operation.
+    /// `values[i]` is the event's value of `self.inputs()[i]`.
+    ///
+    /// # Panics
+    ///
+    /// When there are fewer values than the formula reads.
+    pub fn work(&self, values: &[f64]) -> FormulaWork {
+        let mut steps = Vec::new();
+        let value = walk(&self.root, values, &mut steps);
+        FormulaWork { steps, value }
+    }
+}
+
+/// The value a derived parameter keeps of a formula's result.
+fn kept(value: f64) -> f64 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// [`eval`] for one event, with the same operations.
+fn walk(node: &Node, values: &[f64], steps: &mut Vec<WorkedStep>) -> f64 {
+    let (sign, function, given, result) = match node {
+        Node::Number(value) => return *value,
+        Node::Input(i) => return values[*i],
+        // A negative number written in the formula is not a calculation.
+        Node::Negate(inner) if matches!(**inner, Node::Number(_)) => return -walk(inner, values, steps),
+        Node::Negate(inner) => {
+            let x = walk(inner, values, steps);
+            ("-".to_owned(), false, vec![x], -x)
+        }
+        Node::Binary(op, left, right) => {
+            let x = walk(left, values, steps);
+            let y = walk(right, values, steps);
+            (op.symbol().to_string(), false, vec![x, y], op.apply(x, y))
+        }
+        Node::Call(function, arguments) => {
+            let given: Vec<f64> = arguments.iter().map(|a| walk(a, values, steps)).collect();
+            let result = match given[..] {
+                [x, y] => function.two(x, y),
+                _ => function.one(given[0]),
+            };
+            (function.name().to_owned(), true, given, result)
+        }
+    };
+    steps.push(WorkedStep {
+        sign,
+        function,
+        values: given,
+        result,
+    });
+    result
 }
 
 fn eval(node: &Node, inputs: &[&[f64]], n: usize) -> Vec<f64> {
@@ -640,6 +714,43 @@ mod tests {
         let out = run("sqrt(abs([A])) * round(pi)", &["A"], &[&a]);
         assert_eq!(out, vec![30.0, 3.0]);
         assert_eq!(run("1.5e2 + 0 * [A]", &["A"], &[&a]), vec![150.0, 150.0]);
+    }
+
+    #[test]
+    fn the_steps_of_one_event_give_its_value() {
+        let names = ["A".to_owned(), "B".to_owned()];
+        let (a, b) = ([100.0, -1.0, 7.5], [2.0, 0.0, -3.0]);
+        let mut texts: Vec<String> = FUNCTIONS
+            .iter()
+            .map(|(name, f)| match f.arity() {
+                2 => format!("{name}([A], [B] / 3)"),
+                _ => format!("1 + {name}([A] / 200) * [B]"),
+            })
+            .collect();
+        texts.extend(["-[A]^2 % 7 - -3", "[A]", "[A] / [B]"].map(str::to_owned));
+        for text in texts {
+            let bound = Formula::parse(&text).unwrap().bind(&names).unwrap();
+            let columns: [&[f64]; 2] = [&a, &b];
+            let inputs: Vec<&[f64]> = bound.inputs().iter().map(|p| columns[*p]).collect();
+            let mut out = [0.0; 3];
+            bound.evaluate(&inputs, &mut out);
+            for (event, out) in out.iter().enumerate() {
+                let values: Vec<f64> = inputs.iter().map(|c| c[event]).collect();
+                let work = bound.work(&values);
+                assert_eq!(kept(work.value), *out, "{text}, event {event}");
+                if let Some(last) = work.steps.last() {
+                    assert_eq!(last.result.to_bits(), work.value.to_bits(), "{text}");
+                }
+            }
+        }
+        let work = Formula::parse("-2 * ([A] + 1)")
+            .unwrap()
+            .bind(&names)
+            .unwrap()
+            .work(&[4.0]);
+        let signs: Vec<&str> = work.steps.iter().map(|s| s.sign.as_str()).collect();
+        assert_eq!(signs, ["+", "*"]);
+        assert_eq!(work.steps[1].values, [-2.0, 5.0]);
     }
 
     #[test]

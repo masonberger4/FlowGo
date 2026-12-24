@@ -280,8 +280,8 @@ export interface ScaleRow {
   label?: string;
   scale: ScaleSpec;
   stored: boolean;
-  /** True for a compensated or unmixed parameter. */
-  from_matrix?: boolean;
+  /** True for a compensated, unmixed or derived parameter: `math.event` shows one event's math. */
+  calculated?: boolean;
 }
 
 export type StatName =

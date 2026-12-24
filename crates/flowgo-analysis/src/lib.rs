@@ -136,7 +136,7 @@ pub use commands::{
 };
 pub use error::AnalysisError;
 pub use evaluations::{Evaluations, Held};
-pub use formula::{BoundFormula, Formula};
+pub use formula::{BoundFormula, Formula, FormulaWork, WorkedStep};
 pub use model::{Changes, Model, Resolved, TreeDef, Unresolved};
 pub use source::{CacheSource, DERIVED_BLOCK, gate_parameters, sample_parameters};
 pub use stored::{
