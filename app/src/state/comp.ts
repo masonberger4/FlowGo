@@ -9,14 +9,21 @@ import {
   type CompMethod,
   type CompPreview,
   type CompReport,
+  type ControlMap,
   type ControlSpec,
   type ControlUse,
   errorMessage,
+  type MapEntry,
   type MatrixRow,
   type MatrixSpec,
+  type Proposal,
+  type Proposed,
   type SampleRow,
   type StoredMatrix,
+  type UnmixReply,
 } from "../engine/types";
+import { type PlateSource, plateSources } from "../ui/heatmap/plate";
+import { groupStore } from "./groups";
 import type { Store } from "./store";
 
 /** How many series colours there are. A control past them is drawn in grey. */
@@ -32,10 +39,20 @@ export interface ControlDraft {
   detector: string | null;
   /** The control's colour in the chart: 0 to TINTS - 1, or -1 for grey. */
   tint: number;
+  /** Why FlowGo took it, when it came from a control map or the samples' names and not from the person. */
+  why?: string;
 }
 
-/** Which samples get the matrix when it is applied. */
-export type Target = "all" | "selected" | "none";
+/**
+ * Which samples get the matrix: `all`, `selected`, `none`, or a plate or group by its key in `plateSources`
+ * (`plate:<name>`, `group:<id>`).
+ */
+export type Target = string;
+
+/** Where the controls are taken from: by hand (""), the samples' names ("names"), or a control map ("map:<name>"). */
+export type ControlSource = string;
+
+export const mapSource = (name: string): ControlSource => `map:${name}`;
 
 export interface CompState {
   /** The screen is showing. */
@@ -53,8 +70,15 @@ export interface CompState {
   /** The name the matrix is stored under. */
   name: string;
   target: Target;
+  /** The samples being unmixed: the plate whose wells a control map is looked up in. Never "none". */
+  scope: Target;
+  source: ControlSource;
+  /** The control maps kept on this computer. */
+  maps: ControlMap[];
+  /** What the engine said about the controls it took, as sentences. */
+  notes: string[];
   /** What the engine is doing for this screen. */
-  working: "run" | "apply" | "edit" | null;
+  working: "run" | "apply" | "edit" | "propose" | "unmix" | null;
   saved: MatrixRow[];
   /** A stored matrix that is being looked at, in place of the preview. */
   viewing: StoredMatrix | null;
@@ -95,6 +119,44 @@ export function withControls(
   return next;
 }
 
+/**
+ * The controls after FlowGo proposed some: those the person picked stay as they are, those of an earlier
+ * proposal go, and the new ones follow.
+ */
+export function withProposed(controls: readonly ControlDraft[], proposed: readonly Proposed[]): ControlDraft[] {
+  const next = controls.filter((control) => control.why === undefined);
+  for (const control of proposed) {
+    if (next.some((known) => known.sample === control.sample)) continue;
+    next.push({
+      sample: control.sample,
+      use: control.use,
+      stain: control.stain ?? "",
+      detector: control.detector ?? null,
+      tint: control.use === "unstained" ? -1 : freeTint(next),
+      why: control.why,
+    });
+  }
+  return next;
+}
+
+/** The controls that are wells of `ids`, as the entries of a control map, and how many are not. */
+export function mapEntries(
+  controls: readonly ControlDraft[],
+  samples: readonly SampleRow[],
+  ids: ReadonlySet<number>,
+): { entries: MapEntry[]; kept: number[]; left: number } {
+  const entries: MapEntry[] = [];
+  const kept: number[] = [];
+  for (const spec of specs(controls)) {
+    const well = samples.find((row) => row.id === spec.sample)?.well?.trim() ?? "";
+    if (well === "" || !ids.has(spec.sample)) continue;
+    const { sample, ...rest } = spec;
+    entries.push({ well, ...rest });
+    kept.push(sample);
+  }
+  return { entries, kept, left: controls.length - kept.length };
+}
+
 /** The controls in the form the engine takes. */
 export function specs(controls: readonly ControlDraft[]): ControlSpec[] {
   return controls.map((control) => {
@@ -117,9 +179,9 @@ export function notReady(controls: readonly ControlDraft[]): string | null {
   return null;
 }
 
-/** The default name of a matrix that no stored one has yet. */
-export function freshName(method: CompMethod, saved: readonly MatrixRow[]): string {
-  const base = method === "spectral" ? "Unmixing" : "Compensation";
+/** The default name of a matrix that no stored one has yet, with the plate or group it is for. */
+export function freshName(method: CompMethod, saved: readonly MatrixRow[], place = ""): string {
+  const base = `${method === "spectral" ? "Unmixing" : "Compensation"} ${place}`.trim();
   const taken = new Set(saved.map((row) => row.name));
   if (!taken.has(base)) return base;
   for (let n = 2; ; n++) {
@@ -142,6 +204,10 @@ const START: CompState = {
   stale: false,
   name: "",
   target: "all",
+  scope: "all",
+  source: "",
+  maps: [],
+  notes: [],
   working: null,
   saved: [],
   viewing: null,
@@ -153,6 +219,8 @@ export class CompStore {
   private listeners = new Set<() => void>();
   /** Counts the questions about detectors, so a late answer is dropped. */
   private asked = 0;
+  /** Counts the proposals asked for, so a late answer is dropped. */
+  private proposing = 0;
 
   constructor(readonly main: Store) {}
 
@@ -187,12 +255,16 @@ export class CompStore {
     this.set({ open: true, controls });
     void this.loadChannels();
     void this.loadSaved();
+    void this.loadMaps();
   };
 
   hide = (): void => this.set({ open: false });
 
   /** Forgets everything, for a workspace that was closed or changed for another. */
-  reset = (): void => this.set({ ...START });
+  reset = (): void => {
+    this.proposing++;
+    this.set({ ...START });
+  };
 
   /**
    * Follows the workspace after a step taken anywhere: controls whose sample is gone are dropped, and the
@@ -224,7 +296,10 @@ export class CompStore {
   };
 
   clearControls = (): void => {
-    this.set({ controls: [], preview: null, stale: false, channels: null, storedAs: null });
+    // A proposal that is on its way would fill the list again.
+    this.proposing++;
+    if (this.state.working === "propose") this.set({ working: null });
+    this.set({ controls: [], preview: null, stale: false, channels: null, storedAs: null, source: "", notes: [] });
   };
 
   private change(sample: number, patch: Partial<ControlDraft>): void {
@@ -247,6 +322,151 @@ export class CompStore {
   setAutofluorescence = (on: boolean): void => this.edited({ autofluorescence: on });
   setName = (name: string): void => this.set({ name });
   setTarget = (target: Target): void => this.set({ target });
+
+  // ---- a plate in one step ----
+
+  /** The sets of samples on offer: all, each plate and each group. */
+  sources(): PlateSource[] {
+    return plateSources(this.main.get().samples, groupStore(this.main).get().groups);
+  }
+
+  /** The samples of a target. A plate or group that is gone reads as all samples, as the lists show it. */
+  private samplesOf(target: Target): number[] {
+    const { samples, selected } = this.main.get();
+    if (target === "none") return [];
+    if (target === "selected") return samples.filter((row) => selected.has(row.id)).map((row) => row.id);
+    const sources = this.sources();
+    return (sources.find((row) => row.key === target) ?? sources[0])?.samples ?? [];
+  }
+
+  /** The samples being unmixed. */
+  scoped = (): number[] => this.samplesOf(this.state.scope);
+
+  /** The plate or group being unmixed, for the matrix's name. */
+  private place(): string {
+    const label = this.sources().find((row) => row.key === this.state.scope && row.key !== "all")?.label ?? "";
+    return label.replace(/^(Plate|Group) /, "");
+  }
+
+  /** Picks the samples to unmix. Controls that came from a map or the names are looked up again among them. */
+  setScope = async (scope: Target): Promise<void> => {
+    this.set({ scope, target: scope });
+    if (this.state.source !== "") await this.takeControls(this.state.source);
+  };
+
+  /**
+   * Takes the controls a control map or the samples' names give for the samples being unmixed, in place of
+   * those of an earlier proposal. Reads no events and stores nothing.
+   */
+  takeControls = async (source: ControlSource): Promise<void> => {
+    if (this.state.working !== null && this.state.working !== "propose") return;
+    const asked = ++this.proposing;
+    if (source === "") {
+      this.set({ source, notes: [], working: null });
+      return;
+    }
+    this.set({ source, working: "propose" });
+    let proposed: Proposed[] = [];
+    let notes: string[];
+    try {
+      const reply = await this.main.host.call<Proposal>("comp.propose", {
+        samples: this.scoped(),
+        ...(source === "names" ? {} : { map: source.slice(mapSource("").length) }),
+      });
+      proposed = reply.controls;
+      notes = reply.notes;
+    } catch (error) {
+      // Said beside the lists, because another choice there is what puts it right.
+      notes = [errorMessage(error)];
+    }
+    if (asked !== this.proposing) return;
+    this.edited({ controls: withProposed(this.state.controls, proposed), notes, working: null });
+    await this.loadChannels();
+  };
+
+  /**
+   * Unmixes the plate in one step: builds the matrix from the controls listed, stores it and gives it to the
+   * samples, as one step of undo. With no control listed it first takes those the samples' names give.
+   */
+  unmix = async (): Promise<void> => {
+    if (this.state.working !== null || this.scoped().length === 0) return;
+    if (this.state.controls.length === 0) await this.takeControls(this.state.source === "" ? "names" : this.state.source);
+    else if (this.state.channels === null) await this.loadChannels();
+    // What is missing is said beside the lists and the button.
+    if (this.state.working !== null || notReady(this.state.controls) !== null) return;
+    const { controls, channels, methodPicked, method, autofluorescence, saved } = this.state;
+    this.set({ working: "unmix" });
+    try {
+      const reply = await this.main.host.call<UnmixReply>("comp.unmix", {
+        samples: this.scoped(),
+        controls: specs(controls),
+        // Without the detectors the engine picks the method that suits the instrument.
+        ...(methodPicked || channels !== null ? { method, name: freshName(method, saved, this.place()) } : {}),
+        ...(autofluorescence ? {} : { autofluorescence: false }),
+      });
+      const { preview, report } = reply;
+      await this.main.adopt(report.state);
+      const now = this.state;
+      this.set({
+        preview,
+        method: preview.method,
+        stale: now.controls !== controls || now.method !== method || now.autofluorescence !== autofluorescence,
+        viewing: null,
+        storedAs: report.matrix,
+        name: preview.matrix?.name ?? "",
+      });
+      this.tell(report, `Applied the matrix ${preview.matrix?.name ?? ""} to ${plural(report.assigned.length, "sample", "samples")}.`);
+      await this.loadSaved();
+    } catch (error) {
+      this.fail(error);
+    } finally {
+      this.set({ working: null });
+      void this.main.refreshMemory();
+    }
+  };
+
+  private loadMaps = async (): Promise<void> => {
+    try {
+      this.set({ maps: await this.main.host.call<ControlMap[]>("comp.maps") });
+    } catch (error) {
+      this.fail(error);
+    }
+  };
+
+  /** Keeps the listed controls that are wells of the plate as a control map. One of the same name is replaced. */
+  saveMap = async (name: string): Promise<boolean> => {
+    const { controls } = this.state;
+    const { entries, kept } = mapEntries(controls, this.main.get().samples, new Set(this.scoped()));
+    const title = name.trim();
+    try {
+      const maps = await this.main.host.call<ControlMap[]>("comp.map_save", { name: title, entries });
+      const wells = new Set(kept);
+      this.set({
+        maps,
+        source: mapSource(title),
+        // They are the map's now, so on the next plate that plate's own wells take their place.
+        controls: this.state.controls.map((control) =>
+          wells.has(control.sample) ? { ...control, why: control.why ?? `Kept in the control map ${title}.` } : control,
+        ),
+      });
+      this.main.toast("info", `Kept the control map ${title} with ${plural(entries.length, "well", "wells")}.`);
+      return true;
+    } catch (error) {
+      this.fail(error);
+      return false;
+    }
+  };
+
+  /** Deletes a control map. The controls it gave stay in the list. */
+  removeMap = async (name: string): Promise<void> => {
+    try {
+      const maps = await this.main.host.call<ControlMap[]>("comp.map_remove", { name });
+      this.set({ maps, ...(this.state.source === mapSource(name) ? { source: "", notes: [] } : {}) });
+      this.main.toast("info", `Deleted the control map ${name}.`);
+    } catch (error) {
+      this.fail(error);
+    }
+  };
 
   /** Asks which detectors the controls have, and takes the instrument's method unless one was picked. */
   private async loadChannels(): Promise<void> {
@@ -278,7 +498,7 @@ export class CompStore {
         controls: specs(this.state.controls),
         method,
         autofluorescence: method === "spectral" && autofluorescence,
-        name: freshName(method, saved),
+        name: freshName(method, saved, this.place()),
       });
       this.set({ preview, stale: false, viewing: null, storedAs: null, name: preview.matrix?.name ?? "" });
     } catch (error) {
@@ -291,10 +511,14 @@ export class CompStore {
 
   /** The samples the matrix would be given to. */
   targets(): number[] {
-    const { samples, selected } = this.main.get();
-    if (this.state.target === "none") return [];
-    if (this.state.target === "selected") return samples.filter((row) => selected.has(row.id)).map((row) => row.id);
-    return samples.map((row) => row.id);
+    return this.samplesOf(this.state.target);
+  }
+
+  /** Tells what a step did, with the samples it left out. */
+  private tell(report: CompReport, text: string): void {
+    const detail = report.left_out.map((left) => `${left.name ?? `Sample ${left.sample}`}: ${left.reason}`);
+    const left = detail.length === 0 ? "" : ` ${plural(detail.length, "sample was", "samples were")} left out.`;
+    this.main.toast("info", text + left, detail);
   }
 
   /** Runs one command that changes the workspace, and tells what it did. */
@@ -309,11 +533,7 @@ export class CompStore {
     try {
       const report = await this.main.host.call<CompReport>(command, args);
       await this.main.adopt(report.state);
-      if (report.done) {
-        const detail = report.left_out.map((left) => `${left.name ?? `Sample ${left.sample}`}: ${left.reason}`);
-        const left = detail.length === 0 ? "" : ` ${plural(detail.length, "sample was", "samples were")} left out.`;
-        this.main.toast("info", told(report) + left, detail);
-      }
+      if (report.done) this.tell(report, told(report));
       await this.loadSaved();
       return report;
     } catch (error) {
@@ -425,6 +645,8 @@ export class CompStore {
     }
     this.set({
       controls,
+      source: "",
+      notes: [],
       method: stored.matrix.spectral ? "spectral" : "compensation",
       methodPicked: true,
       // A compensation matrix never had the choice, so it starts as a new screen does.

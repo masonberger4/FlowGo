@@ -287,6 +287,14 @@ store hands the workspace state of each of these to the main store
 stored matrices again whenever the workspace's revision changes. The
 commands' rules are in `crates/flowgo-app/src/comp.rs`.
 
+**Build and apply** does the whole step at once (`comp.unmix`): it builds
+the matrix from the listed controls, stores it and gives it to the samples
+chosen at the top (all, the selected ones, a plate or a group). The controls
+can be taken from the samples' names or from a control map (`comp.propose`),
+which is a list of control wells kept on the computer under a name
+(`comp.maps`, `comp.map_save`, `comp.map_remove`), so the next plate with
+the same layout needs only its map (`src/ui/comp/PlatePanel.tsx`).
+
 The chart gives each stain one of eight colours, in a fixed order that
 keeps neighbours apart for people who see colours differently
 (`--comp-series-1` to `-8` in `comp.css`, for both themes). A ninth stain

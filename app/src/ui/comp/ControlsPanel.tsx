@@ -3,6 +3,7 @@ import type { ChannelReply, ControlRow, ControlUse, SampleRow } from "../../engi
 import { type CompState, type CompStore, type ControlDraft, notReady } from "../../state/comp";
 import { useAppState } from "../../state/store";
 import { CheckIcon, CloseIcon, PlusIcon, WarningIcon } from "../icons";
+import { MapSaver, PlatePanel } from "./PlatePanel";
 import { SamplePicker } from "./SamplePicker";
 import { SavedMatrices } from "./SavedMatrices";
 import { shortDetector, tintColor } from "./series";
@@ -108,6 +109,7 @@ function Control({
           )}
         </div>
         {row !== undefined && <ControlResult row={row} channels={channels} />}
+        {row === undefined && draft.why !== undefined && <p className="comp-control-why">{draft.why}</p>}
       </div>
     </li>
   );
@@ -119,6 +121,7 @@ export function ControlsPanel({ comp, state }: { comp: CompStore; state: CompSta
   const [picking, setPicking] = useState(false);
   const { controls, channels, method, autofluorescence, preview, stale, working } = state;
   const blocked = notReady(controls);
+  const targets = comp.scoped().length;
   const unstained = controls.some((control) => control.use !== "stain");
   // The results belong to the controls as they were when the matrix was built.
   const rows = stale || preview === null ? [] : preview.controls;
@@ -127,6 +130,7 @@ export function ControlsPanel({ comp, state }: { comp: CompStore; state: CompSta
   return (
     <section className="comp-side" aria-label="Controls">
       <div className="comp-side-scroll">
+        <PlatePanel comp={comp} state={state} />
         <div className="panel-head">
           <h2>Controls</h2>
           <span className="count">{controls.length}</span>
@@ -165,6 +169,7 @@ export function ControlsPanel({ comp, state }: { comp: CompStore; state: CompSta
             <PlusIcon />
             <span>Add controls…</span>
           </button>
+          {controls.length > 0 && <MapSaver comp={comp} state={state} />}
         </div>
 
         <div className="comp-options">
@@ -225,13 +230,28 @@ export function ControlsPanel({ comp, state }: { comp: CompStore; state: CompSta
         <button
           type="button"
           className="button primary large"
+          title="Build the matrix, save it and give it to the samples to unmix, as one step of undo"
+          disabled={(blocked !== null && controls.length > 0) || working !== null || targets === 0}
+          onClick={() => void comp.unmix()}
+        >
+          {working === "unmix" ? "Unmixing…" : "Build and apply"}
+        </button>
+        <button
+          type="button"
+          className="button large"
+          title="Build the matrix to look at it. Nothing is saved until you apply it"
           disabled={blocked !== null || working !== null}
           onClick={() => void comp.run()}
         >
           {working === "run" ? "Building…" : preview !== null && !stale ? "Build again" : "Build matrix"}
         </button>
         <span className="comp-run-note">
-          {blocked ?? (stale ? "The controls changed since the matrix was built." : "Nothing is saved until you apply it.")}
+          {targets === 0
+            ? "Pick the samples to unmix first."
+            : controls.length === 0
+              ? "With no control listed, FlowGo looks for them in the samples' names."
+              : (blocked ??
+                `Build and apply gives the matrix to ${targets.toLocaleString("en-US")} ${targets === 1 ? "sample" : "samples"} in one step, which undo takes back.`)}
         </span>
       </div>
       {picking && (

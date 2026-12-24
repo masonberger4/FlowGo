@@ -551,6 +551,47 @@ export interface CompReport {
   state: WorkspaceState;
 }
 
+/** One control FlowGo would take (crates/flowgo-app/src/controlmap.rs). */
+export interface Proposed extends ControlSpec {
+  name: string;
+  well: string | null;
+  /** Why FlowGo would take it, as a sentence. */
+  why: string;
+}
+
+/** The reply of `comp.propose`. Nothing is stored by it. */
+export interface Proposal {
+  source: "map" | "names" | "none";
+  map: string | null;
+  controls: Proposed[];
+  notes: string[];
+  /** The names of the control maps that are kept. */
+  maps: string[];
+}
+
+/** One control well of a control map. */
+export interface MapEntry {
+  well: string;
+  use: ControlUse;
+  stain?: string;
+  detector?: string;
+}
+
+/** Which wells of a plate hold the controls, kept by name on this computer. */
+export interface ControlMap {
+  name: string;
+  entries: MapEntry[];
+}
+
+/** The reply of `comp.unmix`. */
+export interface UnmixReply {
+  controls: Proposed[];
+  preview: CompPreview;
+  report: CompReport;
+  saved_map: string | null;
+  notes: string[];
+}
+
 /** A stored matrix in the list of `comp.list`. */
 export interface MatrixRow {
   id: number;
