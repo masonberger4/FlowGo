@@ -446,8 +446,12 @@ export class Store {
     this.storing = Promise.all([this.storing, edit]);
   }
 
+  /** How many undos and redos were asked for. */
+  private steps = 0;
+
   private step(command: "history.undo" | "history.redo"): Promise<void> {
     return this.run(null, async () => {
+      this.steps++;
       // Sent sooner, it would undo the step before the edit on the screen.
       await this.storing;
       const report = await this.host.call<StepReport>(command);
@@ -506,8 +510,10 @@ export class Store {
       edits.map(({ id }) => this.current()?.populations.find((population) => population.id === id)?.name),
     );
     const [name] = names;
+    const { steps } = this;
     const report = await this.edit("gates.edit", { sample: focus, edits, nudge });
-    if (report !== null) this.set({ moved: { sample: focus, name: names.size === 1 && name ? name : "A gate" } });
+    // An undo can be done before this edit has read the samples again: there is nothing to offer then.
+    if (report !== null && steps === this.steps) this.set({ moved: { sample: focus, name: names.size === 1 && name ? name : "A gate" } });
   }
 
   /** Stops offering to apply the gate that was moved. */
