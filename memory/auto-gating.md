@@ -1,7 +1,7 @@
 # Auto gating (flowgo-gate src/auto.rs; app in PR 25)
 
 - FlowJo's Autogate tool works on bivariate plots: hovering shows a candidate outline from the equal-probability contour algorithm used for contour plots, and one click makes an ordinary polygon gate (https://docs.flowjo.com/flowjo/graphs-and-gating/advanced-gates/gw-autogate/). The page does not say whether it works on histograms or refits per sample.
-- Engine: cluster outline, FlowJo-style contour through a clicked point, tilted live/dead split; auto_gate, auto_gate_chain, and auto_gate_each for per-well fits; `GateError::AutoGate`. A contour point outside the plot clamps to the edge cell and can still return an outline.
+- Engine: cluster outline, FlowJo-style contour through a clicked point, tilted split, live gate; auto_gate, auto_gate_chain, and auto_gate_each for per-well fits; `GateError::AutoGate`. A contour point outside the plot clamps to the edge cell and can still return an outline.
 - App (crates/flowgo-app/src/auto.rs): gates.auto.preview returns the contour outline under a point without storing it; gates.auto.plate places cells, single cells and live per sample as one undo step and lists skipped samples with reasons. Parameter guessing: app/src/plot/plateGates.ts. Interface: app/src/plot/AutoPlate.tsx. "Plate" means the samples sharing the focused sample's plate and panel.
 - flowgo-analysis command AddChain (population.chain): a nested series of populations in one command, because a new population's id is only known once it is added.
 - Private check: `FLOWGO_GATE_CASES=<cases.json> cargo test --release -p flowgo-gate --test private_autogate -- --nocapture`.
@@ -9,6 +9,5 @@
 - Open: no setting in the interface for how tight a plate's gates are.
 - Cells step (`AutoMethod::Cells`, src/scatter.rs): cells and debris are told apart on a logarithmic grid, whatever the plot's axes are. On a linear axis with a wide range all debris falls in a few bins and is the densest spot however few events it holds, so the old fit settled on it. The outline is still drawn on the plot's axes from the events left, because that is nearer to gates drawn by hand; drawn on the logarithmic grid it takes in the sparse far tail, which hand-drawn gates leave out.
 - Each well's cells are its own, without a pooled outline, because different kinds of cells on one plate scatter differently. The plate settles which of two like clusters it is, and whether a lone cluster is only debris.
-- `AutoFit::check` marks a gate worth a look: `OnDebris`, `Elsewhere` (cells unlike any other well's), `KeepsLess` (far below the plate's middle well; cells and single cells only) and `Edge` (a live split that runs through events). `gates.auto.plate` lists them as `review`, the assistant's tool as `to_check`, the interface behind "Details".
-- `lone` (a live gate set by the width of the live cluster) is a fact about the whole plate, not a warning: as one, it named every well.
-- Open: live splits. The pooled split can cut through the live cluster of most wells of an unmixed plate. That is marked, not fixed; a mark on most of a plate means a poor split or matrix.
+- `AutoFit::check` marks a gate worth a look: `OnDebris`, `Elsewhere` (cells unlike any other well's), `KeepsLess` (far below the plate's middle well; cells and single cells only) and `Edge` (a split that runs through events). The live gate has three more. `gates.auto.plate` lists them as `review`, the assistant's tool as `to_check`, the interface behind "Details".
+- The live gate has its own note: live-gate.md.

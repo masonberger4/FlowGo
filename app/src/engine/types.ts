@@ -270,6 +270,8 @@ export interface AutoPlateReport extends GateReport {
   shared: number;
   /** Samples whose live gate was set by the width of the live cluster: together they show no dead one. */
   lone: number;
+  /** Samples with one group of cells on the dye, whose live gate follows the gap of the other samples. */
+  borrowed: number;
   /** The gates worth a look, sample by sample, and why. */
   review: { sample: number; name: string; gate: string; reason: string }[];
   skipped: { sample: number; name: string; reason: string }[];

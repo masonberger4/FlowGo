@@ -16,6 +16,7 @@
 //!   side: the dim side of a viability dye for live cells. The line sits in
 //!   the valley between two clusters, and where there is only one cluster it
 //!   sits a few widths of that cluster away from its peak.
+//!   [`AutoMethod::Live`] does this for a viability dye against scatter.
 //!
 //! [`auto_gate`] places one gate. [`auto_gate_chain`] places a nested series,
 //! each inside the one before. Both take any number of samples: one sample
@@ -63,10 +64,11 @@
 use crate::error::GateError;
 use crate::gate::{Gate, ParameterId, Scales};
 use crate::mask::EventMask;
-use crate::scale::{Binner, FLOWJO_RESOLUTION, NO_BIN};
+use crate::scale::{Binner, FLOWJO_RESOLUTION, NO_BIN, Scale};
 use crate::scatter::{LogGrid, Plate, Summary, Survey};
 use crate::source::EventSource;
 use crate::tree::CHUNK_EVENTS;
+use crate::viability::{Common, LiveCut, Ratios, middle_width};
 
 /// The usual least number of events a sample's population needs for a gate
 /// of its own in [`auto_gate_each`].
@@ -167,6 +169,16 @@ pub enum AutoMethod {
         /// standard deviations of the cluster. Above 0.
         spread: f64,
     },
+    /// Keeps the live cells on a viability dye (x) against a scatter area
+    /// (y): the events with little dye for their size.
+    ///
+    /// The line is one amount of dye per unit of scatter, so on the plot it
+    /// leans and may curve. It lies in the gap between live and dead cells.
+    /// A sample without a gap of its own takes the one the other samples
+    /// have, and when none has any the line sits beside the only cluster.
+    /// Against a y axis that is not linear or logarithmic, which is no
+    /// scatter, the line is one amount of dye.
+    Live,
 }
 
 impl AutoMethod {
@@ -219,6 +231,7 @@ impl AutoMethod {
                     return Err(no_gate("the point to gate around is not a number"));
                 }
             }
+            AutoMethod::Live => {}
             AutoMethod::Split { spread, .. } => {
                 if !(*spread > 0.0 && spread.is_finite()) {
                     return Err(no_gate(format!("the spread must be above 0, not {spread}")));
@@ -287,10 +300,10 @@ impl AutoStep {
         )
     }
 
-    /// "Live": the dim side of a viability dye on the x axis, against any
-    /// second parameter, usually a scatter area.
-    pub fn live(viability: ParameterId, other: ParameterId) -> AutoStep {
-        AutoStep::new("Live", viability, other, AutoMethod::split(Side::Low))
+    /// "Live": the events with little of a viability dye on the x axis,
+    /// against a scatter area.
+    pub fn live(viability: ParameterId, scatter: ParameterId) -> AutoStep {
+        AutoStep::new("Live", viability, scatter, AutoMethod::Live)
     }
 }
 
@@ -318,6 +331,9 @@ pub enum Placement {
     /// A split beside a lone cluster, set by the cluster's own width. Worth
     /// a look: with nothing on the far side there was no valley to find.
     Spread,
+    /// A split of a sample with one cluster, placed by the valley the other
+    /// samples have.
+    Shared,
 }
 
 /// Why an automatic gate is worth a look.
@@ -340,6 +356,14 @@ pub enum Check {
         /// The share of the events that lie at the line, in percent.
         percent: u8,
     },
+    /// The sample's cells form one cluster close to where the other samples
+    /// part live from dead, so it may be either.
+    Between,
+    /// The line of a live gate lies far from those of the other samples.
+    Unlike,
+    /// A live gate keeps less than half of the cells. The others took up the
+    /// dye: most are dead, or live cells take it up as well.
+    MostlyDyed,
 }
 
 /// What an automatic gate was fitted to and what it selects.
@@ -517,6 +541,10 @@ fn check_shares(series: &mut [Vec<AutoGate>], min_events: u64) {
     }
 }
 
+fn no_cluster() -> GateError {
+    no_gate("no cluster of events was found on the plot")
+}
+
 fn no_gate(why: impl Into<String>) -> GateError {
     GateError::AutoGate(why.into())
 }
@@ -563,6 +591,8 @@ struct Plot<'a> {
     step: &'a AutoStep,
     bin_x: Binner,
     bin_y: Binner,
+    /// Whether the y axis is one a scatter is shown on.
+    scatter: bool,
 }
 
 impl<'a> Plot<'a> {
@@ -574,6 +604,10 @@ impl<'a> Plot<'a> {
         let first = samples.first().ok_or_else(|| no_gate("there are no samples"))?;
         Ok(Plot {
             step,
+            scatter: matches!(
+                first.scales.get(step.y),
+                Some(Scale::Linear { .. } | Scale::Log(_))
+            ),
             bin_x: first.scales.binner(step.x, FLOWJO_RESOLUTION)?,
             bin_y: first.scales.binner(step.y, FLOWJO_RESOLUTION)?,
         })
@@ -665,6 +699,7 @@ impl<'a> Plot<'a> {
     ) -> Result<Fitted, GateError> {
         match self.step.method {
             AutoMethod::Cells { level } => self.fit_cells(samples, parents, level, None),
+            AutoMethod::Live => self.fit_live(samples, parents),
             _ => self.fit(&self.counts(samples, parents)?, None),
         }
     }
@@ -679,8 +714,122 @@ impl<'a> Plot<'a> {
     ) -> Result<Fitted, GateError> {
         match self.step.method {
             AutoMethod::Cells { level } => self.fit_cells(sample, parent, level, plate),
+            AutoMethod::Live => {
+                let Anchor::Live(common) = &together.anchor else {
+                    return Err(no_gate("the gate of all the samples is of another kind"));
+                };
+                let histogram = self.ratios(&mut sample[0], parent[0])?.histogram(common.unit());
+                let cut = common.cut_of(&histogram).ok_or_else(no_cluster)?;
+                self.live_outline(&self.counts(sample, parent)?, cut, *common)
+            }
             _ => self.fit(&self.counts(sample, parent)?, Some(&together.anchor)),
         }
+    }
+
+    /// The dye per unit of scatter of a sample's events.
+    fn ratios<S: EventSource + ?Sized>(
+        &self,
+        sample: &mut AutoSample<'_, S>,
+        parent: Option<&EventMask>,
+    ) -> Result<Ratios, GateError> {
+        let mut ratios = Vec::new();
+        for_each_event(
+            &mut *sample.source,
+            self.step.x,
+            self.step.y,
+            parent,
+            |_, x, y| {
+                let size = self.size(y);
+                if size > 0.0 {
+                    ratios.push(x / size);
+                }
+            },
+        )?;
+        Ok(Ratios::new(ratios))
+    }
+
+    /// What the dye of an event is measured against: its scatter, or 1 when
+    /// the y axis is not one a scatter is shown on.
+    fn size(&self, y: f64) -> f64 {
+        if self.scatter { y } else { 1.0 }
+    }
+
+    /// Places the live gate for the samples together.
+    fn fit_live<S: EventSource + ?Sized>(
+        &self,
+        samples: &mut [AutoSample<'_, S>],
+        parents: &[Option<&EventMask>],
+    ) -> Result<Fitted, GateError> {
+        let counts = self.counts(samples, parents)?;
+        enough_events(&counts)?;
+        // The samples large enough to show clusters of their own, or all.
+        let events: Vec<u64> = samples
+            .iter()
+            .zip(parents)
+            .map(|(sample, parent)| parent.map_or(sample.source.event_count(), EventMask::count))
+            .collect();
+        let least = if events.iter().any(|&count| count >= OWN_FIT_EVENTS) {
+            OWN_FIT_EVENTS
+        } else {
+            1
+        };
+        let large = |at: &usize| events[*at] >= least;
+        let mut widths = Vec::new();
+        for at in (0..samples.len()).filter(large) {
+            widths.extend(self.ratios(&mut samples[at], parents[at])?.width());
+        }
+        let unit = middle_width(widths);
+        let mut histograms = Vec::new();
+        for at in (0..samples.len()).filter(large) {
+            histograms.push(self.ratios(&mut samples[at], parents[at])?.histogram(unit));
+        }
+        let common = Common::of(unit, &histograms);
+        let cut = common.cut(&histograms).ok_or_else(no_cluster)?;
+        self.live_outline(&counts, cut, common)
+    }
+
+    /// Everything on the low side of a line of one amount of dye per scatter.
+    fn live_outline(&self, counts: &[f64], cut: LiveCut, common: Common) -> Result<Fitted, GateError> {
+        let (x0, x1, y0, y1) = occupied(counts)?;
+        // Where the line crosses each row, and the fewest rows that show its curve.
+        let crossing = |row: i64| {
+            let size = self.size(self.bin_y.bin_value(row as usize)).max(0.0);
+            i64::from(self.bin_x.event_bin(cut.ratio * size)).clamp(x0, x1)
+        };
+        let mut rows = vec![y0, y1];
+        while rows.len() < MAX_VERTICES {
+            let bend = |pair: &[i64], row: i64| {
+                let along = (row - pair[0]) as f64 / (pair[1] - pair[0]) as f64;
+                let straight =
+                    crossing(pair[0]) as f64 + along * (crossing(pair[1]) - crossing(pair[0])) as f64;
+                (crossing(row) as f64 - straight).abs()
+            };
+            let furthest = rows
+                .windows(2)
+                .flat_map(|pair| (pair[0] + 1..pair[1]).map(move |row| (bend(pair, row), row)))
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            match furthest {
+                Some((off, row)) if off > 1.0 => rows.push(row),
+                _ => break,
+            }
+            rows.sort_unstable();
+        }
+        let mut outline = vec![(x0, y1), (x0, y0)];
+        for vertex in rows.into_iter().map(|row| (crossing(row), row)) {
+            if vertex.0 > x0 {
+                outline.push(vertex);
+            }
+        }
+        if outline.len() < 4 {
+            return Err(no_gate("no events fall on the side of the plot to keep"));
+        }
+        Ok(Fitted {
+            outline,
+            clusters: cut.clusters,
+            placement: cut.placement,
+            check: cut.check,
+            anchor: Anchor::Live(common),
+        })
     }
 
     /// Outlines the cells of the samples, without their debris.
@@ -756,7 +905,9 @@ impl<'a> Plot<'a> {
             (_, Some(Anchor::Cluster { mode, level, outline })) => {
                 fit_cluster(counts, Some(*level), Some(*mode), Some(outline))
             }
-            (_, Some(Anchor::Split(_))) => Err(no_gate("the gate of all the samples is of another kind")),
+            (AutoMethod::Live, None) | (_, Some(Anchor::Split(_) | Anchor::Live(_))) => {
+                Err(no_gate("the gate of all the samples is of another kind"))
+            }
         }
     }
 
@@ -852,6 +1003,8 @@ enum Anchor {
     },
     /// The line of a split.
     Split(Cut),
+    /// What the samples have in common on a viability dye.
+    Live(Common),
 }
 
 /// The line of a split, on the plot turned so that the kept side is low.
@@ -1420,6 +1573,24 @@ fn step_across(across: (f64, f64), x: f64, y: f64) -> usize {
     (x * across.0 + y * across.1 - low) as usize
 }
 
+/// The box around all the events, a little wider: the first and last column,
+/// then the first and last row.
+fn occupied(counts: &[f64]) -> Result<(i64, i64, i64, i64), GateError> {
+    let held = |cell: usize| counts[cell] > 0.0;
+    let columns: Vec<usize> = (0..N).filter(|&x| (0..N).any(|y| held(y * N + x))).collect();
+    let rows: Vec<usize> = (0..N).filter(|&y| (0..N).any(|x| held(y * N + x))).collect();
+    let (Some(&x0), Some(&x1), Some(&y0), Some(&y1)) =
+        (columns.first(), columns.last(), rows.first(), rows.last())
+    else {
+        return Err(no_gate("the plot holds no events"));
+    };
+    let (from, to) = (
+        |at: usize| at.saturating_sub(PAD) as i64,
+        |at: usize| (at + PAD).min(N - 1) as i64,
+    );
+    Ok((from(x0), to(x1), from(y0), to(y1)))
+}
+
 fn fit_low(counts: &[f64], spread: f64, around: Option<&Cut>) -> Result<Fitted, GateError> {
     let inner = interior(counts);
     let total = enough_events(&inner)?;
@@ -1536,16 +1707,8 @@ fn fit_low(counts: &[f64], spread: f64, around: Option<&Cut>) -> Result<Fitted, 
     let over = |x: f64, y: f64| x * across.0 + y * across.1 - low - line;
 
     // Everything on the kept side: the box around all the events, cut by the line.
-    let occupied = |cell: usize| counts[cell] > 0.0;
-    let columns: Vec<usize> = (0..N).filter(|&x| (0..N).any(|y| occupied(y * N + x))).collect();
-    let rows: Vec<usize> = (0..N).filter(|&y| (0..N).any(|x| occupied(y * N + x))).collect();
-    let (Some(&x0), Some(&x1), Some(&y0), Some(&y1)) =
-        (columns.first(), columns.last(), rows.first(), rows.last())
-    else {
-        return Err(no_gate("the plot holds no events"));
-    };
-    let (x0, x1) = (x0.saturating_sub(PAD) as f64, (x1 + PAD).min(N - 1) as f64);
-    let (y0, y1) = (y0.saturating_sub(PAD) as f64, (y1 + PAD).min(N - 1) as f64);
+    let (x0, x1, y0, y1) = occupied(counts)?;
+    let (x0, x1, y0, y1) = (x0 as f64, x1 as f64, y0 as f64, y1 as f64);
     let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
     let mut clipped: Vec<(f64, f64)> = Vec::with_capacity(6);
     for (i, &a) in corners.iter().enumerate() {
@@ -1833,7 +1996,12 @@ mod tests {
     fn a_split_follows_the_valley_between_two_clusters() {
         let columns = live_and_dead(5_000);
         let scales = linear();
-        let live = run(&AutoStep::live(0, 1), &scales, &columns).unwrap();
+        let live = run(
+            &AutoStep::new("Live", 0, 1, AutoMethod::split(Side::Low)),
+            &scales,
+            &columns,
+        )
+        .unwrap();
         assert_eq!(live.fit.placement, Placement::Valley);
         assert_eq!(live.fit.clusters, 2);
         let kept = inside(&live.gate, &scales, &columns, 0, 15_000);
@@ -1855,7 +2023,12 @@ mod tests {
     fn a_split_beside_one_cluster_keeps_nearly_all_of_it() {
         let columns = live_and_dead(0);
         let scales = linear();
-        let live = run(&AutoStep::live(0, 1), &scales, &columns).unwrap();
+        let live = run(
+            &AutoStep::new("Live", 0, 1, AutoMethod::split(Side::Low)),
+            &scales,
+            &columns,
+        )
+        .unwrap();
         assert_eq!(live.fit.placement, Placement::Spread);
         assert_eq!(live.fit.clusters, 1);
         assert!(
@@ -1874,7 +2047,12 @@ mod tests {
             [8_000.0, 25_000.0],
             0.25,
         );
-        let live = run(&AutoStep::live(0, 1), &scales, &columns).unwrap();
+        let live = run(
+            &AutoStep::new("Live", 0, 1, AutoMethod::split(Side::Low)),
+            &scales,
+            &columns,
+        )
+        .unwrap();
         assert_eq!(live.fit.placement, Placement::Spread);
         let wrong = inside(&live.gate, &scales, &columns, 15_000, 15_150);
         assert!(wrong < 8, "{wrong} of 150 bright events");
@@ -1882,7 +2060,7 @@ mod tests {
 
     #[test]
     fn a_split_through_events_is_marked_and_one_in_a_gap_is_not() {
-        let step = AutoStep::live(0, 1);
+        let step = AutoStep::new("Live", 0, 1, AutoMethod::split(Side::Low));
         let scales = linear();
         let gap = run(&step, &scales, &live_and_dead(3_000)).unwrap();
         assert_eq!((gap.fit.placement, gap.fit.check), (Placement::Valley, None));
@@ -1910,6 +2088,136 @@ mod tests {
             "{:?}",
             found.fit
         );
+    }
+
+    /// Cells on a scatter area and a dye they take up in proportion to it:
+    /// this much per unit of scatter, spread by `spread` of a unit.
+    fn dyed(random: &mut Random, cells: usize, dye: f64, spread: f64) -> [Vec<f64>; 2] {
+        let mut columns = [Vec::new(), Vec::new()];
+        for _ in 0..cells {
+            let size = 5.0e6 * (0.45 * random.normal()).exp();
+            columns[0].push(size * (dye + spread * random.normal()));
+            columns[1].push(size);
+        }
+        columns
+    }
+
+    /// `live` cells around zero and `dead` ones with much dye.
+    fn dyed_well(random: &mut Random, live: usize, dead: usize) -> [Vec<f64>; 2] {
+        let mut well = dyed(random, live, 0.0002, 0.001);
+        for (all, more) in well.iter_mut().zip(dyed(random, dead, 0.03, 0.006)) {
+            all.extend(more);
+        }
+        well
+    }
+
+    /// An axis that shows cells around zero as two clusters, and scatter.
+    fn dye_axes() -> Scales {
+        let dye = Scale::biex(BiexSettings {
+            pos: 5.0,
+            neg: 0.0,
+            width_basis: -100.0,
+            max_range: 9_999_999.999_999_998,
+        });
+        Scales::new()
+            .with(0, dye.unwrap())
+            .with(1, Scale::linear(-2.0e6, 3.0e7).unwrap())
+    }
+
+    #[test]
+    fn live_cells_around_zero_are_not_cut_in_two() {
+        let mut random = Random(0x11FE);
+        let well = dyed_well(&mut random, 6_000, 1_500);
+        let live = run(&AutoStep::live(0, 1), &dye_axes(), &well).unwrap();
+        assert_eq!((live.fit.placement, live.fit.check), (Placement::Valley, None));
+        let kept = inside(&live.gate, &dye_axes(), &well, 0, 6_000);
+        let wrong = inside(&live.gate, &dye_axes(), &well, 6_000, 7_500);
+        assert!(kept > 5_900, "{kept} of 6,000 live cells");
+        assert!(wrong < 30, "{wrong} of 1,500 dead cells");
+    }
+
+    #[test]
+    fn a_large_live_cell_with_the_dye_of_a_small_dead_one_is_kept() {
+        // Per unit of scatter dead cells shine three times as much, but the
+        // cells differ more than that in size.
+        let mut random = Random(0x51DE);
+        let mut well = dyed(&mut random, 6_000, 0.010, 0.0012);
+        for (all, more) in well.iter_mut().zip(dyed(&mut random, 2_000, 0.028, 0.003)) {
+            all.extend(more);
+        }
+        let live = run(&AutoStep::live(0, 1), &dye_axes(), &well).unwrap();
+        let kept = inside(&live.gate, &dye_axes(), &well, 0, 6_000);
+        let wrong = inside(&live.gate, &dye_axes(), &well, 6_000, 8_000);
+        assert!(kept > 5_850, "{kept} of 6,000 live cells");
+        assert!(wrong < 60, "{wrong} of 2,000 dead cells");
+    }
+
+    #[test]
+    fn a_well_with_one_group_of_cells_follows_its_plate() {
+        let mut random = Random(0x9A7E);
+        let mut wells: Vec<[Vec<f64>; 2]> = (0..6).map(|_| dyed_well(&mut random, 3_000, 800)).collect();
+        wells.push(dyed_well(&mut random, 3_000, 0));
+        wells.push(dyed_well(&mut random, 0, 3_000));
+        wells.push(dyed_well(&mut random, 600, 2_400));
+        let series = each_of(&wells, &[AutoStep::live(0, 1)], &dye_axes());
+        let fits: Vec<AutoFit> = series.iter().map(|gates| gates[0].fit).collect();
+        for fit in &fits[..6] {
+            assert_eq!((fit.placement, fit.check), (Placement::Valley, None), "{fit:?}");
+        }
+        // Only live cells: nearly all are kept, and nothing is doubtful.
+        assert_eq!((fits[6].placement, fits[6].check), (Placement::Shared, None));
+        assert!(fits[6].inside_events > 2_970, "{:?}", fits[6]);
+        // Only dead ones: none are kept, and the gate is marked.
+        assert_eq!(
+            (fits[7].placement, fits[7].check),
+            (Placement::Shared, Some(Check::MostlyDyed))
+        );
+        assert!(fits[7].inside_events < 30, "{:?}", fits[7]);
+        assert_eq!(fits[8].check, Some(Check::MostlyDyed));
+        assert!(fits[8].inside_events.abs_diff(600) < 20, "{:?}", fits[8]);
+    }
+
+    #[test]
+    fn a_plate_without_dead_cells_keeps_its_live_ones() {
+        let mut random = Random(0xA11E);
+        let wells: Vec<[Vec<f64>; 2]> = (0..6).map(|_| dyed_well(&mut random, 3_000, 0)).collect();
+        for gates in each_of(&wells, &[AutoStep::live(0, 1)], &dye_axes()) {
+            let fit = gates[0].fit;
+            assert_eq!((fit.placement, fit.check), (Placement::Spread, None), "{fit:?}");
+            assert!(fit.inside_events > 2_950, "{fit:?}");
+        }
+    }
+
+    #[test]
+    fn one_group_at_the_gap_of_the_plate_is_marked() {
+        let mut random = Random(0xBE73);
+        let mut wells: Vec<[Vec<f64>; 2]> = (0..6).map(|_| dyed_well(&mut random, 3_000, 800)).collect();
+        wells.push(dyed(&mut random, 3_000, 0.008, 0.003));
+        let series = each_of(&wells, &[AutoStep::live(0, 1)], &dye_axes());
+        assert_eq!(
+            series[6][0].fit.check,
+            Some(Check::Between),
+            "{:?}",
+            series[6][0].fit
+        );
+    }
+
+    #[test]
+    fn against_another_dye_the_live_gate_is_one_amount_of_dye() {
+        let mut random = Random(0xD7E5);
+        let mut well = dyed_well(&mut random, 6_000, 1_500);
+        // The second axis holds a stain that says nothing of size.
+        well[1] = (0..7_500).map(|_| 20_000.0 * random.normal()).collect();
+        let axes = dye_axes();
+        let scales = axes.clone().with(1, axes.get(0).unwrap().clone());
+        let live = run(&AutoStep::live(0, 1), &scales, &well).unwrap();
+        let crate::gate::Shape::Polygon { vertices, .. } = &live.gate.shape else {
+            panic!("{:?}", live.gate.shape);
+        };
+        assert_eq!(vertices.len(), 4);
+        assert_eq!(vertices[2][0], vertices[3][0]);
+        let kept = inside(&live.gate, &scales, &well, 0, 6_000);
+        assert!(kept > 5_800, "{kept} of 6,000 live cells");
     }
 
     #[test]

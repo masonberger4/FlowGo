@@ -709,6 +709,7 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
             "gates": shortened(report.review.iter().map(|entry| json!(entry)).collect(), 6_000),
         },
         "live_gate_set_by_width": report.lone,
+        "live_gate_set_by_other_samples": report.borrowed,
         "skipped": {
             "count": report.skipped.len(),
             "samples": shortened(report.skipped.iter().map(|sample| json!(sample)).collect(), 6_000),

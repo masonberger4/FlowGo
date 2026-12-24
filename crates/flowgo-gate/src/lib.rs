@@ -134,6 +134,7 @@ mod source;
 mod stats;
 mod transform;
 mod tree;
+mod viability;
 mod work;
 
 pub use auto::{

@@ -1,5 +1,8 @@
 ---
 paths:
+  - "crates/flowgo-gate/src/auto.rs"
+  - "crates/flowgo-gate/src/scatter.rs"
+  - "crates/flowgo-gate/src/viability.rs"
   - "crates/flowgo-app/src/auto.rs"
   - "crates/flowgo-app/src/plate.rs"
   - "crates/flowgo-app/src/groups.rs"
@@ -14,6 +17,7 @@ paths:
 Notes in `memory/`. Read the ones that bear on your task:
 
 - `auto-gating.md`: auto gating
+- `live-gate.md`: the live gate on a viability dye
 - `app-groups.md`: sample groups
 - `app-sync-gates.md`: synchronized gates
 - `app-flowjo-groups.md`: groups in FlowJo files
