@@ -44,7 +44,7 @@ describe("the gates a plate starts with", () => {
 });
 
 describe("what a gated plate comes to", () => {
-  const none = { gated: 96, shared: 0, lone: 0, review: [], skipped: [] };
+  const none = { gated: 96, shared: 0, lone: 0, borrowed: 0, review: [], skipped: [] };
   const entry = (sample: number, gate = "Cells") => ({ sample, name: `Well ${sample}`, gate, reason: "Why." });
 
   it("says only that it is done when every gate fits", () => {
@@ -63,6 +63,14 @@ describe("what a gated plate comes to", () => {
     const outcome = autoOutcome({ ...none, lone: 96 });
     expect(outcome.text).toBe("Auto gated 96 samples.");
     expect(outcome.notes).toHaveLength(1);
+  });
+
+  it("says when live gates follow the other samples", () => {
+    const outcome = autoOutcome({ ...none, borrowed: 3 });
+    expect(outcome.text).toBe("Auto gated 96 samples.");
+    expect(outcome.notes).toEqual([
+      "3 samples show no live and dead groups apart, so the live gate goes where the other samples have their gap.",
+    ]);
   });
 
   it("counts what is left of a long list", () => {

@@ -51,7 +51,7 @@ export function usualRows(parameters: readonly Named[]): AutoRow[] {
   return [
     { kind: "cells", name: "Cells", hint: "The main cluster, without debris", on: forward >= 0 && side >= 0, x: forward, y: side },
     { kind: "single_cells", name: "Single Cells", hint: "The main band, without doublets", on: forward >= 0 && narrow >= 0, x: forward, y: narrow },
-    { kind: "live", name: "Live", hint: "The dim side of a viability dye on X", on: dye >= 0 && side >= 0, x: dye, y: side >= 0 ? side : forward },
+    { kind: "live", name: "Live", hint: "Little viability dye (X) for the scatter (Y)", on: dye >= 0 && side >= 0, x: dye, y: side >= 0 ? side : forward },
   ];
 }
 
@@ -74,10 +74,10 @@ export function stepsOf(rows: readonly AutoRow[]): AutoStepSpec[] {
 /** The gates to look at that the outcome lists before it only counts them. */
 const LISTED = 40;
 
-type Outcome = Pick<AutoPlateReport, "gated" | "shared" | "lone" | "review" | "skipped">;
+type Outcome = Pick<AutoPlateReport, "gated" | "shared" | "lone" | "borrowed" | "review" | "skipped">;
 
 /** What a gated plate comes to: one line, and the lines behind "Details". */
-export function autoOutcome({ gated, shared, lone, review, skipped }: Outcome): { text: string; notes: string[] } {
+export function autoOutcome({ gated, shared, lone, borrowed, review, skipped }: Outcome): { text: string; notes: string[] } {
   const looked = new Set(review.map((entry) => entry.sample)).size;
   const notes = review.slice(0, LISTED).map((entry) => `${entry.name}, ${entry.gate}: ${entry.reason}`);
   if (review.length > LISTED) {
@@ -88,6 +88,9 @@ export function autoOutcome({ gated, shared, lone, review, skipped }: Outcome): 
   }
   if (lone > 0) {
     notes.push("No dead cells stand apart from the live ones, so the live gates are set by the width of the live cluster.");
+  }
+  if (borrowed > 0) {
+    notes.push(`${plural(borrowed, "sample shows", "samples show")} no live and dead groups apart, so the live gate goes where the other samples have their gap.`);
   }
   for (const entry of skipped.slice(0, 5)) notes.push(`${entry.name} was left as it was. ${entry.reason}`);
   if (skipped.length > 5) {

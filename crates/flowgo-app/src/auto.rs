@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use flowgo_analysis::{AddChain, CacheSource, NamedRule};
 use flowgo_gate::{
     AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, Check, EventSource, GateError, OWN_FIT_EVENTS,
-    ParameterId, Placement, PopulationId, Scales, Side, auto_gate, auto_gate_each,
+    ParameterId, Placement, PopulationId, Scales, auto_gate, auto_gate_each,
 };
 use flowgo_journal::Command;
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,7 @@ pub enum AutoKind {
     /// The main band, without doublets: scatter area against its width or
     /// height.
     SingleCells,
-    /// The dim side of a viability dye on the x axis.
+    /// The cells with little of a viability dye (x) for their scatter (y).
     Live,
 }
 
@@ -131,6 +131,13 @@ fn reason_of(check: Check, fit: &AutoFit) -> String {
         Check::Edge { percent } => {
             format!("No gap to place the gate in: {percent}% of the events lie at its edge.")
         }
+        Check::Between => {
+            "Its cells form one group close to where other samples part live cells from dead ones.".to_owned()
+        }
+        Check::Unlike => "Its live cells end at another amount of dye than in the other samples.".to_owned(),
+        Check::MostlyDyed => format!(
+            "The gate keeps {share:.0}% of the cells. The others took up the dye: most are dead, or live cells take it up too."
+        ),
         _ => "The gate does not fit the rest of the plate.".to_owned(),
     }
 }
@@ -150,6 +157,9 @@ pub struct AutoPlateReport {
     /// Of those, the samples whose live gate was set by the width of the
     /// live cluster, because the samples fitted together show no dead one.
     pub lone: usize,
+    /// Of those, the samples whose cells form one group on the viability
+    /// dye, so that the gap of the other samples placed their live gate.
+    pub borrowed: usize,
     /// The gates worth a look, sample by sample, and why.
     pub review: Vec<AutoReview>,
     /// Samples left as they were, and why.
@@ -325,7 +335,7 @@ impl Session {
 
         let mut commands: Vec<Box<dyn Command + Send>> = Vec::new();
         let mut review: Vec<AutoReview> = Vec::new();
-        let (mut gated, mut shared, mut lone) = (0, 0, 0);
+        let (mut gated, mut shared, mut lone, mut borrowed) = (0, 0, 0, 0);
         for (positions, mut group) in groups {
             let steps: Vec<AutoStep> = named
                 .iter()
@@ -336,7 +346,7 @@ impl Session {
                             level: AutoMethod::CELLS_LEVEL,
                         },
                         AutoKind::SingleCells => AutoMethod::cluster(AutoMethod::SINGLETS_LEVEL),
-                        AutoKind::Live => AutoMethod::split(Side::Low),
+                        AutoKind::Live => AutoMethod::Live,
                     };
                     AutoStep::new(name, *x, *y, method)
                 })
@@ -371,7 +381,10 @@ impl Session {
                 self.store_scales(&ready.sample, &wanted, &mut commands)?;
                 gated += 1;
                 shared += usize::from(gates.iter().any(|gate| gate.fit.pooled));
-                lone += usize::from(gates.iter().any(|gate| gate.fit.placement == Placement::Spread));
+                let placed =
+                    |placement| usize::from(gates.iter().any(|gate| gate.fit.placement == placement));
+                lone += placed(Placement::Spread);
+                borrowed += placed(Placement::Shared);
                 review.extend(gates.iter().filter_map(|gate| {
                     Some(AutoReview {
                         sample: ready.sample.id,
@@ -411,6 +424,7 @@ impl Session {
             gated,
             shared,
             lone,
+            borrowed,
             review,
             skipped,
         })
