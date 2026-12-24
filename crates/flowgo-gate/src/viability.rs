@@ -279,6 +279,11 @@ impl Common {
         self.unit
     }
 
+    /// Where the gap between live and dead cells usually lies, as a ratio.
+    pub(crate) fn gap(&self) -> Option<f64> {
+        self.gap
+    }
+
     /// What samples with enough events of their own have in common.
     pub(crate) fn of(unit: f64, samples: &[Histogram]) -> Common {
         let ratio = |found: &Clusters, gap: usize| unit * found.bottom(gap).sinh();

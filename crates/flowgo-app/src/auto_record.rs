@@ -1,0 +1,510 @@
+//! Why an automatic gate is where it is: the rule and the settings that made
+//! it, kept in the workspace with the gate.
+//!
+//! One object of kind [`AUTO_GATE_KIND`] goes with each gate that
+//! `gates.auto.plate` places or the Auto gate tool draws, under the key of
+//! its population and in the same step of undo. It is never changed
+//! afterwards. It holds the corners the gate was given, so whether the gate
+//! was moved since is seen by comparing, and no edit of gates has to know of
+//! it. A removed gate leaves its record behind: an undo brings the gate back
+//! under the same key, and a key is never given out twice.
+//!
+//! `math.gate` puts the record into words, as the [`Math`] every derived
+//! number has.
+
+use flowgo_analysis::{AddChain, StoredPopulation, population_key};
+use flowgo_gate::{
+    AutoFit, AutoMethod, Gate, LiveLine, OWN_FIT_EVENTS, Placement, PopulationId, Pulse, Rule, Shape,
+};
+use flowgo_journal::{Command, CommandError, Edit, WorkspaceFile};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::analysis::Sampled;
+use crate::auto::AutoTightness;
+use crate::error::AppError;
+use crate::math::{Math, MathInput, Open, input, num, place, population_name, step};
+use crate::session::Session;
+
+/// The kind of the record kept with an automatic gate.
+pub const AUTO_GATE_KIND: &str = "auto.gate";
+
+/// The rule that placed a gate, with its settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum AutoRule {
+    /// The outline of the cells, without debris.
+    Cells {
+        tightness: AutoTightness,
+        /// The density on the outline, as a share of that at the peak.
+        level: f64,
+    },
+    /// The outline of the main band, without doublets.
+    SingleCells {
+        tightness: AutoTightness,
+        level: f64,
+        /// What was taken for a doublet, when the y axis is a width or a height.
+        #[serde(default)]
+        doublets: Option<Doublets>,
+    },
+    /// The line between live and dead cells.
+    Live {
+        /// The most dye per unit of scatter.
+        ratio: f64,
+        /// The gap of the samples gated together, when they show one.
+        usual: Option<f64>,
+        /// False when the y axis is no scatter.
+        per_scatter: bool,
+    },
+    /// The outline through a point, drawn with the Auto gate tool.
+    Contour { point: [f64; 2] },
+}
+
+/// From where on an event was taken for a doublet.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Doublets {
+    area: f64,
+    /// A width, or an area per height.
+    length: f64,
+    height: bool,
+}
+
+/// How a gate of a plate came to sit where it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Placed {
+    /// The outline of a cluster.
+    Outline,
+    /// In the gap between two clusters.
+    Valley,
+    /// Beside the only cluster.
+    Spread,
+    /// By the gap of the other samples.
+    Shared,
+}
+
+/// What a gate of a plate was fitted to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Fit {
+    /// The samples gated together.
+    samples: usize,
+    /// Events of the parent population, and those in the gate.
+    parent_events: u64,
+    inside_events: u64,
+    /// Whether the sample has the gate of all the samples together.
+    pooled: bool,
+    clusters: usize,
+    placed: Placed,
+    /// Why the gate is worth a look, in words, when it is.
+    #[serde(default)]
+    review: Option<String>,
+}
+
+/// The record of one automatic gate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct AutoRecord {
+    #[serde(flatten)]
+    pub(crate) rule: AutoRule,
+    /// The names of the gate's parameters.
+    pub(crate) x: String,
+    pub(crate) y: String,
+    /// The corners the gate was given, in data units.
+    pub(crate) corners: Vec<[f64; 2]>,
+    /// Nothing for a gate drawn with the Auto gate tool.
+    #[serde(default)]
+    pub(crate) fit: Option<Fit>,
+    /// The version of FlowGo whose rule it was.
+    pub(crate) version: String,
+}
+
+/// The corners of a gate that is a polygon and keeps what is inside.
+fn corners(gate: &Gate) -> Option<&[[f64; 2]]> {
+    match &gate.shape {
+        Shape::Polygon { vertices, .. } if !gate.inverted => Some(vertices),
+        _ => None,
+    }
+}
+
+impl AutoRecord {
+    /// The record of a gate `gates.auto.plate` placed.
+    pub(crate) fn placed(
+        (method, tightness): (&AutoMethod, AutoTightness),
+        (x, y): (&str, &str),
+        gate: &Gate,
+        fit: &AutoFit,
+        samples: usize,
+        review: Option<String>,
+    ) -> Option<AutoRecord> {
+        let rule = match (method, fit.line) {
+            (AutoMethod::Cells { level }, _) => AutoRule::Cells {
+                tightness,
+                level: *level,
+            },
+            (AutoMethod::SingleCells { level, .. }, _) => AutoRule::SingleCells {
+                tightness,
+                level: *level,
+                doublets: fit.doublets.map(|limit| Doublets {
+                    area: limit.area,
+                    length: limit.length,
+                    height: limit.pulse == Pulse::Height,
+                }),
+            },
+            (
+                AutoMethod::Live,
+                Some(LiveLine {
+                    ratio,
+                    usual,
+                    per_scatter,
+                }),
+            ) => AutoRule::Live {
+                ratio,
+                usual,
+                per_scatter,
+            },
+            _ => return None,
+        };
+        let placed = match fit.placement {
+            Placement::Valley => Placed::Valley,
+            Placement::Spread => Placed::Spread,
+            Placement::Shared => Placed::Shared,
+            _ => Placed::Outline,
+        };
+        Some(AutoRecord {
+            rule,
+            x: x.to_owned(),
+            y: y.to_owned(),
+            corners: corners(gate)?.to_vec(),
+            fit: Some(Fit {
+                samples,
+                parent_events: fit.parent_events,
+                inside_events: fit.inside_events,
+                pooled: fit.pooled,
+                clusters: fit.clusters,
+                placed,
+                review,
+            }),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        })
+    }
+
+    /// The record of a gate drawn with the Auto gate tool, through a point.
+    pub(crate) fn drawn(point: [f64; 2], (x, y): (&str, &str), gate: &Gate) -> Option<AutoRecord> {
+        let finite = point.iter().all(|v| v.is_finite());
+        Some(AutoRecord {
+            rule: AutoRule::Contour { point },
+            x: x.to_owned(),
+            y: y.to_owned(),
+            corners: corners(gate).filter(|_| finite)?.to_vec(),
+            fit: None,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        })
+    }
+
+    /// Whether the stored gate is still the one that was placed. A number
+    /// read back from JSON can differ in its last digit.
+    fn still(&self, stored: &StoredPopulation) -> bool {
+        let same = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs());
+        let Rule::Gate(gate) = stored.rule.rule() else {
+            return false;
+        };
+        stored.rule.parameters().iter().eq([&self.x, &self.y])
+            && corners(gate).is_some_and(|now| {
+                now.len() == self.corners.len()
+                    && now
+                        .iter()
+                        .zip(&self.corners)
+                        .all(|(a, b)| same(a[0], b[0]) && same(a[1], b[1]))
+            })
+    }
+
+    /// What tells a doublet by the length of its pulse.
+    fn length(&self, limit: &Doublets) -> String {
+        if limit.height {
+            format!("{} ÷ {}", self.x, self.y)
+        } else {
+            self.y.clone()
+        }
+    }
+
+    /// The rule in one sentence.
+    fn formula(&self) -> String {
+        let (x, y) = (&self.x, &self.y);
+        match &self.rule {
+            AutoRule::Cells { level, .. } => format!(
+                "Cells are told from debris on logarithmic axes of {x} and {y}. The gate is the outline around the cells where the density of events is {}% of the density at their peak",
+                percent(*level)
+            ),
+            AutoRule::SingleCells { level, doublets, .. } => {
+                let outline = format!(
+                    "The gate is the outline around the largest cluster on {x} and {y}, where the density of events is {}% of the density at its peak",
+                    percent(*level)
+                );
+                match doublets {
+                    Some(limit) => format!(
+                        "{outline}. It is not stretched to take in doublets: events with {x} > {} and {} > {}",
+                        num(limit.area),
+                        self.length(limit),
+                        num(limit.length)
+                    ),
+                    None => outline,
+                }
+            }
+            AutoRule::Live {
+                ratio,
+                per_scatter: true,
+                ..
+            } => format!("An event is kept when {x} ≤ {} × {y}", num(*ratio)),
+            AutoRule::Live { ratio, .. } => format!("An event is kept when {x} ≤ {}", num(*ratio)),
+            AutoRule::Contour { .. } => format!(
+                "The gate is the outline of equal density around the cluster on {x} and {y}, through the point that was clicked"
+            ),
+        }
+    }
+
+    fn inputs(&self) -> Vec<MathInput> {
+        let mut inputs = Vec::new();
+        match &self.rule {
+            AutoRule::Cells { tightness, level } | AutoRule::SingleCells { tightness, level, .. } => {
+                let name = match tightness {
+                    AutoTightness::Loose => "Loose",
+                    AutoTightness::Usual => "Usual",
+                    AutoTightness::Tight => "Tight",
+                };
+                inputs.push(input("Outlines", name.to_owned()));
+                inputs.push(input(
+                    "Density on the outline, of the peak's",
+                    format!("{}%", percent(*level)),
+                ));
+                if let AutoRule::SingleCells {
+                    doublets: Some(limit),
+                    ..
+                } = &self.rule
+                {
+                    let name = format!("Doublets: {} above", self.x);
+                    inputs.push(input(name, num(limit.area)));
+                    let name = format!("Doublets: and {} above", self.length(limit));
+                    inputs.push(input(name, num(limit.length)));
+                }
+            }
+            AutoRule::Live {
+                ratio,
+                usual,
+                per_scatter,
+            } => {
+                let what = if *per_scatter {
+                    format!("{} per unit of {}", self.x, self.y)
+                } else {
+                    self.x.clone()
+                };
+                inputs.push(input(format!("The line: {what}"), num(*ratio)));
+                inputs.push(MathInput {
+                    name: "The usual gap of the samples gated together".into(),
+                    value: Some(usual.map_or_else(|| "none found".to_owned(), num)),
+                    open: None,
+                });
+            }
+            AutoRule::Contour { point } => {
+                inputs.push(input(format!("{} of the point", self.x), num(point[0])));
+                inputs.push(input(format!("{} of the point", self.y), num(point[1])));
+            }
+        }
+        if let Some(fit) = &self.fit {
+            inputs.push(input("Samples gated together", fit.samples.to_string()));
+            inputs.push(input("Clusters found", fit.clusters.to_string()));
+            inputs.push(input("Events it was placed in", fit.parent_events.to_string()));
+            inputs.push(input(
+                "Events it kept when it was placed",
+                fit.inside_events.to_string(),
+            ));
+        }
+        inputs
+    }
+
+    /// How the gate came to sit there, in a sentence.
+    fn how(&self) -> Option<String> {
+        let fit = self.fit.as_ref()?;
+        let live = matches!(self.rule, AutoRule::Live { .. });
+        if fit.pooled {
+            let few = if fit.parent_events < OWN_FIT_EVENTS {
+                format!("fewer than {OWN_FIT_EVENTS} events")
+            } else {
+                "no cluster of its own where the others have theirs".to_owned()
+            };
+            return Some(format!(
+                "This sample has {few}, so it was given the gate fitted to all {} samples together.",
+                fit.samples
+            ));
+        }
+        Some(match fit.placed {
+            Placed::Outline if fit.samples > 1 => format!(
+                "The outline was fitted to this sample's own events. The {} samples gated together settled which cluster to outline.",
+                fit.samples
+            ),
+            Placed::Outline => "The outline was fitted to this sample's own events.".to_owned(),
+            Placed::Valley if live => {
+                "The line lies in this sample's own gap between live and dead cells.".to_owned()
+            }
+            Placed::Valley => "The line lies in the gap between two clusters.".to_owned(),
+            Placed::Shared => "This sample's cells form one group with no gap of its own, so the gap of the other samples and the width of the group placed the line.".to_owned(),
+            Placed::Spread => "No gap between live and dead cells was found, so the line lies 3 standard deviations beside the live cells.".to_owned(),
+        })
+    }
+}
+
+/// A share as a percentage, without the digits a product adds.
+fn percent(share: f64) -> String {
+    num((share * 1e4).round() / 100.0)
+}
+
+/// Adds a series of automatic gates, each with its record.
+pub(crate) struct AddAuto {
+    pub(crate) chain: AddChain,
+    /// One per population of the chain.
+    pub(crate) records: Vec<Option<AutoRecord>>,
+}
+
+impl Command for AddAuto {
+    fn kind(&self) -> &str {
+        "gates.auto"
+    }
+
+    fn label(&self) -> String {
+        self.chain.label()
+    }
+
+    fn apply(&self, edit: &mut Edit<'_>) -> Result<(), CommandError> {
+        let ids = self.chain.add(edit)?;
+        for (id, record) in ids.into_iter().zip(&self.records) {
+            if let Some(record) = record {
+                let bytes = serde_json::to_vec(record)?;
+                edit.put(AUTO_GATE_KIND, &population_key(&self.chain.tree, id), &bytes)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Whether a population was made by an automatic gate.
+pub(crate) fn is_auto(file: &WorkspaceFile, tree: &str, id: PopulationId) -> Result<bool, AppError> {
+    Ok(file.contains(AUTO_GATE_KIND, &population_key(tree, id))?)
+}
+
+/// The arguments of `math.gate`.
+#[derive(Debug, Deserialize)]
+pub struct GateMathArgs {
+    /// The sample.
+    pub sample: u64,
+    /// The population of an automatic gate.
+    pub population: u64,
+}
+
+impl Session {
+    /// Why an automatic gate is where it is: its rule, the settings, what it
+    /// was fitted to and what it keeps now.
+    pub fn gate_math(&self, arguments: &GateMathArgs) -> Result<Math, AppError> {
+        let id = PopulationId(arguments.population);
+        let (sample, bytes) = {
+            let guard = self.lock();
+            let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+            let sample = Sampled::of(open, arguments.sample)?;
+            let bytes = open.file.get(AUTO_GATE_KIND, &population_key(&sample.key, id))?;
+            (sample, bytes)
+        };
+        let stored = sample
+            .def
+            .as_ref()
+            .and_then(|def| def.population(id))
+            .ok_or_else(|| {
+                AppError::not_found(format!("{} has no population {}.", sample.record.name, id.0))
+            })?;
+        let name = &stored.name;
+        let bytes = bytes.ok_or_else(|| {
+            AppError::not_found(format!(
+                "FlowGo has no record of how {name} was made: it was drawn by hand, copied from another sample, or made by a version that kept none."
+            ))
+        })?;
+        let record: AutoRecord = serde_json::from_slice(&bytes).map_err(|_| {
+            AppError::new(
+                "damaged",
+                format!("The record of how {name} was made cannot be read by this FlowGo."),
+            )
+        })?;
+
+        let mut math = Math {
+            title: format!("Why {name} is where it is"),
+            place: place(&sample, Some(id)),
+            formula: record.formula(),
+            inputs: record.inputs(),
+            ..Math::default()
+        };
+        let still = record.still(stored);
+        if !still {
+            math.notes.push(
+                "The gate was changed after it was placed. The rule and the values here are those it was placed with.".into(),
+            );
+        }
+        if let Some(fit) = &record.fit
+            && let Some(why) = &fit.review
+        {
+            math.notes.push(format!("Marked as worth a look: {why}"));
+        }
+        math.notes.extend(record.how());
+
+        // What it keeps now, as the count's own math has it.
+        match self.evaluate(&sample, &[]) {
+            Ok((held, _)) => {
+                let before = stored
+                    .parent
+                    .map_or(Some(sample.record.events), |parent| held.count(parent));
+                if let (Some(now), Some(before)) = (held.count(id), before) {
+                    let of = population_name(&sample, stored.parent);
+                    math.steps.push(step(
+                        format!("Events of {of} inside {name} now"),
+                        format!("{now} of {before}"),
+                        now as f64,
+                    ));
+                    math.result = Some(now.to_string());
+                    math.inputs.push(MathInput {
+                        name: "Events it keeps now".into(),
+                        value: Some(now.to_string()),
+                        open: Some(Open {
+                            command: "math.stat",
+                            args: json!({ "sample": sample.id, "population": id.0, "stat": "count" }),
+                        }),
+                    });
+                    let moved = record
+                        .fit
+                        .as_ref()
+                        .is_some_and(|fit| (fit.parent_events, fit.inside_events) != (before, now));
+                    if still && moved {
+                        math.notes.push(
+                            "The gate itself has not moved, but it keeps other events than when it was placed: a gate above it, the matrix or an axis was changed since.".into(),
+                        );
+                    }
+                }
+            }
+            Err(error) => math
+                .notes
+                .push(format!("What it keeps now cannot be counted. {}", error.message)),
+        }
+        if let AutoRule::SingleCells {
+            doublets: Some(_), ..
+        } = record.rule
+        {
+            math.notes.push(
+                "Two cells that pass the laser together have about twice the area of one and a longer pulse. An event is taken for a doublet when it has more than 1.5 times the usual area and its pulse is more than 1.3 times as long as the usual one and more than 2.5 standard deviations longer.".into(),
+            );
+        }
+        let outlined = !matches!(record.rule, AutoRule::Live { .. });
+        math.notes.push(if outlined {
+            "The outline is drawn on the plot's grid of 256 steps and simplified to a few corners, so it follows the density closely, not exactly.".into()
+        } else {
+            "The gate follows the line on the plot's grid of 256 steps.".into()
+        });
+        math.notes.push(format!(
+            "The rule is FlowGo's own (version {}) and is not taken from FlowJo.",
+            record.version
+        ));
+        Ok(math)
+    }
+}

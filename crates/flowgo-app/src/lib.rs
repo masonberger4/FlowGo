@@ -43,6 +43,7 @@ pub mod analysis;
 pub mod api;
 pub mod assistant;
 pub mod auto;
+pub mod auto_record;
 pub mod cellcycle;
 pub mod comp;
 pub mod controlmap;

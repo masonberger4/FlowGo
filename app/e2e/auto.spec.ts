@@ -112,6 +112,13 @@ test("shows the outline of the population under the pointer and keeps it on a cl
   expect(gate?.count).toBe(wide);
   expect(wide).toBeGreaterThan(4000);
   expect(wide).toBeLessThan(11500);
+
+  // The point it was drawn from is kept with it.
+  await page.getByRole("treeitem", { name: /Small cells/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Why the gate is here" }).click();
+  const why = page.getByRole("dialog", { name: "The math" });
+  await expect(why.getByRole("heading", { name: "Why Small cells is where it is" })).toBeVisible();
+  await expect(why).toContainText("through the point that was clicked");
 });
 
 test("gates every sample of the plate with gates of its own, as one step", async ({ page }) => {
@@ -137,6 +144,7 @@ test("gates every sample of the plate with gates of its own, as one step", async
     expect(cells?.count ?? 0).toBeGreaterThan(0.4 * events);
     expect(cells?.count ?? 0).toBeLessThan(0.62 * events);
     expect(single?.count ?? 0).toBeGreaterThan(0.85 * (cells?.count ?? 0));
+    expect(populations.every((population) => (population as { auto?: boolean }).auto)).toBe(true);
     outlines.push(JSON.stringify((cells as unknown as { gate: unknown }).gate));
   }
   // Each sample has an outline of its own.

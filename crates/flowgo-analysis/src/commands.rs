@@ -170,21 +170,17 @@ pub struct AddChain {
     pub populations: Vec<(String, NamedRule)>,
 }
 
-impl Command for AddChain {
-    fn kind(&self) -> &str {
-        "population.chain"
-    }
-
-    fn label(&self) -> String {
-        match self.populations.as_slice() {
-            [(name, _)] => format!("Add population {name}"),
-            series => format!("Add {} nested populations", series.len()),
-        }
-    }
-
-    fn apply(&self, edit: &mut Edit<'_>) -> Result<(), CommandError> {
+impl AddChain {
+    /// Adds the populations and gives their ids, in the order of the series:
+    /// for a command that stores something of its own with each.
+    ///
+    /// # Errors
+    ///
+    /// As for the command itself.
+    pub fn add(&self, edit: &mut Edit<'_>) -> Result<Vec<PopulationId>, CommandError> {
         check_tree_key(&self.tree)?;
         let mut parent = self.parent;
+        let mut added = Vec::with_capacity(self.populations.len());
         for (name, rule) in &self.populations {
             let population = StoredPopulation {
                 name: name.clone(),
@@ -199,8 +195,26 @@ impl Command for AddChain {
                 &population.to_bytes(),
             )?;
             parent = Some(id);
+            added.push(id);
         }
-        Ok(())
+        Ok(added)
+    }
+}
+
+impl Command for AddChain {
+    fn kind(&self) -> &str {
+        "population.chain"
+    }
+
+    fn label(&self) -> String {
+        match self.populations.as_slice() {
+            [(name, _)] => format!("Add population {name}"),
+            series => format!("Add {} nested populations", series.len()),
+        }
+    }
+
+    fn apply(&self, edit: &mut Edit<'_>) -> Result<(), CommandError> {
+        self.add(edit).map(|_| ())
     }
 }
 

@@ -61,6 +61,7 @@
 //! see `tests/private_autogate.rs`. A hand-drawn gate is a judgement, so an
 //! automatic one agrees with it closely, not exactly.
 
+use crate::doublets::DoubletLimit;
 use crate::error::GateError;
 use crate::gate::{Gate, ParameterId, Scales};
 use crate::mask::EventMask;
@@ -149,6 +150,15 @@ pub enum Tightness {
     Tight,
 }
 
+/// What a scatter area is shown against to tell doublets from single cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pulse {
+    /// The width of the pulse. A doublet's is larger.
+    Width,
+    /// The height of the pulse. A doublet's is small for its area.
+    Height,
+}
+
 /// How an automatic gate is placed on a plot of two parameters.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -172,6 +182,17 @@ pub enum AutoMethod {
         /// How far down the cluster's sides the outline sits, as for
         /// [`AutoMethod::Cluster`].
         level: f64,
+    },
+    /// Outlines the single cells on a scatter area (x) against the width or
+    /// the height of the same pulse (y): the cluster with the most events,
+    /// without the events at its far end that are both so large and so long
+    /// that they are two cells.
+    SingleCells {
+        /// How far down the cluster's sides the outline sits, as for
+        /// [`AutoMethod::Cluster`].
+        level: f64,
+        /// What the y axis shows. `None` outlines the whole cluster.
+        pulse: Option<Pulse>,
     },
     /// Outlines the cluster under a point, with the outline passing through
     /// that point: FlowJo's Autogate tool. As the pointer moves away from
@@ -226,13 +247,17 @@ impl AutoMethod {
         }
     }
 
-    /// Single cells against doublets, this tight.
-    pub fn single_cells(tightness: Tightness) -> AutoMethod {
-        AutoMethod::cluster(match tightness {
-            Tightness::Loose => 0.01,
-            Tightness::Usual => AutoMethod::SINGLETS_LEVEL,
-            Tightness::Tight => 0.08,
-        })
+    /// Single cells against doublets, this tight, on a plot whose y axis
+    /// shows `pulse`.
+    pub fn single_cells(tightness: Tightness, pulse: Option<Pulse>) -> AutoMethod {
+        AutoMethod::SingleCells {
+            level: match tightness {
+                Tightness::Loose => 0.01,
+                Tightness::Usual => AutoMethod::SINGLETS_LEVEL,
+                Tightness::Tight => 0.08,
+            },
+            pulse,
+        }
     }
 
     /// An outline of the largest cluster at this level.
@@ -263,9 +288,20 @@ impl AutoMethod {
         }
     }
 
+    /// The density on the outline as a share of the density at the cluster's
+    /// peak, for a method that is given one.
+    pub fn level(&self) -> Option<f64> {
+        match self {
+            AutoMethod::Cells { level }
+            | AutoMethod::Cluster { level, .. }
+            | AutoMethod::SingleCells { level, .. } => Some(*level),
+            _ => None,
+        }
+    }
+
     fn validate(&self) -> Result<(), GateError> {
         match self {
-            AutoMethod::Cells { level } => valid_level(*level)?,
+            AutoMethod::Cells { level } | AutoMethod::SingleCells { level, .. } => valid_level(*level)?,
             AutoMethod::Cluster { level, seed } => {
                 valid_level(*level)?;
                 if seed.is_some_and(|s| !(s[0].is_finite() && s[1].is_finite())) {
@@ -341,12 +377,12 @@ impl AutoStep {
 
     /// "Single Cells": the main band on scatter area against the width or
     /// the height of the same scatter, without the doublets beside it.
-    pub fn single_cells(scatter_a: ParameterId, scatter_w_or_h: ParameterId) -> AutoStep {
+    pub fn single_cells(scatter_a: ParameterId, scatter_w_or_h: ParameterId, pulse: Pulse) -> AutoStep {
         AutoStep::new(
             "Single Cells",
             scatter_a,
             scatter_w_or_h,
-            AutoMethod::single_cells(Tightness::Usual),
+            AutoMethod::single_cells(Tightness::Usual, Some(pulse)),
         )
     }
 
@@ -430,8 +466,21 @@ pub enum Check {
     },
 }
 
+/// The line of a live gate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveLine {
+    /// The most dye a live cell has, per unit of scatter. The gate follows it
+    /// to the nearest step of the plot's grid.
+    pub ratio: f64,
+    /// Where the gap between live and dead cells usually lies in the samples
+    /// fitted together, when they show one.
+    pub usual: Option<f64>,
+    /// False when the y axis is no scatter: `ratio` is then an amount of dye.
+    pub per_scatter: bool,
+}
+
 /// What an automatic gate was fitted to and what it selects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AutoFit {
     /// Events of the parent population, in the samples the gate is for.
     pub parent_events: u64,
@@ -445,6 +494,10 @@ pub struct AutoFit {
     pub clusters: usize,
     /// How the gate was placed.
     pub placement: Placement,
+    /// The line, for a live gate.
+    pub line: Option<LiveLine>,
+    /// What was taken for a doublet, for a gate of single cells.
+    pub doublets: Option<DoubletLimit>,
     /// Why the gate is worth a look, when it is.
     pub check: Option<Check>,
 }
@@ -566,6 +619,8 @@ pub fn auto_gate_each<S: EventSource + ?Sized>(
                     pooled,
                     clusters: fitted.clusters,
                     placement: fitted.placement,
+                    line: fitted.line,
+                    doublets: fitted.doublets,
                     check,
                 },
             });
@@ -689,6 +744,8 @@ fn place<S: EventSource + ?Sized>(
         pooled: samples.len() > 1,
         clusters: fitted.clusters,
         placement: fitted.placement,
+        line: fitted.line,
+        doublets: fitted.doublets,
         check: fitted.check,
     };
     Ok((
@@ -815,6 +872,9 @@ impl<'a> Plot<'a> {
     ) -> Result<Fitted, GateError> {
         match self.step.method {
             AutoMethod::Cells { level } => self.fit_cells(samples, parents, level, None),
+            AutoMethod::SingleCells { level, pulse } => {
+                self.fit_singles(samples, parents, (level, pulse), None)
+            }
             AutoMethod::Live => self.fit_live(samples, parents),
             _ => self.fit(&self.counts(samples, parents)?, None),
         }
@@ -830,6 +890,9 @@ impl<'a> Plot<'a> {
     ) -> Result<Fitted, GateError> {
         match self.step.method {
             AutoMethod::Cells { level } => self.fit_cells(sample, parent, level, plate),
+            AutoMethod::SingleCells { level, pulse } => {
+                self.fit_singles(sample, parent, (level, pulse), Some(&together.anchor))
+            }
             AutoMethod::Live => {
                 let Anchor::Live(common) = &together.anchor else {
                     return Err(no_gate("the gate of all the samples is of another kind"));
@@ -944,7 +1007,55 @@ impl<'a> Plot<'a> {
             clusters: cut.clusters,
             placement: cut.placement,
             check: cut.check,
+            line: Some(LiveLine {
+                ratio: cut.ratio,
+                usual: common.gap(),
+                per_scatter: self.scatter,
+            }),
+            doublets: None,
             anchor: Anchor::Live(common),
+        })
+    }
+
+    /// Outlines the single cells of the samples, without their doublets.
+    fn fit_singles<S: EventSource + ?Sized>(
+        &self,
+        samples: &mut [AutoSample<'_, S>],
+        parents: &[Option<&EventMask>],
+        (level, pulse): (f64, Option<Pulse>),
+        around: Option<&Anchor>,
+    ) -> Result<Fitted, GateError> {
+        let limit = match pulse {
+            Some(pulse) => {
+                let mut events = Vec::new();
+                for (sample, parent) in samples.iter_mut().zip(parents) {
+                    let (x, y) = (self.step.x, self.step.y);
+                    for_each_event(&mut *sample.source, x, y, *parent, |_, x, y| events.push((x, y)))?;
+                }
+                DoubletLimit::of(pulse, &events)
+            }
+            None => None,
+        };
+        let (mode, within) = match around {
+            Some(Anchor::Cluster { mode, outline, .. }) => (Some(*mode), Some(outline.as_slice())),
+            _ => (None, None),
+        };
+        let counts = self.counts(samples, parents)?;
+        let whole = fit_cluster(&counts, Some(level), mode, within, |_| true)?;
+        let Some(limit) = limit else {
+            return Ok(whole);
+        };
+        let singles = fit_cluster(&counts, Some(level), mode, within, |cell| {
+            let (x, y) = (self.bin_x.bin_value(cell % N), self.bin_y.bin_value(cell / N));
+            !limit.takes(x, y)
+        })?;
+        // Other samples find their own cluster by the whole of this one: where
+        // the cells of most are small, the large ones of another lie among
+        // the doublets.
+        Ok(Fitted {
+            doublets: Some(limit),
+            anchor: whole.anchor,
+            ..singles
         })
     }
 
@@ -964,7 +1075,7 @@ impl<'a> Plot<'a> {
             None => None,
         };
         let Some((grid, region)) = region else {
-            return fit_cluster(&self.counts(samples, parents)?, Some(level), None, None);
+            return fit_cluster(&self.counts(samples, parents)?, Some(level), None, None, |_| true);
         };
         // The events that are not debris, and those of them in the cells' own cluster.
         let (mut counts, mut held) = (vec![0.0; N * N], vec![0.0; N * N]);
@@ -1014,12 +1125,16 @@ impl<'a> Plot<'a> {
                 fit_split(counts, *keep, *spread, Some(cut))
             }
             (AutoMethod::Cluster { level, seed }, None) => {
-                fit_cluster(counts, Some(*level), seed.as_ref().map(cell), None)
+                fit_cluster(counts, Some(*level), seed.as_ref().map(cell), None, |_| true)
             }
-            (AutoMethod::Cells { level }, None) => fit_cluster(counts, Some(*level), None, None),
-            (AutoMethod::Contour { through }, None) => fit_cluster(counts, None, Some(cell(through)), None),
+            (AutoMethod::Cells { level } | AutoMethod::SingleCells { level, .. }, None) => {
+                fit_cluster(counts, Some(*level), None, None, |_| true)
+            }
+            (AutoMethod::Contour { through }, None) => {
+                fit_cluster(counts, None, Some(cell(through)), None, |_| true)
+            }
             (_, Some(Anchor::Cluster { mode, level, outline })) => {
-                fit_cluster(counts, Some(*level), Some(*mode), Some(outline))
+                fit_cluster(counts, Some(*level), Some(*mode), Some(outline), |_| true)
             }
             (AutoMethod::Live, None) | (_, Some(Anchor::Split(_) | Anchor::Live(_))) => {
                 Err(no_gate("the gate of all the samples is of another kind"))
@@ -1105,6 +1220,8 @@ pub(crate) struct Fitted {
     clusters: usize,
     placement: Placement,
     check: Option<Check>,
+    line: Option<LiveLine>,
+    doublets: Option<DoubletLimit>,
     anchor: Anchor,
 }
 
@@ -1431,12 +1548,14 @@ pub(crate) fn enough_events(inner: &[f64]) -> Result<f64, GateError> {
 /// Without a level the outline passes through the seed. With `within`, the
 /// seed is the peak of the same cluster in a fit to more samples and
 /// `within` is its outline there: a cluster that peaks outside that outline
-/// is not taken for the same one.
+/// is not taken for the same one. The outline is drawn around the cells that
+/// `reached` does not refuse.
 fn fit_cluster(
     counts: &[f64],
     level: Option<f64>,
     seed: Option<usize>,
     within: Option<&[(i64, i64)]>,
+    reached: impl Fn(usize) -> bool,
 ) -> Result<Fitted, GateError> {
     let inner = interior(counts);
     let total = enough_events(&inner)?;
@@ -1485,9 +1604,7 @@ fn fit_cluster(
     let through = (level.is_none()).then_some(((start % N) as i64, (start / N) as i64));
     // Just under the density at the seed, so that the seed's own cell is inside.
     let level = level.unwrap_or((density[start] / density[mode] * (1.0 - 1e-9)).min(MAX_LEVEL));
-    Ok(outline_of(&density, &basins, &own, mode, level, through, |_| {
-        true
-    }))
+    Ok(outline_of(&density, &basins, &own, mode, level, through, reached))
 }
 
 /// Outlines the cluster made up of every part of the density whose events
@@ -1528,7 +1645,7 @@ fn fit_held(
             None,
             reached,
         )),
-        None => fit_cluster(counts, Some(level), None, None),
+        None => fit_cluster(counts, Some(level), None, None, |_| true),
     }
 }
 
@@ -1591,6 +1708,8 @@ pub(crate) fn outline_of(
         outline = vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
     }
     Fitted {
+        line: None,
+        doublets: None,
         anchor: Anchor::Cluster {
             mode,
             level,
@@ -1860,6 +1979,8 @@ fn fit_low(counts: &[f64], spread: f64, around: Option<&Cut>) -> Result<Fitted, 
         clusters,
         placement,
         check,
+        line: None,
+        doublets: None,
         anchor: Anchor::Split(Cut { line, ..cut }),
     })
 }
@@ -2030,6 +2151,69 @@ mod tests {
         assert!(cells > 4_500, "{cells} of 7,000 cells");
     }
 
+    /// Single cells of this area on area against width, and a tail of
+    /// doublets with no gap before it.
+    fn with_doublets(random: &mut Random, singles: usize, area: f64) -> [Vec<f64>; 2] {
+        let mut well = [Vec::new(), Vec::new()];
+        let spread = [0.25 * area, 9_000.0];
+        blob(random, &mut well, singles, [area, 80_000.0], spread, 0.0);
+        for _ in 0..singles / 2 {
+            let times = 1.0 + 1.3 * random.uniform();
+            let middle = [times * area, (0.5 + 0.5 * times) * 80_000.0];
+            blob(random, &mut well, 1, middle, spread, 0.0);
+        }
+        well
+    }
+
+    #[test]
+    fn a_tail_of_doublets_is_left_out_of_the_single_cells() {
+        let mut random = Random(0xD0B1);
+        let scales = linear();
+        let area = 60_000.0;
+        let well = with_doublets(&mut random, 10_000, area);
+        let step = AutoStep::single_cells(0, 1, Pulse::Width);
+        let found = run(&step, &scales, &well).unwrap();
+        let method = AutoMethod::single_cells(Tightness::Usual, None);
+        let whole = run(&AutoStep::new("All", 0, 1, method), &scales, &well).unwrap();
+        // The far end of the tail: clearly two cells.
+        let kept = |gate: &AutoGate| {
+            let prepared = gate.gate.prepare(&scales).unwrap();
+            let far = |i: &usize| well[0][*i] > 1.7 * area && well[1][*i] > 115_000.0;
+            let far: Vec<usize> = (0..well[0].len()).filter(far).collect();
+            let kept = far.iter().filter(|&&i| prepared.contains(well[0][i], well[1][i]));
+            100 * kept.count() / far.len()
+        };
+        assert!(kept(&whole) > 80, "{}", kept(&whole));
+        assert!(kept(&found) < 25, "{}", kept(&found));
+        let singles = inside(&found.gate, &scales, &well, 0, 10_000);
+        assert!(singles > 9_600, "{singles}");
+        assert!(found.fit.doublets.is_some() && whole.fit.doublets.is_none());
+    }
+
+    #[test]
+    fn large_cells_on_a_plate_of_small_ones_have_single_cells_of_their_own() {
+        let mut random = Random(0xD0B2);
+        // The large cells lie where the doublets of the small ones do.
+        let mut wells: Vec<_> = (0..5)
+            .map(|_| with_doublets(&mut random, 4_000, 40_000.0))
+            .collect();
+        let mut large = [Vec::new(), Vec::new()];
+        blob(
+            &mut random,
+            &mut large,
+            600,
+            [86_000.0, 128_000.0],
+            [18_000.0, 9_000.0],
+            0.0,
+        );
+        wells.push(large);
+        let steps = [AutoStep::single_cells(0, 1, Pulse::Width)];
+        let each = each_of(&wells, &steps, &linear());
+        let fit = &each[5][0].fit;
+        assert!(!fit.pooled);
+        assert!(fit.inside_events > 560, "{}", fit.inside_events);
+    }
+
     #[test]
     fn a_well_that_does_not_fit_its_plate_is_marked() {
         let mut random = Random(0xF1A6);
@@ -2089,7 +2273,9 @@ mod tests {
     fn a_tight_plate_keeps_fewer_cells_than_a_loose_one() {
         let columns = cells_and_debris();
         let scales = linear();
-        for method in [AutoMethod::cells, AutoMethod::single_cells] {
+        for method in [AutoMethod::cells, |tightness| {
+            AutoMethod::single_cells(tightness, None)
+        }] {
             let [loose, usual, tight] =
                 [Tightness::Loose, Tightness::Usual, Tightness::Tight].map(|tightness| {
                     let step = AutoStep::new("c", 0, 1, method(tightness));
@@ -2107,7 +2293,7 @@ mod tests {
             &mut random,
             &mut columns,
             15_000,
-            [70_000.0, 110_000.0],
+            [86_000.0, 128_000.0],
             [7_000.0, 25_000.0],
             0.25,
         );
@@ -2115,7 +2301,7 @@ mod tests {
             &mut random,
             &mut columns,
             dead,
-            [160_000.0, 100_000.0],
+            [86_000.0, 128_000.0],
             [10_000.0, 25_000.0],
             0.25,
         );
@@ -2173,7 +2359,7 @@ mod tests {
             &mut random,
             &mut columns,
             150,
-            [170_000.0, 100_000.0],
+            [86_000.0, 128_000.0],
             [8_000.0, 25_000.0],
             0.25,
         );
@@ -2444,7 +2630,7 @@ mod tests {
             .with(3, biex);
         let steps = [
             AutoStep::cells(0, 1),
-            AutoStep::single_cells(0, 2),
+            AutoStep::single_cells(0, 2, Pulse::Width),
             AutoStep::live(3, 1),
         ];
 

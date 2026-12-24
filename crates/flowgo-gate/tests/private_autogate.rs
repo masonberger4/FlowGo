@@ -30,7 +30,7 @@ use flowgo_fcs::FcsFile;
 use flowgo_fcs::scale::flowjo_value;
 use flowgo_gate::{
     AutoGate, AutoSample, AutoStep, BiexSettings, Columns, EventMask, Gate, GatingTree, OWN_FIT_EVENTS,
-    Placement, PopulationId, Scale, Scales, auto_gate_chain, auto_gate_each,
+    Placement, PopulationId, Pulse, Scale, Scales, auto_gate_chain, auto_gate_each,
 };
 use serde_json::Value;
 
@@ -43,6 +43,8 @@ struct Well {
     drawn: GatingTree,
     /// FlowJo's stored count of each gate.
     stored: Vec<u64>,
+    /// What the y axis of the single cells gate shows.
+    pulse: Pulse,
     /// What the hand-drawn gates are, to tell groups apart.
     key: String,
 }
@@ -110,6 +112,11 @@ fn well_of(sample: &Value) -> Option<Well> {
         axes.push((x, y));
         stored.push(population["count"].as_u64()?);
     }
+    let pulse = if names[axes[1].1].ends_with("-H") {
+        Pulse::Height
+    } else {
+        Pulse::Width
+    };
     let positions = names
         .iter()
         .map(|n| file.parameter_index(n))
@@ -126,6 +133,7 @@ fn well_of(sample: &Value) -> Option<Well> {
         axes,
         drawn,
         stored,
+        pulse,
         key,
     })
 }
@@ -276,7 +284,7 @@ fn automatic_gates_are_close_to_hand_drawn_ones() {
             let first = &group[0];
             let steps = [
                 AutoStep::cells(first.axes[0].0, first.axes[0].1),
-                AutoStep::single_cells(first.axes[1].0, first.axes[1].1),
+                AutoStep::single_cells(first.axes[1].0, first.axes[1].1, first.pulse),
                 AutoStep::live(first.axes[2].0, first.axes[2].1),
             ];
             let mut sources: Vec<Columns> = group

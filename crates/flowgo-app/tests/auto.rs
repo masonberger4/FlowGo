@@ -216,3 +216,172 @@ fn a_plate_is_gated_as_one_step_of_undo() {
         assert_eq!(error.code, "invalid");
     }
 }
+
+/// The inputs of a math reply, by name.
+fn input<'a>(math: &'a Value, name: &str) -> &'a str {
+    math["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|input| input["name"].as_str().unwrap().starts_with(name))
+        .unwrap_or_else(|| panic!("no input {name} in {math}"))["value"]
+        .as_str()
+        .unwrap()
+}
+
+fn noted(math: &Value, words: &str) -> bool {
+    math["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|note| note.as_str().unwrap().contains(words))
+}
+
+#[test]
+fn an_automatic_gate_keeps_the_rule_that_made_it() {
+    let (s, dir, id) = workspace("record");
+    let linear = shown(&s, id, "linear");
+    let biex = shown(&s, id, "biex");
+    call(
+        &s,
+        "gates.auto.plate",
+        json!({ "like": id, "samples": [id], "steps": [
+            { "kind": "cells", "x": linear[0], "y": linear[1], "tightness": "tight" },
+            { "kind": "live", "x": biex[0], "y": linear[0] },
+        ] }),
+    );
+    let why = |s: &Session, population: &Value| {
+        call(
+            s,
+            "math.gate",
+            json!({ "sample": id, "population": population["id"] }),
+        )
+    };
+
+    // Both are known as automatic, and the record says how each was made.
+    let listed = populations(&s, id);
+    assert!(listed.iter().all(|population| population["auto"] == true));
+    let cells = why(&s, &listed[0]);
+    assert_eq!(cells["title"], "Why Cells is where it is");
+    assert_eq!(input(&cells, "Outlines"), "Tight");
+    assert_eq!(input(&cells, "Density on the outline"), "15%");
+    assert_eq!(input(&cells, "Samples gated together"), "1");
+    assert_eq!(cells["result"], listed[0]["count"].to_string());
+    assert_eq!(
+        input(&cells, "Events it kept when"),
+        listed[0]["count"].to_string()
+    );
+    assert!(!noted(&cells, "was changed after"), "{cells}");
+    assert!(!noted(&cells, "has not moved"), "{cells}");
+
+    // The line of the live gate is the one the formula names.
+    let live = why(&s, &listed[1]);
+    let ratio: f64 = input(&live, "The line").parse().unwrap();
+    assert!(ratio > 0.0);
+    assert!(
+        live["formula"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("≤ {ratio} ×")),
+        "{live}"
+    );
+
+    // Single cells say from where on an event was taken for a doublet.
+    let at = |name: &str| {
+        call(&s, "scales.list", json!({ "sample": id }))
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}"))["index"]
+            .clone()
+    };
+    call(&s, "history.undo", json!({}));
+    call(
+        &s,
+        "gates.auto.plate",
+        json!({ "like": id, "samples": [id], "steps": [{ "kind": "single_cells", "x": at("FSC-A"), "y": at("FSC-H") }] }),
+    );
+    let single = why(&s, &populations(&s, id)[0]);
+    assert!(
+        input(&single, "Doublets: and FSC-A ÷ FSC-H")
+            .parse::<f64>()
+            .unwrap()
+            > 0.0
+    );
+    assert!(noted(&single, "pass the laser together"), "{single}");
+    call(&s, "history.undo", json!({}));
+    call(
+        &s,
+        "gates.auto.plate",
+        json!({ "like": id, "samples": [id], "steps": [
+            { "kind": "cells", "x": linear[0], "y": linear[1], "tightness": "tight" },
+            { "kind": "live", "x": biex[0], "y": linear[0] },
+        ] }),
+    );
+    let listed = populations(&s, id);
+    let cells = why(&s, &listed[0]);
+
+    // It is still there when the workspace is opened again.
+    call(&s, "workspace.close", json!({}));
+    call(&s, "workspace.open", json!({ "path": dir.join("w.flowgo") }));
+    assert_eq!(why(&s, &listed[0]), cells);
+
+    // A gate moved by hand says so and keeps the rule. The gate inside it
+    // has not moved, and says that something else did.
+    let mut gate = listed[0]["gate"].clone();
+    let corner = gate["vertices"][0][0].as_f64().unwrap();
+    gate["vertices"][0][0] = json!(corner * 0.5);
+    for vertex in gate["vertices"].as_array_mut().unwrap() {
+        vertex[1] = json!(vertex[1].as_f64().unwrap() * 0.8);
+    }
+    call(
+        &s,
+        "gates.edit",
+        json!({ "sample": id, "edits": [{ "id": listed[0]["id"], "gate": gate }] }),
+    );
+    let moved = why(&s, &listed[0]);
+    assert!(noted(&moved, "was changed after"), "{moved}");
+    assert_eq!(input(&moved, "Outlines"), "Tight");
+    let inside = why(&s, &listed[1]);
+    assert!(noted(&inside, "has not moved"), "{inside}");
+    call(&s, "history.undo", json!({}));
+    assert_eq!(why(&s, &listed[0]), cells);
+
+    // Undo takes the record away with the gate, and redo brings both back.
+    call(&s, "history.undo", json!({}));
+    call(&s, "history.redo", json!({}));
+    assert_eq!(why(&s, &listed[0]), cells);
+}
+
+#[test]
+fn a_gate_drawn_with_the_tool_keeps_its_point_and_one_drawn_by_hand_has_no_record() {
+    let (s, _dir, id) = workspace("point");
+    let linear = shown(&s, id, "linear");
+    let (x, y) = (linear[0], linear[1]);
+    let point = [median(x) * 1.15, median(y) * 1.15];
+    let preview = call(
+        &s,
+        "gates.auto.preview",
+        json!({ "sample": id, "x": x, "y": y, "point": point }),
+    );
+    let add = |name: &str, auto: Value| {
+        call(
+            &s,
+            "gates.add",
+            json!({ "sample": id, "name": name, "gate": preview["gate"], "auto": auto }),
+        )["ids"][0]
+            .clone()
+    };
+    let (picked, hand) = (add("Picked", json!(point)), add("Hand", Value::Null));
+    let listed = populations(&s, id);
+    assert_eq!(listed[0]["auto"], true);
+    assert_eq!(listed[1].get("auto"), None);
+
+    let math = call(&s, "math.gate", json!({ "sample": id, "population": picked }));
+    assert!(math["formula"].as_str().unwrap().contains("clicked"));
+    assert_eq!(math["result"], listed[0]["count"].to_string());
+    let error =
+        dispatch(&s, "math.gate", json!({ "sample": id, "population": hand })).expect_err("no record");
+    assert_eq!(error.code, "not_found");
+}

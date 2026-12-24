@@ -187,6 +187,10 @@ export function GateTreePanel() {
           ],
         });
       }
+      if (sample !== null && current && population.auto === true) {
+        const request = { command: "math.gate" as const, args: { sample: sample.id, population: population.id } };
+        items.push({ label: "Why the gate is here", run: () => mathStore(store).show(request) });
+      }
     }
     if (targets.length > 0) {
       items.push({

@@ -96,6 +96,8 @@ function Plot({ sample }: { sample: SampleRow }) {
   // for x, 1 for y) can show, or from there the editor of its scale.
   const [opened, setOpened] = useState<{ axis: 0 | 1; what: "list" | "scale" } | null>(null);
   // The auto gate tool's outline around what is under the pointer, with what it holds.
+  /** The point each automatic outline was asked for with, kept with the gate it becomes. */
+  const askedAt = useRef(new WeakMap<Shape, [number, number]>());
   const [candidate, setCandidate] = useState<{ shape: Shape; inside: number; of: number } | null>(null);
   // The point to ask about next, whether a question is on its way, and the plot the answers are for.
   const seeking = useRef<{ next: [number, number] | null; over: boolean; busy: boolean; plot: string }>({
@@ -244,6 +246,7 @@ function Plot({ sample }: { sample: SampleRow }) {
           });
           if (state.plot !== asked) break;
           const shape = preview.gate === null ? null : (shapeOf(preview.gate, axes)?.shape ?? null);
+          if (shape !== null) askedAt.current.set(shape, at);
           // An answer that comes after the pointer has left is dropped.
           if (state.over) setCandidate(shape === null ? null : { shape, inside: preview.inside, of: preview.of });
         }
@@ -272,7 +275,7 @@ function Plot({ sample }: { sample: SampleRow }) {
     const gate = specOf(pending.shape, plotAxes);
     setPending(null);
     setTool("select");
-    void store.addGate(gate, name);
+    void store.addGate(gate, name, askedAt.current.get(pending.shape));
   };
 
   const suggestion = (): string => {

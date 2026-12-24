@@ -10,18 +10,21 @@
 //!   to `gates.add` on a click.
 //! * `gates.auto.plate` places a nested series of gates on many samples,
 //!   each sample's gates fitted to its own events, as one step of undo.
+//!
+//! Both keep the rule that made a gate with it: see [`crate::auto_record`].
 
 use std::collections::BTreeMap;
 
 use flowgo_analysis::{AddChain, CacheSource, NamedRule};
 use flowgo_gate::{
     AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, Check, EventSource, GateError, OWN_FIT_EVENTS,
-    ParameterId, Placement, PopulationId, Scales, Tightness, auto_gate, auto_gate_each,
+    ParameterId, Placement, PopulationId, Pulse, Scales, Tightness, auto_gate, auto_gate_each,
 };
 use flowgo_journal::Command;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Sampled, execute};
+use crate::auto_record::{AddAuto, AutoRecord};
 use crate::error::AppError;
 use crate::gating::{GateReport, GateSpec};
 use crate::session::Session;
@@ -68,7 +71,7 @@ pub enum AutoKind {
 }
 
 /// How tight the outline of a gate of `gates.auto.plate` is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoTightness {
     /// With more of the sparse events around the cluster.
@@ -191,6 +194,17 @@ fn scatter_area(name: &str) -> Option<bool> {
     }
 }
 
+/// What a parameter shows of a pulse, by its name: its width ("FSC-W",
+/// "SpectralEventWidth") or its height ("FSC-H").
+fn pulse_of(name: &str) -> Option<Pulse> {
+    let name = name.to_ascii_uppercase();
+    if name.ends_with("-W") || name.ends_with("WIDTH") {
+        Some(Pulse::Width)
+    } else {
+        name.ends_with("-H").then_some(Pulse::Height)
+    }
+}
+
 /// The reply of `gates.auto.plate`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AutoPlateReport {
@@ -302,7 +316,7 @@ impl Session {
         }
         // What each step is called and which parameters it is on, by name.
         let like = self.sampled(arguments.like)?;
-        let mut named: Vec<(String, String, String, AutoMethod)> = Vec::new();
+        let mut named: Vec<(String, String, String, (AutoMethod, AutoTightness))> = Vec::new();
         for step in &arguments.steps {
             like.check(step.x)?;
             like.check(step.y)?;
@@ -313,7 +327,10 @@ impl Session {
             }
             let (usual, method) = match step.kind {
                 AutoKind::Cells => ("Cells", AutoMethod::cells(step.tightness.into())),
-                AutoKind::SingleCells => ("Single Cells", AutoMethod::single_cells(step.tightness.into())),
+                AutoKind::SingleCells => (
+                    "Single Cells",
+                    AutoMethod::single_cells(step.tightness.into(), pulse_of(&like.names[step.y])),
+                ),
                 AutoKind::Live if step.tightness == AutoTightness::Usual => ("Live", AutoMethod::Live),
                 AutoKind::Live => {
                     return Err(AppError::invalid(
@@ -331,7 +348,7 @@ impl Session {
                 name.to_owned(),
                 like.names[step.x].clone(),
                 like.names[step.y].clone(),
-                method,
+                (method, step.tightness),
             ));
         }
 
@@ -405,7 +422,7 @@ impl Session {
             let steps: Vec<AutoStep> = named
                 .iter()
                 .zip(&positions)
-                .map(|((name, _, _, method), (x, y))| AutoStep {
+                .map(|((name, _, _, (method, _)), (x, y))| AutoStep {
                     size,
                     ..AutoStep::new(name, *x, *y, method.clone())
                 })
@@ -436,6 +453,7 @@ impl Session {
                 Err(other) => return Err(other.into()),
             };
             let wanted: Vec<ParameterId> = positions.iter().flat_map(|(x, y)| [*x, *y]).collect();
+            let together = group.len();
             for (ready, gates) in group.iter().zip(series) {
                 self.store_scales(&ready.sample, &wanted, &mut commands)?;
                 gated += 1;
@@ -444,22 +462,33 @@ impl Session {
                     |placement| usize::from(gates.iter().any(|gate| gate.fit.placement == placement));
                 lone += placed(Placement::Spread);
                 borrowed += placed(Placement::Shared);
-                review.extend(gates.iter().filter_map(|gate| {
-                    Some(AutoReview {
+                let mut populations = Vec::with_capacity(gates.len());
+                let mut records = Vec::with_capacity(gates.len());
+                for (found, (_, x, y, (method, tightness))) in gates.into_iter().zip(&named) {
+                    let reason = found.fit.check.map(|check| reason_of(check, &found.fit));
+                    review.extend(reason.iter().map(|reason| AutoReview {
                         sample: ready.sample.id,
                         name: ready.sample.record.name.clone(),
-                        gate: gate.name.clone(),
-                        reason: reason_of(gate.fit.check?, &gate.fit),
-                    })
-                }));
-                let populations = gates
-                    .into_iter()
-                    .map(|found| Ok((found.name, NamedRule::gate(found.gate, &ready.sample.names)?)))
-                    .collect::<Result<Vec<_>, AppError>>()?;
-                commands.push(Box::new(AddChain {
-                    tree: ready.sample.key.clone(),
-                    parent: None,
-                    populations,
+                        gate: found.name.clone(),
+                        reason: reason.clone(),
+                    }));
+                    records.push(AutoRecord::placed(
+                        (method, *tightness),
+                        (x, y),
+                        &found.gate,
+                        &found.fit,
+                        together,
+                        reason,
+                    ));
+                    populations.push((found.name, NamedRule::gate(found.gate, &ready.sample.names)?));
+                }
+                commands.push(Box::new(AddAuto {
+                    chain: AddChain {
+                        tree: ready.sample.key.clone(),
+                        parent: None,
+                        populations,
+                    },
+                    records,
                 }));
             }
         }
@@ -492,7 +521,20 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::scatter_area;
+    use super::{pulse_of, scatter_area};
+    use flowgo_gate::Pulse;
+
+    #[test]
+    fn widths_and_heights_are_known_by_name() {
+        for (name, pulse) in [
+            ("FSC-W", Some(Pulse::Width)),
+            ("SpectralEventWidth", Some(Pulse::Width)),
+            ("FS00-H", Some(Pulse::Height)),
+            ("SSC-A", None),
+        ] {
+            assert_eq!(pulse_of(name), pulse, "{name}");
+        }
+    }
 
     #[test]
     fn scatter_areas_are_known_by_name() {

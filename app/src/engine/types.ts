@@ -223,6 +223,8 @@ export interface PopulationRow {
   of_total: number | null;
   /** Why the population cannot be evaluated on this sample. */
   problem?: string;
+  /** True when an automatic gate made it: `math.gate` says why it is where it is. */
+  auto?: boolean;
 }
 
 /** The reply of `gates.tree`: parents come before their children. */

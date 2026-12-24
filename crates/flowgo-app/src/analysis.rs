@@ -9,8 +9,8 @@ use std::path::Path;
 use std::sync::{Arc, PoisonError};
 
 use flowgo_analysis::{
-    AddPopulation, Batch, CacheSource, CopyTree, Held, NamedRule, RemovePopulation, RenamePopulation,
-    Resolved, SetRule, SetScale, TreeDef, Unresolved, created_populations, gate_parameters,
+    AddChain, AddPopulation, Batch, CacheSource, CopyTree, Held, NamedRule, RemovePopulation,
+    RenamePopulation, Resolved, SetRule, SetScale, TreeDef, Unresolved, created_populations, gate_parameters,
 };
 use flowgo_cache::{SourceId, ValueType};
 use flowgo_comp::Unmixer;
@@ -22,6 +22,7 @@ use flowgo_gate::{
 use flowgo_journal::{Command, Step};
 use serde::{Deserialize, Serialize};
 
+use crate::auto_record::{AddAuto, AutoRecord, is_auto};
 use crate::derived::{self, SampleDerived};
 use crate::embed::{self, OutputRecord, SampleEmbedding};
 use crate::error::AppError;
@@ -55,6 +56,10 @@ pub struct AddGate {
     pub parent: Option<u64>,
     /// The outline.
     pub gate: GateSpec,
+    /// The point the outline was asked for with `gates.auto.preview`, when
+    /// it is that outline. It is kept with the gate, to say how it was made.
+    #[serde(default)]
+    pub auto: Option<[f64; 2]>,
 }
 
 /// One changed outline of `gates.edit`.
@@ -873,6 +878,17 @@ impl Session {
             }
         };
         let count = |id: PopulationId| evaluation.as_ref().and_then(|held| held.count(id));
+        let automatic: Vec<PopulationId> = {
+            let guard = self.lock();
+            let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+            let mut found = Vec::new();
+            for (id, _) in def.populations() {
+                if is_auto(&open.file, &sample.key, id)? {
+                    found.push(id);
+                }
+            }
+            found
+        };
         for (id, stored) in def.populations() {
             let rule = stored.rule.on(|name| sample.position(name));
             let gate = match &rule {
@@ -896,6 +912,7 @@ impl Session {
                 of_parent: percent(count(id), parent),
                 of_total: percent(count(id), Some(sample.record.events)),
                 problem: sample.resolved.unresolved.get(&id).map(|why| sample.explain(why)),
+                auto: automatic.contains(&id),
             });
         }
         Ok(reply)
@@ -987,7 +1004,23 @@ impl Session {
                 if name.is_empty() {
                     return Err(AppError::invalid("A gate needs a name."));
                 }
-                add(name.to_owned(), Gate::new(outline.shape()?))?;
+                let gate = Gate::new(outline.shape()?);
+                let on = (sample.names.get(x), y.and_then(|y| sample.names.get(y)));
+                let record = match (arguments.auto, on) {
+                    (Some(point), (Some(x), Some(y))) => AutoRecord::drawn(point, (x, y), &gate),
+                    _ => None,
+                };
+                match record {
+                    Some(record) => commands.push(Box::new(AddAuto {
+                        chain: AddChain {
+                            tree: sample.key.clone(),
+                            parent,
+                            populations: vec![(name.to_owned(), NamedRule::gate(gate, &sample.names)?)],
+                        },
+                        records: vec![Some(record)],
+                    })),
+                    None => add(name.to_owned(), gate)?,
+                }
                 format!("Add gate {name} on {}", sample.record.place())
             }
         };

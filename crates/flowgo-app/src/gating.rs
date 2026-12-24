@@ -503,6 +503,10 @@ pub struct PopulationRow {
     /// Why the population cannot be evaluated on this sample.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// True when an automatic gate made it, so that `math.gate` can say why
+    /// it is where it is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
 }
 
 /// A sample's gating tree with its counts.
