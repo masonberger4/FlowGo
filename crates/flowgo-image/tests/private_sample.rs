@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 
-use flowgo_image::{EventImage, EventImageName, PixelType};
+use flowgo_image::{EventImage, EventImageName, PixelType, Region, automatic_threshold, background};
 
 const A8_CHANNELS: [&str; 6] = [
     "LightLoss (Imaging)",
@@ -57,6 +57,18 @@ fn check(path: &Path) {
     let event =
         EventImageName::parse(path).map_or("no event number".to_owned(), |n| format!("event {}", n.event));
     println!("{event}: {}", ranges.join("  "));
+
+    let side = image.channel_index("SSC (Imaging)").unwrap();
+    let shape = image.channels()[side].pixel_shape();
+    let pixels = image.read_channel(side).unwrap();
+    let threshold = automatic_threshold(&[background(&pixels).unwrap()]).unwrap();
+    let region = Region::find(&pixels, threshold);
+    let measures = region.measure(&pixels, shape);
+    println!(
+        "  threshold {threshold:.4}, pixel shape {shape:.2}, size {}, eccentricity {:.2}",
+        region.size(),
+        measures.eccentricity
+    );
 }
 
 #[test]

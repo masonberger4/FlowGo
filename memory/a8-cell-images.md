@@ -13,5 +13,5 @@
 - Zip: read in place with a reader of our own (crates/flowgo-image/src/zip.rs), not the `zip` crate, to keep 24 bytes per image and no names. On a made-up 4.9 GB archive of 100,000 files (Linux, SSD, stored, already in the disk cache) the listing took 0.02 s and the process peaked at 6 MB. Deflate64, passwords and split archives are refused by name. Every checksum is compared. Not tried: a zip made by Windows Explorer, or a real extractor export. A zip over 4 GB from macOS may lack the 64-bit records and is then refused.
 - A sample name in two places of one zip (two plates that both hold Sample_001) is refused, because nothing says which recording the FCS file is.
 - Trap: the `zip` crate's `large_file` writes a stale 64-bit record before the right one; `widen` in zip.rs reads on for it.
-- Open: whether A8 image numbers start at 0 or 1, and which FCS image parameters match which page.
+- Open: whether A8 image numbers start at 0 or 1 (measuring works it out from the file where it can: a8-cell-measures.md), and which FCS image parameters match which page.
 - Lesson: in a hand-built TIFF, an ASCII tag of 4 bytes or fewer (for example "FSC\0") is stored inside the directory entry, not at an offset.

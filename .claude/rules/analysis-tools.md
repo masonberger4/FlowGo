@@ -7,7 +7,7 @@ paths:
   - "crates/flowgo-image/**"
   - "crates/flowgo-legendplex/**"
   - "crates/flowgo-qfacs/**"
-  - "crates/flowgo-app/src/{embed,cellcycle,proliferation,kinetics,images,image_files,legendplex,qfacs,derived,keywords,export,binned,math_fit,math_cellcycle,math_proliferation,math_kinetics}.rs"
+  - "crates/flowgo-app/src/{embed,cellcycle,proliferation,kinetics,images,image_files,image_measure,legendplex,qfacs,derived,keywords,export,binned,math_fit,math_cellcycle,math_proliferation,math_kinetics}.rs"
   - "crates/flowgo-app/src/assistant/**"
   - "crates/flowgo-app/skills/**"
   - "app/src/ui/{assistant,cellcycle,cells,derived,embed,keywords,legendplex,platforms,qfacs}/**"
@@ -21,6 +21,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `platforms.md`: cell cycle, proliferation and kinetics, and the math behind their numbers
 - `plugins.md`: plugins
 - `a8-cell-images.md`: A8 cell images
+- `a8-cell-measures.md`: measurements of cells from those images
 - `legendplex.md`: LEGENDplex
 - `app-qfacs.md`: qFACS
 - `qfacs-bead-gates.md`: the automatic gates on the four bead peaks
