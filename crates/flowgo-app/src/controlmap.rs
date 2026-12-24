@@ -528,6 +528,7 @@ impl Session {
             method,
             autofluorescence,
             name: arguments.name.clone(),
+            samples: arguments.samples.clone(),
         })?;
         let Some(matrix) = preview.matrix.clone() else {
             return Err(AppError::invalid(format!(
