@@ -383,7 +383,10 @@ mod tests {
     #[test]
     fn many_threads_stay_inside_the_limit() {
         let budget = MemoryBudget::new(64);
-        let pool: Arc<Pool<u32, Vec<u8>>> = Pool::new(&budget, Duration::ZERO);
+        // Two threads that load the same value at once hold it twice for a
+        // moment, so eight values are not always enough for eight threads: a
+        // pool that did not wait would rightly refuse one now and then.
+        let pool: Arc<Pool<u32, Vec<u8>>> = Pool::new(&budget, Duration::from_secs(30));
         std::thread::scope(|scope| {
             for t in 0..8u32 {
                 let pool = &pool;
