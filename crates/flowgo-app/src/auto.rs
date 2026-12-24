@@ -148,7 +148,7 @@ pub struct AutoReview {
 }
 
 /// The reason a gate is worth a look, in words.
-fn reason_of(check: Check, fit: &AutoFit) -> String {
+pub(crate) fn reason_of(check: Check, fit: &AutoFit) -> String {
     let share = 100.0 * fit.inside_events as f64 / fit.parent_events.max(1) as f64;
     match check {
         Check::OnDebris => "Most of its events lie where other samples have their debris.".to_owned(),
@@ -308,7 +308,11 @@ pub struct AutoPlateReport {
 
 /// The stored scales of a sample with FlowGo's defaults for `positions`
 /// that have none.
-fn scales_for(session: &Session, sample: &Sampled, positions: &[usize]) -> Result<Scales, AppError> {
+pub(crate) fn scales_for(
+    session: &Session,
+    sample: &Sampled,
+    positions: &[usize],
+) -> Result<Scales, AppError> {
     let mut scales = sample.resolved.scales.clone();
     for position in positions {
         if scales.get(*position).is_none() {

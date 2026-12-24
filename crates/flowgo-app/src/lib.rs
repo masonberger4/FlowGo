@@ -43,6 +43,7 @@ pub mod analysis;
 pub mod api;
 pub mod assistant;
 pub mod auto;
+pub mod auto_beads;
 pub mod auto_record;
 mod binned;
 pub mod cellcycle;

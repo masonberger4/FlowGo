@@ -178,6 +178,10 @@
   border-top: 1px dashed var(--line);
 }
 
+.qfacs-find {
+  margin-top: 8px;
+}
+
 .qfacs-bead-top {
   display: flex;
   align-items: baseline;

@@ -2,7 +2,7 @@
 //! it, kept in the workspace with the gate.
 //!
 //! One object of kind [`AUTO_GATE_KIND`] goes with each gate that
-//! `gates.auto.plate` places or the Auto gate tool draws, under the key of
+//! `gates.auto.plate` or `gates.auto.beads` places or the Auto gate tool draws, under the key of
 //! its population and in the same step of undo. It is never changed
 //! afterwards. It holds the corners the gate was given, so whether the gate
 //! was moved since is seen by comparing, and no edit of gates has to know of
@@ -12,9 +12,12 @@
 //! `math.gate` puts the record into words, as the [`Math`] every derived
 //! number has.
 
+use std::borrow::Cow;
+
 use flowgo_analysis::{AddChain, StoredPopulation, population_key};
 use flowgo_gate::{
-    AutoFit, AutoMethod, Gate, LiveLine, OWN_FIT_EVENTS, Placement, PopulationId, Pulse, Rule, Shape,
+    AutoFit, AutoMethod, BeadPeak, Gate, LiveLine, OWN_FIT_EVENTS, Placement, PopulationId, Pulse, Rule,
+    Shape,
 };
 use flowgo_journal::{Command, CommandError, Edit, WorkspaceFile};
 use serde::{Deserialize, Serialize};
@@ -58,6 +61,20 @@ pub(crate) enum AutoRule {
     },
     /// The outline through a point, drawn with the Auto gate tool.
     Contour { point: [f64; 2] },
+    /// The outline of calibration beads, without debris.
+    Beads {
+        /// The density on the outline, as a share of that at the peak.
+        level: f64,
+    },
+    /// One of the peaks calibration beads make on one parameter.
+    Peak {
+        /// Which one, from 1 for the dimmest.
+        number: usize,
+        /// How many were looked for.
+        of: usize,
+        /// Where it is highest.
+        at: f64,
+    },
 }
 
 /// From where on an event was taken for a doublet.
@@ -105,10 +122,11 @@ pub(crate) struct Fit {
 pub(crate) struct AutoRecord {
     #[serde(flatten)]
     pub(crate) rule: AutoRule,
-    /// The names of the gate's parameters.
+    /// The names of the gate's parameters. A range has no `y`.
     pub(crate) x: String,
     pub(crate) y: String,
-    /// The corners the gate was given, in data units.
+    /// The corners the gate was given, in data units; of a range, its two
+    /// ends as one pair.
     pub(crate) corners: Vec<[f64; 2]>,
     /// Nothing for a gate drawn with the Auto gate tool.
     #[serde(default)]
@@ -117,10 +135,12 @@ pub(crate) struct AutoRecord {
     pub(crate) version: String,
 }
 
-/// The corners of a gate that is a polygon and keeps what is inside.
-fn corners(gate: &Gate) -> Option<&[[f64; 2]]> {
+/// The corners of a gate that is a polygon, or the ends of one that is a
+/// range, and keeps what is inside.
+fn corners(gate: &Gate) -> Option<Cow<'_, [[f64; 2]]>> {
     match &gate.shape {
-        Shape::Polygon { vertices, .. } if !gate.inverted => Some(vertices),
+        Shape::Polygon { vertices, .. } if !gate.inverted => Some(Cow::Borrowed(vertices)),
+        Shape::Range { range, .. } if !gate.inverted => Some(Cow::Owned(vec![[range.min?, range.max?]])),
         _ => None,
     }
 }
@@ -173,7 +193,7 @@ impl AutoRecord {
             rule,
             x: x.to_owned(),
             y: y.to_owned(),
-            corners: corners(gate)?.to_vec(),
+            corners: corners(gate)?.into_owned(),
             fit: Some(Fit {
                 samples,
                 parent_events: fit.parent_events,
@@ -194,8 +214,65 @@ impl AutoRecord {
             rule: AutoRule::Contour { point },
             x: x.to_owned(),
             y: y.to_owned(),
-            corners: corners(gate).filter(|_| finite)?.to_vec(),
+            corners: corners(gate).filter(|_| finite)?.into_owned(),
             fit: None,
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        })
+    }
+
+    /// The record of the gate around calibration beads on scatter.
+    pub(crate) fn beads(
+        level: f64,
+        (x, y): (&str, &str),
+        gate: &Gate,
+        fit: &AutoFit,
+        review: Option<String>,
+    ) -> Option<AutoRecord> {
+        Some(AutoRecord {
+            rule: AutoRule::Beads { level },
+            x: x.to_owned(),
+            y: y.to_owned(),
+            corners: corners(gate)?.into_owned(),
+            fit: Some(Fit {
+                samples: 1,
+                parent_events: fit.parent_events,
+                inside_events: fit.inside_events,
+                pooled: false,
+                clusters: fit.clusters,
+                placed: Placed::Outline,
+                review,
+            }),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        })
+    }
+
+    /// The record of the gate on one of `of` bead peaks, the `number`th from
+    /// the dimmest, placed in `events` events.
+    pub(crate) fn peak(
+        (number, of): (usize, usize),
+        x: &str,
+        peak: &BeadPeak,
+        events: u64,
+        review: Option<String>,
+    ) -> Option<AutoRecord> {
+        Some(AutoRecord {
+            rule: AutoRule::Peak {
+                number,
+                of,
+                at: peak.at,
+            },
+            x: x.to_owned(),
+            y: String::new(),
+            corners: corners(&peak.gate)?.into_owned(),
+            fit: Some(Fit {
+                samples: 1,
+                parent_events: events,
+                inside_events: peak.events,
+                pooled: false,
+                clusters: of,
+                placed: Placed::Valley,
+                review,
+            }),
             version: env!("CARGO_PKG_VERSION").to_owned(),
         })
     }
@@ -207,7 +284,8 @@ impl AutoRecord {
         let Rule::Gate(gate) = stored.rule.rule() else {
             return false;
         };
-        stored.rule.parameters().iter().eq([&self.x, &self.y])
+        let names = [&self.x, &self.y].into_iter().filter(|name| !name.is_empty());
+        stored.rule.parameters().iter().eq(names)
             && corners(gate).is_some_and(|now| {
                 now.len() == self.corners.len()
                     && now
@@ -258,6 +336,13 @@ impl AutoRecord {
             AutoRule::Contour { .. } => format!(
                 "The gate is the outline of equal density around the cluster on {x} and {y}, through the point that was clicked"
             ),
+            AutoRule::Beads { level } => format!(
+                "Beads are told from debris on logarithmic axes of {x} and {y}. The gate is the outline around the beads where the density of events is {}% of the density at their peak",
+                percent(*level)
+            ),
+            AutoRule::Peak { number, of, .. } => format!(
+                "The gate is on peak {number} of the {of} the beads make on {x}, counted from the dimmest. It ends where the density of events is lowest between this peak and the next"
+            ),
         }
     }
 
@@ -307,10 +392,23 @@ impl AutoRecord {
                 inputs.push(input(format!("{} of the point", self.x), num(point[0])));
                 inputs.push(input(format!("{} of the point", self.y), num(point[1])));
             }
+            AutoRule::Beads { level } => inputs.push(input(
+                "Density on the outline, of the peak's",
+                format!("{}%", percent(*level)),
+            )),
+            AutoRule::Peak { at, .. } => {
+                inputs.push(input(format!("The peak: {}", self.x), num(*at)));
+                if let [[from, to]] = self.corners[..] {
+                    inputs.push(input("The gate from", num(from)));
+                    inputs.push(input("The gate to", num(to)));
+                }
+            }
         }
         if let Some(fit) = &self.fit {
             inputs.push(input("Samples gated together", fit.samples.to_string()));
-            inputs.push(input("Clusters found", fit.clusters.to_string()));
+            if !matches!(self.rule, AutoRule::Peak { .. }) {
+                inputs.push(input("Clusters found", fit.clusters.to_string()));
+            }
             inputs.push(input("Events it was placed in", fit.parent_events.to_string()));
             inputs.push(input(
                 "Events it kept when it was placed",
@@ -323,6 +421,11 @@ impl AutoRecord {
     /// How the gate came to sit there, in a sentence.
     fn how(&self) -> Option<String> {
         let fit = self.fit.as_ref()?;
+        if let AutoRule::Peak { number, of, .. } = self.rule {
+            return (number == 1 || number == of).then(|| {
+                "There is no bead peak on its outer side, so there it reaches as far from the peak as it does on the inner side, counted on the plot's axis, or to a smaller peak that is nearer.".to_owned()
+            });
+        }
         let live = matches!(self.rule, AutoRule::Live { .. });
         if fit.pooled {
             let few = if fit.parent_events < OWN_FIT_EVENTS {
@@ -367,10 +470,32 @@ fn percent(share: f64) -> String {
 }
 
 /// Adds a series of automatic gates, each with its record.
+#[derive(Debug, Clone)]
 pub(crate) struct AddAuto {
     pub(crate) chain: AddChain,
     /// One per population of the chain.
     pub(crate) records: Vec<Option<AutoRecord>>,
+}
+
+impl AddAuto {
+    /// Adds the gates and their records, and gives the new ids.
+    pub(crate) fn add(&self, edit: &mut Edit<'_>) -> Result<Vec<PopulationId>, CommandError> {
+        let ids = self.chain.add(edit)?;
+        for (id, record) in ids.iter().zip(&self.records) {
+            if let Some(record) = record {
+                let bytes = serde_json::to_vec(record)?;
+                edit.put(AUTO_GATE_KIND, &population_key(&self.chain.tree, *id), &bytes)?;
+            }
+        }
+        Ok(ids)
+    }
+
+    /// The same gates inside a population.
+    pub(crate) fn inside(&self, parent: PopulationId) -> AddAuto {
+        let mut inside = self.clone();
+        inside.chain.parent = Some(parent);
+        inside
+    }
 }
 
 impl Command for AddAuto {
@@ -383,14 +508,7 @@ impl Command for AddAuto {
     }
 
     fn apply(&self, edit: &mut Edit<'_>) -> Result<(), CommandError> {
-        let ids = self.chain.add(edit)?;
-        for (id, record) in ids.into_iter().zip(&self.records) {
-            if let Some(record) = record {
-                let bytes = serde_json::to_vec(record)?;
-                edit.put(AUTO_GATE_KIND, &population_key(&self.chain.tree, id), &bytes)?;
-            }
-        }
-        Ok(())
+        self.add(edit).map(|_| ())
     }
 }
 
@@ -539,8 +657,9 @@ impl Session {
                 "Two cells that pass the laser together have about twice the area of one and a longer pulse. An event is taken for a doublet when it has more than 1.5 times the usual area and its pulse is more than 1.3 times as long as the usual one and more than 2.5 standard deviations longer.".into(),
             );
         }
-        let outlined = !matches!(record.rule, AutoRule::Live { .. });
-        math.notes.push(if outlined {
+        math.notes.push(if matches!(record.rule, AutoRule::Peak { .. }) {
+            "The ends lie on the plot's grid of 256 steps. Neighbouring peaks share no event.".into()
+        } else if !matches!(record.rule, AutoRule::Live { .. }) {
             "The outline is drawn on the plot's grid of 256 steps and simplified to a few corners, so it follows the density closely, not exactly.".into()
         } else {
             "The gate follows the line on the plot's grid of 256 steps.".into()

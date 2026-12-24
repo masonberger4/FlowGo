@@ -722,7 +722,7 @@ fn no_gate(why: impl Into<String>) -> GateError {
 
 /// Fits the gate of one step to the pooled samples and returns it with each
 /// sample's members.
-fn place<S: EventSource + ?Sized>(
+pub(crate) fn place<S: EventSource + ?Sized>(
     step: &AutoStep,
     samples: &mut [AutoSample<'_, S>],
     parents: &[Option<&EventMask>],
@@ -1179,7 +1179,7 @@ fn members_of<S: EventSource + ?Sized>(
 
 /// Calls `visit` with the index and the two values of every event of the
 /// parent population, a block at a time, and returns how many there were.
-fn for_each_event<S: EventSource + ?Sized>(
+pub(crate) fn for_each_event<S: EventSource + ?Sized>(
     source: &mut S,
     x: ParameterId,
     y: ParameterId,

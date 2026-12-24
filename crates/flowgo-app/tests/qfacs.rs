@@ -406,3 +406,178 @@ fn an_agent_gets_the_same_numbers(s: &Session, run: &Value, dir: &Path, beads: u
     call(s, "history.undo", json!({}));
     assert_eq!(ask("check_qfacs", json!({}))["ready"], json!(true));
 }
+
+/// Writes a made-up tube of FSC-A, SSC-A and PE-A: for each kind of bead how many and how
+/// bright, and a little debris.
+fn write_tube(path: &Path, kinds: &[(usize, f64)]) {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut uniform = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    // The mean of twelve is near enough to a normal.
+    let mut normal = || (0..12).map(|_| uniform()).sum::<f64>() - 6.0;
+    let mut data: Vec<f32> = Vec::new();
+    for &(events, bright) in kinds {
+        for event in 0..events {
+            let (size, glow) = if event % 10 == 0 {
+                (4_000.0, 0.0)
+            } else {
+                (90_000.0, bright)
+            };
+            data.push((size * (1.0 + 0.04 * normal())) as f32);
+            data.push((0.8 * size * (1.0 + 0.05 * normal())) as f32);
+            data.push((glow * (1.0 + 0.1 * normal()) + 40.0 * normal()) as f32);
+        }
+    }
+    let length = data.len() * 4;
+    let start = 1024;
+    let mut text = format!(
+        "|$BEGINANALYSIS|0|$ENDANALYSIS|0|$BEGINSTEXT|0|$ENDSTEXT|0|$BEGINDATA|{start}|$ENDDATA|{}|\
+         $BYTEORD|1,2,3,4|$DATATYPE|F|$MODE|L|$NEXTDATA|0|$PAR|3|$TOT|{}|$CYT|Test cytometer|",
+        start + length - 1,
+        data.len() / 3
+    );
+    for (at, name) in ["FSC-A", "SSC-A", "PE-A"].iter().enumerate() {
+        let n = at + 1;
+        text.push_str(&format!("$P{n}B|32|$P{n}E|0,0|$P{n}N|{name}|$P{n}R|262144|"));
+    }
+    let mut bytes = format!(
+        "FCS3.1    {:>8}{:>8}{:>8}{:>8}{:>8}{:>8}",
+        58,
+        58 + text.len() - 1,
+        start,
+        start + length - 1,
+        0,
+        0
+    )
+    .into_bytes();
+    bytes.extend_from_slice(text.as_bytes());
+    bytes.resize(start, b' ');
+    for value in data {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+/// The four bead gates are placed by one step, the setup uses them, and what is no bead tube
+/// is refused with the reason.
+#[test]
+fn the_bead_peaks_are_gated_or_refused() {
+    let dir = std::env::temp_dir().join(format!("flowgo-qfacs-beads-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let lot = [474.0, 5359.0, 23843.0, 62336.0];
+    let kinds = |counts: [usize; 4]| -> Vec<(usize, f64)> {
+        counts.into_iter().zip(lot).map(|(n, pe)| (n, 1.5 * pe)).collect()
+    };
+    let paths = ["Beads.fcs", "three.fcs", "uneven.fcs"].map(|name| dir.join(name));
+    write_tube(&paths[0], &kinds([2000; 4]));
+    write_tube(&paths[1], &kinds([2000, 2000, 2000, 0]));
+    write_tube(&paths[2], &kinds([2000, 2000, 800, 2000]));
+    let s = Session::new(SessionConfig::under(dir.join("app")));
+    call(&s, "workspace.create", json!({ "path": dir.join("w.flowgo") }));
+    let added = call(&s, "samples.add", json!({ "paths": paths }));
+    let ids: Vec<u64> = serde_json::from_value(added["added"].clone()).unwrap();
+    let ask = |name: &str, arguments: Value| {
+        let outcome = call_tool(&s, "mcp", name, arguments);
+        (outcome.error, outcome.text)
+    };
+    let good = |name: &str, arguments: Value| {
+        let (error, text) = ask(name, arguments);
+        assert!(!error, "{name}: {text}");
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let names = |sample: u64| -> Vec<String> {
+        call(&s, "gates.tree", json!({ "sample": sample }))["populations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // Without a setup the parameter has to be named.
+    assert!(ask("gate_bead_peaks", json!({})).1.contains("PE parameter"));
+    let setup = json!({
+        "experiment": { "experiment_id": "T1", "pe_parameter": "PE-A", "live_gate": "Live" },
+        "beads": [{ "bead_run": "S1", "kit_lot": "L", "pe": lot }],
+    });
+    call(&s, "qfacs.set", json!({ "config": { "setup": setup } }));
+    assert!(
+        good("check_qfacs", json!({}))["to_fix"]
+            .to_string()
+            .contains("gate_bead_peaks")
+    );
+
+    // The sample is found by its name, and the setup then uses it.
+    let done = good("gate_bead_peaks", json!({}));
+    assert_eq!(done["sample"], json!(ids[0]));
+    assert_eq!(done["to_check"], json!([]), "{done}");
+    assert_eq!(done["bead_line"]["check"], json!("PASS"));
+    assert_eq!(done["inside"]["population"], json!("Beads"));
+    for (gate, pe) in done["gates"].as_array().unwrap().iter().zip(lot) {
+        assert!(
+            (gate["gmfi"].as_f64().unwrap() / (1.5 * pe) - 1.0).abs() < 0.05,
+            "{gate}"
+        );
+        assert!(gate["events"].as_u64().unwrap() > 1_700, "{gate}");
+    }
+    assert_eq!(names(ids[0]), ["Beads", "Low", "Med Low", "Med High", "High"]);
+    let source = &call(&s, "qfacs.get", json!({}))["config"]["beads"][0];
+    assert_eq!(source["sample"], json!(ids[0]));
+    let checked = good("check_qfacs", json!({}));
+    assert!(!checked["to_fix"].to_string().contains("Bead run"), "{checked}");
+
+    // Each gate opens to the rule that placed it, and keeps what the rule counted.
+    let tree = call(&s, "gates.tree", json!({ "sample": ids[0] }));
+    let outer = &tree["populations"][0];
+    for (at, gate) in tree["populations"].as_array().unwrap().iter().enumerate() {
+        let of = json!({ "sample": ids[0], "population": gate["id"] });
+        let math = call(&s, "math.gate", of);
+        let notes = math["notes"].to_string();
+        assert!(!notes.contains("changed"), "{notes}");
+        if at > 0 {
+            assert_eq!(gate["parent"], outer["id"]);
+            assert!(
+                math["formula"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("peak {at} of the 4"))
+            );
+            assert_eq!(math["result"], json!(done["gates"][at - 1]["events"].to_string()));
+        }
+    }
+    // Gates that are there stay, and one undo takes the step back.
+    assert!(
+        ask("gate_bead_peaks", json!({}))
+            .1
+            .contains("already has a population named Low")
+    );
+    call(&s, "history.undo", json!({}));
+    assert!(names(ids[0]).is_empty());
+    let source = &call(&s, "qfacs.get", json!({}))["config"]["beads"][0];
+    assert_eq!(source["sample"], json!(null));
+
+    // Three peaks are not four: nothing is placed.
+    let (error, why) = ask("gate_bead_peaks", json!({ "sample": ids[1] }));
+    assert!(
+        error && why.contains("not sure") && why.contains("there are 3"),
+        "{why}"
+    );
+    assert!(names(ids[1]).is_empty());
+    // An odd peak is gated and marked, and the mark is told again by the check.
+    let odd = good("gate_bead_peaks", json!({ "sample": ids[2] }));
+    assert!(
+        odd["to_check"][0].as_str().unwrap().starts_with("Med High has"),
+        "{odd}"
+    );
+    let known = good("check_qfacs", json!({}))["to_know"].to_string();
+    assert!(
+        known.contains("the automatic gate Med High is worth a look"),
+        "{known}"
+    );
+    call(&s, "workspace.close", json!({}));
+}

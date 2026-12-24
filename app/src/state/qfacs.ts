@@ -203,6 +203,15 @@ interface ExportReply {
   problems: string[];
 }
 
+/** The reply of `gates.auto.beads`: the four gates on the peaks of a bead sample. */
+export interface AutoBeadsReport {
+  state: WorkspaceState;
+  name: string;
+  gates: { name: string; events: number }[];
+  /** What is worth a look, in words. */
+  review: string[];
+}
+
 export interface GroupChoice {
   id: number;
   name: string;
@@ -369,6 +378,28 @@ export class QfacsStore {
     if (view === null) await this.load();
     else this.adopt(view);
     if (changed && this.state.run !== null) await this.runAnalysis();
+  };
+
+  /**
+   * Finds and gates the four peaks of a bead run's sample, as one step of
+   * undo. FlowGo refuses, and says why, when it is not sure of them.
+   */
+  gateBeads = async (bead_run: string): Promise<void> => {
+    const report = await this.edits.add(() =>
+      this.main.command<AutoBeadsReport>("gates.auto.beads", { bead_run }),
+    );
+    if (report === null) return;
+    const events = report.gates.map((gate) => `${gate.name} ${gate.events.toLocaleString("en-US")}`);
+    const doubt = report.review.length > 0 ? " Look at them before you use them: see the details." : "";
+    this.main.toast("info", `Gated the four bead peaks of ${report.name}.${doubt}`, [
+      `Events: ${events.join(", ")}.`,
+      ...report.review.map((reason) => `Worth a look: ${reason}`),
+    ]);
+    // The setup may be as it was, with other gates behind its names.
+    const { run } = this.state;
+    if (run !== null) this.set({ run: null });
+    await this.load();
+    if (run !== null) await this.runAnalysis();
   };
 
   runAnalysis = async (): Promise<void> => {

@@ -23,6 +23,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `a8-cell-images.md`: A8 cell images
 - `legendplex.md`: LEGENDplex
 - `app-qfacs.md`: qFACS
+- `qfacs-bead-gates.md`: the automatic gates on the four bead peaks
 - `show-math.md`: the math behind a derived value and the qFACS and LEGENDplex numbers
 - `app-assistant.md`: the AI assistant
 - `assistant-skills.md`: its skills and the tools that do a whole plate step

@@ -30,6 +30,7 @@
 //! | `gates.remove` | [`RemoveGates`](crate::analysis::RemoveGates) | `GateReport` |
 //! | `gates.copy` | [`CopyGates`](crate::analysis::CopyGates) | `GateReport` |
 //! | `gates.auto.preview` | [`AutoPreviewArgs`](crate::auto::AutoPreviewArgs) | [`AutoPreview`](crate::auto::AutoPreview) |
+//! | `gates.auto.beads` | [`AutoBeadsArgs`](crate::auto_beads::AutoBeadsArgs) | [`AutoBeadsReport`](crate::auto_beads::AutoBeadsReport) |
 //! | `gates.auto.plate` | [`AutoPlateArgs`](crate::auto::AutoPlateArgs) | [`AutoPlateReport`](crate::auto::AutoPlateReport) |
 //! | `groups.list` | | list of [`GroupRow`](crate::groups::GroupRow) |
 //! | `keywords.list` | `sample` | [`SampleKeywords`](crate::keywords::SampleKeywords) |
@@ -215,6 +216,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "gates.remove" => json(session.remove_gates(args(arguments)?)?),
         "gates.copy" => json(session.copy_gates(args(arguments)?)?),
         "gates.auto.preview" => json(session.auto_preview(&args(arguments)?)?),
+        "gates.auto.beads" => json(session.auto_beads(&args(arguments)?)?),
         "gates.auto.plate" => json(session.auto_plate(args(arguments)?)?),
         "groups.list" => json(session.groups()?),
         "groups.keywords" => json(session.group_keywords()?),
