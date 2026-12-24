@@ -144,12 +144,17 @@ pub(crate) struct Glow(Vec<Vec<f64>>);
 
 impl Glow {
     pub(crate) fn of(model: &AfModel) -> Glow {
-        Glow(Vec::new()).with(
+        Glow::spanned(
             model
                 .signatures()
                 .iter()
                 .map(|signature| signature.signal.as_slice()),
         )
+    }
+
+    /// The space that `signatures` span.
+    pub(crate) fn spanned<'a>(signatures: impl Iterator<Item = &'a [f64]>) -> Glow {
+        Glow(Vec::new()).with(signatures)
     }
 
     /// The space of this glow and of `more` signatures together.
@@ -298,6 +303,130 @@ fn most_more(theirs: &[f64], ours: &[f64], m: usize) -> Option<Vec<f64>> {
     (dot(&times(&direction, 0.0), &direction) > 0.0).then_some(direction)
 }
 
+/// Unstained events, and the light that is already explained: what the
+/// events of a sample are held against.
+pub(crate) struct Reference<'a> {
+    plain: Vec<&'a [f64]>,
+    glow: Glow,
+    /// The length of an unstained event in the middle of the dimmest and
+    /// the brightest.
+    floor: f64,
+    moments: Vec<f64>,
+}
+
+/// A sample along the direction in which it has the most light more than
+/// the unstained events, once the explained light is taken out.
+pub(crate) struct Look {
+    moments: Vec<f64>,
+    pub(crate) direction: Vec<f64>,
+    /// How far every event of the sample lies along the direction.
+    along: Vec<f64>,
+    /// The median and the spread of the unstained events along it.
+    middle: f64,
+    spread: f64,
+    /// The events beyond this lie further than nearly all unstained ones.
+    threshold: f64,
+    /// Those of the sample that do.
+    stained: Vec<f64>,
+    /// How far they lie beyond the threshold, all together, over how far
+    /// the others lie beyond nearly all unstained ones the other way. Near
+    /// 1 for noise, which goes both ways.
+    pub(crate) one_sided: f64,
+}
+
+impl<'a> Reference<'a> {
+    /// `None` when there are no unstained events with light, or when the
+    /// explained light takes up every direction there is.
+    pub(crate) fn new(unstained: &'a UnstainedEvents, glow: Glow) -> Option<Reference<'a>> {
+        let m = unstained.detectors().len();
+        if unstained.is_empty() || glow.0.len() >= m {
+            return None;
+        }
+        let step = unstained.len().div_ceil(UNSTAINED_EVENTS);
+        let plain: Vec<&[f64]> = (0..unstained.len())
+            .step_by(step)
+            .filter_map(|at| unstained.event(at))
+            .collect();
+        let mut lengths: Vec<f64> = plain.iter().map(|event| dot(event, event).sqrt()).collect();
+        let floor = quantile(&mut lengths, 0.5);
+        if floor.is_nan() || floor <= 0.0 {
+            return None;
+        }
+        let moments = moments(plain.iter().copied(), &glow, floor, m);
+        Some(Reference {
+            plain,
+            glow,
+            floor,
+            moments,
+        })
+    }
+
+    /// The direction in which samples with these moments have the most
+    /// light more than the unstained events.
+    pub(crate) fn most_more(&self, theirs: &[f64]) -> Option<Vec<f64>> {
+        most_more(theirs, &self.moments, self.detectors())
+    }
+
+    fn detectors(&self) -> usize {
+        self.plain.first().map_or(0, |event| event.len())
+    }
+
+    /// Looks at the events of one sample. `None` when too few of them lie
+    /// beyond nearly all unstained ones.
+    pub(crate) fn look(&self, events: &UnstainedEvents, options: &CarriedOptions) -> Option<Look> {
+        if events.len() < options.min_events {
+            return None;
+        }
+        let rows = || (0..events.len()).filter_map(|at| events.event(at));
+        let theirs = moments(rows(), &self.glow, self.floor, self.detectors());
+        let mut direction = self.most_more(&theirs)?;
+        let mut along: Vec<f64> = rows().map(|event| dot(event, &direction)).collect();
+        if along.iter().sum::<f64>() < 0.0 {
+            direction.iter_mut().for_each(|x| *x = -*x);
+            along.iter_mut().for_each(|x| *x = -*x);
+        }
+        let mut reference: Vec<f64> = self.plain.iter().map(|event| dot(event, &direction)).collect();
+        let threshold = quantile(&mut reference, options.unstained_quantile);
+        let middle = quantile(&mut reference, 0.5);
+        let spread = (quantile(&mut reference, 0.8413) - quantile(&mut reference, 0.1587)) / 2.0;
+        let stained: Vec<f64> = along.iter().copied().filter(|t| *t > threshold).collect();
+        let share = stained.len() as f64 / along.len() as f64;
+        if stained.len() < options.min_events || share < options.min_positive_fraction || spread <= 0.0 {
+            return None;
+        }
+        let other_end = quantile(&mut reference, 1.0 - options.unstained_quantile);
+        let further: f64 = stained.iter().map(|t| t - threshold).sum();
+        let other_way: f64 = along.iter().map(|t| (other_end - t).max(0.0)).sum();
+        let one_sided = further / other_way;
+        Some(Look {
+            moments: theirs,
+            direction,
+            along,
+            middle,
+            spread,
+            threshold,
+            stained,
+            one_sided,
+        })
+    }
+}
+
+/// Of the events of a sample beyond the threshold of `look`: how much of an
+/// event's light the reference cannot explain, as a share of its length, at
+/// the median event.
+pub(crate) fn median_share_beyond(reference: &Reference<'_>, events: &UnstainedEvents, look: &Look) -> f64 {
+    let mut shares: Vec<f64> = (0..events.len())
+        .filter_map(|at| events.event(at))
+        .zip(&look.along)
+        .filter(|(_, along)| **along > look.threshold)
+        .map(|(event, _)| {
+            let left = reference.glow.beyond(event);
+            (dot(&left, &left) / dot(event, event)).sqrt()
+        })
+        .collect();
+    quantile(&mut shares, 0.5)
+}
+
 /// One control along its own direction.
 struct Shown {
     control: usize,
@@ -335,21 +464,9 @@ pub fn find(
         ));
     }
     let m = names.len();
-    let glow = Glow::of(model);
-    if unstained.is_empty() || glow.0.len() >= m {
+    let Some(reference) = Reference::new(unstained, Glow::of(model)) else {
         return Ok(None);
-    }
-    let step = unstained.len().div_ceil(UNSTAINED_EVENTS);
-    let plain: Vec<&[f64]> = (0..unstained.len())
-        .step_by(step)
-        .filter_map(|at| unstained.event(at))
-        .collect();
-    let mut lengths: Vec<f64> = plain.iter().map(|event| dot(event, event).sqrt()).collect();
-    let floor = quantile(&mut lengths, 0.5);
-    if floor.is_nan() || floor <= 0.0 {
-        return Ok(None);
-    }
-    let ours = moments(plain.iter().copied(), &glow, floor, m);
+    };
 
     let mut shown: Vec<Shown> = Vec::new();
     for at in positions {
@@ -368,28 +485,21 @@ pub fn find(
         }
         let mut events = UnstainedEvents::new(&names)?.with_limit(CONTROL_EVENTS);
         events.push(&raw.iter().map(Vec::as_slice).collect::<Vec<&[f64]>>())?;
-        if events.len() < options.min_events {
-            continue;
-        }
-        let rows = || (0..events.len()).filter_map(|at| events.event(at));
-        let theirs = moments(rows(), &glow, floor, m);
-        let Some(mut direction) = most_more(&theirs, &ours, m) else {
+        let Some(look) = reference.look(&events, options) else {
             continue;
         };
-        let mut along: Vec<f64> = rows().map(|event| dot(event, &direction)).collect();
-        if along.iter().sum::<f64>() < 0.0 {
-            direction.iter_mut().for_each(|x| *x = -*x);
-            along.iter_mut().for_each(|x| *x = -*x);
-        }
-        let mut reference: Vec<f64> = plain.iter().map(|event| dot(event, &direction)).collect();
-        let threshold = quantile(&mut reference, options.unstained_quantile);
-        let middle = quantile(&mut reference, 0.5);
-        let spread = (quantile(&mut reference, 0.8413) - quantile(&mut reference, 0.1587)) / 2.0;
-        let mut stained: Vec<f64> = along.iter().copied().filter(|t| *t > threshold).collect();
+        let rows = || (0..events.len()).filter_map(|at| events.event(at));
+        let Look {
+            moments,
+            direction,
+            along,
+            middle,
+            spread,
+            threshold,
+            mut stained,
+            ..
+        } = look;
         let share = stained.len() as f64 / along.len() as f64;
-        if stained.len() < options.min_events || share < options.min_positive_fraction || spread <= 0.0 {
-            continue;
-        }
         let cut = quantile(&mut stained, 1.0 - options.brightest);
         stained.retain(|t| *t >= cut);
         let amount = quantile(&mut stained, 0.5) - middle;
@@ -415,7 +525,7 @@ pub fn find(
         }
         shown.push(Shown {
             control: *at,
-            moments: theirs,
+            moments,
             direction,
             stained: (share * report.gated.count() as f64).round() as u64,
             index: amount / (2.0 * spread),
@@ -448,7 +558,7 @@ pub fn find(
             *sum += value / used.len() as f64;
         }
     }
-    let Some(mut direction) = most_more(&together, &ours, m) else {
+    let Some(mut direction) = reference.most_more(&together) else {
         return Ok(None);
     };
     if dot(&direction, &shown[anchor].direction) < 0.0 {
@@ -462,7 +572,12 @@ pub fn find(
             quantile(&mut values, 0.5)
         })
         .collect();
-    let signal: Vec<f64> = glow.lift(&direction, &seen).iter().map(|x| x * amount).collect();
+    let signal: Vec<f64> = reference
+        .glow
+        .lift(&direction, &seen)
+        .iter()
+        .map(|x| x * amount)
+        .collect();
     if !signal.iter().any(|x| *x > 0.0) {
         return Ok(None);
     }

@@ -495,7 +495,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "unmix_plate",
             command: "comp.unmix",
-            description: "Unmixes (or compensates) a plate in one undo step: takes the controls, builds the matrix, stores it with its quality figures and gives it to the picked samples. The controls are those in controls, plus the wells of the control map in map; with neither, FlowGo's own proposal from the names (see propose_controls). Controls may be on another plate. save_map keeps the controls that are wells of the picked samples as a control map for the next plate. The reply grades every stain (good, weak, poor) with the reasons: tell the person plainly when a control is weak or poor. Nothing is stored when no matrix can be built.",
+            description: "Unmixes (or compensates) a plate in one undo step: takes the controls, builds the matrix, stores it with its quality figures and gives it to the picked samples. The controls are those in controls, plus the wells of the control map in map; with neither, FlowGo's own proposal from the names (see propose_controls). Controls may be on another plate. save_map keeps the controls that are wells of the picked samples as a control map for the next plate. The reply grades every stain (good, weak, poor) with the reasons: tell the person plainly when a control is weak or poor. It also says when many samples carry light that no row of the matrix explains (unexplained_light), such as a dye without a control: tell the person first, because every stain's results are off in those samples. Nothing is stored when no matrix can be built.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(

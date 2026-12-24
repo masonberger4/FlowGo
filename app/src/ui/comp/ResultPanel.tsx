@@ -82,6 +82,22 @@ function ApplyBar({ comp, state }: { comp: CompStore; state: CompState }) {
   );
 }
 
+/** What was said when the matrix was built about light in the samples that none of its rows explains. */
+function UnexplainedLight({ quality }: { quality: CompQuality | null | undefined }) {
+  const found = quality?.unexplained;
+  if (found === undefined) return null;
+  return (
+    <p className="comp-banner">
+      <WarningIcon />
+      <span>
+        When this was built, {found.samples.length} of {found.looked_at} samples carried light that no row explains, most
+        of it in {found.detectors[0] ?? "no one detector"}. It may be a dye without a control. The stains' results are off
+        in those samples.
+      </span>
+    </p>
+  );
+}
+
 /** How good the controls of each stain were, one line each. */
 function StainGrades({ quality }: { quality: CompQuality | null | undefined }) {
   return (quality?.stains ?? []).map((stain) => (
@@ -213,6 +229,7 @@ function Stored({ comp, state, stored }: { comp: CompStore; state: CompState; st
           Close
         </button>
       </div>
+      <UnexplainedLight quality={stored.setup?.quality} />
       <StainGrades quality={stored.setup?.quality} />
       {matrix.spectral && <SpectrumChart spectra={spectra} title="Signatures in the matrix" />}
       <MatrixTable matrix={matrix} tints={rowTints(matrix, spectra)} />

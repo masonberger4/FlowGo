@@ -528,6 +528,10 @@ export interface CompQuality {
   grade: "good" | "weak" | "poor";
   stains: StainQuality[];
   unstained_events?: number;
+  /** How many of the samples the matrix is for were looked at for light no row explains, when that was checked. */
+  samples_checked?: number;
+  /** That light, when enough of them carry the same: a dye without a control, say. */
+  unexplained?: { samples: number[]; looked_at: number; detectors: string[]; share: number };
 }
 
 /** What a matrix was made from. */

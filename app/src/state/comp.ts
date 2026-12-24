@@ -499,6 +499,8 @@ export class CompStore {
         method,
         autofluorescence: method === "spectral" && autofluorescence,
         name: freshName(method, saved, this.place()),
+        // Looked at for light that the matrix does not explain.
+        samples: this.scoped(),
       });
       this.set({ preview, stale: false, viewing: null, storedAs: null, name: preview.matrix?.name ?? "" });
     } catch (error) {

@@ -28,6 +28,7 @@ use flowgo_comp::auto::{self, Analysis, AutoOptions, Channels, Control, Detector
 use flowgo_comp::autofluor::{AfModel, AfOptions, UnstainedEvents};
 use flowgo_comp::carried::CarriedOptions;
 use flowgo_comp::controls::BuildOptions;
+use flowgo_comp::leftover::{Leftover, LeftoverOptions};
 use flowgo_comp::quality::{self, Grade, PoolOptions, Pooled, Reason};
 use flowgo_comp::{CompError, Output, SpilloverMatrix};
 use flowgo_fcs::FcsFile;
@@ -125,6 +126,11 @@ pub struct RunArgs {
     /// spectral matrix as rows.
     #[serde(default)]
     pub autofluorescence: bool,
+    /// The samples the matrix is for. They are not changed: their events
+    /// are looked at for light that no row of the matrix explains, which
+    /// the controls cannot show.
+    #[serde(default)]
+    pub samples: Vec<u64>,
     /// The matrix's name. Without one it is named after the method.
     #[serde(default)]
     pub name: Option<String>,
@@ -356,6 +362,20 @@ pub struct StainRow {
     pub background_spread: Option<f64>,
 }
 
+/// Light in the samples that no row of the matrix explains, such as that of
+/// a dye without a control.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnexplainedLight {
+    /// The samples that carry it.
+    pub samples: Vec<u64>,
+    /// How many samples were looked at.
+    pub looked_at: usize,
+    /// The detectors in which most of it is left, the strongest first.
+    pub detectors: Vec<String>,
+    /// How much of the light of a cell that carries it stays unexplained.
+    pub share: f64,
+}
+
 /// How far a matrix can be trusted: kept with the matrix.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Quality {
@@ -372,6 +392,13 @@ pub struct Quality {
     /// The share of the unstained controls' light those rows explain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autofluorescence_explained: Option<f64>,
+    /// How many of the samples the matrix is for were looked at for light
+    /// that no row explains. `None` when that was not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples_checked: Option<usize>,
+    /// That light, when enough of them carry the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unexplained: Option<UnexplainedLight>,
 }
 
 /// The arguments of `comp.apply`.
@@ -877,7 +904,59 @@ fn quality_of(
         autofluorescence_explained: autofluorescence
             .and_then(|found| found.explained)
             .and_then(|value| rounded(value, 4)),
+        samples_checked: None,
+        unexplained: None,
     }
+}
+
+/// Looks at the events of `samples` for light that no row of `matrix`
+/// explains. Returns how many samples could be looked at, and what was
+/// found. A sample that cannot be read or lacks a detector is passed over:
+/// it is no reason to withhold the matrix.
+fn unexplained_light(
+    matrix: &SpilloverMatrix,
+    unstained: &UnstainedEvents,
+    samples: &[Picked],
+) -> Result<(usize, Option<UnexplainedLight>), CompError> {
+    let mut leftover = Leftover::new(matrix, unstained, LeftoverOptions::default())?;
+    let mut given = Vec::with_capacity(samples.len());
+    for sample in samples {
+        let Ok(file) = sample.open() else {
+            continue;
+        };
+        let Ok(cells) = auto::cells_of(&file, unstained.detectors()) else {
+            continue;
+        };
+        leftover.look(&cells)?;
+        given.push(sample.id);
+    }
+    let found = leftover.finish().map(|found| {
+        let mut order: Vec<usize> = (0..found.direction.len()).collect();
+        order.sort_by(|a, b| found.direction[*b].total_cmp(&found.direction[*a]));
+        let half = order.first().map_or(0.0, |first| found.direction[*first] / 2.0);
+        UnexplainedLight {
+            samples: found.samples.iter().map(|at| given[*at]).collect(),
+            looked_at: leftover.looked_at(),
+            detectors: order
+                .iter()
+                .filter(|at| found.direction[**at] >= half)
+                .take(3)
+                .map(|at| unstained.detectors()[*at].clone())
+                .collect(),
+            share: rounded(found.share, 3).unwrap_or(0.0),
+        }
+    });
+    Ok((leftover.looked_at(), found))
+}
+
+/// What to say about light that no row explains.
+fn unexplained_note(found: &UnexplainedLight) -> String {
+    format!(
+        "{} of {} samples carry light that no row of the matrix explains, most of it in {}. It may be a dye that has no control here, such as a live/dead dye, or cells whose own glow the unstained controls do not show. Its light is shared out among the stains, so their results are off in those samples. If it is a dye, add samples that carry it alone as its controls and unmix again.",
+        found.samples.len(),
+        found.looked_at,
+        found.detectors.first().map_or("no one detector", String::as_str),
+    )
 }
 
 /// What the person should know about the stains, as sentences: a control
@@ -1010,6 +1089,17 @@ impl Session {
                 .collect::<Result<_, _>>()?
         };
 
+        // The samples the matrix is for, without those that are gone.
+        let mut samples: Vec<Picked> = {
+            let guard = self.lock();
+            let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+            arguments
+                .samples
+                .iter()
+                .filter_map(|sample| Picked::of(open, *sample).ok())
+                .collect()
+        };
+
         // The files are read without the lock, so the interface can go on
         // asking for the workspace's state.
         let cache = self.cache()?;
@@ -1062,6 +1152,7 @@ impl Session {
         let mut notes = Vec::new();
 
         let mut model = None;
+        let mut unstained = None;
         let mut autofluorescence = None;
         if arguments.autofluorescence && arguments.method == Method::Spectral {
             let names: Vec<String> = detectors.iter().map(|d| d.name.clone()).collect();
@@ -1109,6 +1200,7 @@ impl Session {
                             format!("{stain} could not be found by its color either: {why}.")
                         }));
                         model = Some(found);
+                        unstained = Some(events);
                     }
                     Err(e) => notes.push(format!("Autofluorescence was not removed: {}", reason(&e))),
                 }
@@ -1128,6 +1220,12 @@ impl Session {
             }));
         }
         let rows = control_rows(&picked, &analysis, &pooled);
+        // The unstained controls are what the samples are held against.
+        samples.retain(|sample| {
+            !picked.iter().zip(&analysis.controls).any(|(control, report)| {
+                control.id == sample.id && matches!(report.outcome, Outcome::Unstained { .. })
+            })
+        });
 
         let name = text(arguments.name.as_ref()).unwrap_or_else(|| {
             match arguments.method {
@@ -1157,7 +1255,7 @@ impl Session {
                 // A check that cannot be made is left out; it is no reason
                 // to withhold the matrix.
                 let background = quality::background(&matrix, &analysis, &controls).ok().flatten();
-                let quality = quality_of(
+                let mut quality = quality_of(
                     &picked,
                     &pooled,
                     &matrix,
@@ -1165,6 +1263,22 @@ impl Session {
                     autofluorescence.as_ref(),
                 );
                 notes.extend(stain_notes(&quality));
+                if matrix.spectral && !samples.is_empty() {
+                    if let Some(unstained) = &unstained {
+                        if let Ok((looked_at, found)) = unexplained_light(&matrix, unstained, &samples) {
+                            if let Some(found) = &found {
+                                notes.insert(0, unexplained_note(found));
+                            }
+                            quality.samples_checked = Some(looked_at);
+                            quality.unexplained = found;
+                        }
+                    } else {
+                        notes.push(
+                            "The samples were not checked for light that no row of the matrix explains, such as that of a dye without a control. That takes an unstained control, with autofluorescence removed."
+                                .to_owned(),
+                        );
+                    }
+                }
                 (Some(MatrixSpec::of(&matrix)), None, Some(quality))
             }
             Err(problem) => (None, Some(problem), None),

@@ -84,6 +84,7 @@ mod derive;
 mod error;
 pub mod flowjo;
 pub mod keyword;
+pub mod leftover;
 mod linalg;
 mod mask;
 mod matrix;

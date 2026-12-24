@@ -300,6 +300,11 @@ which is a list of control wells kept on the computer under a name
 (`comp.maps`, `comp.map_save`, `comp.map_remove`), so the next plate with
 the same layout needs only its map (`src/ui/comp/PlatePanel.tsx`).
 
+Both ways of building pass the samples chosen at the top, and the engine
+looks at their events for light that no row of the matrix explains, such as
+that of a dye without a control. It is said above the grades, and again when
+the stored matrix is opened.
+
 The chart gives each stain one of eight colours, in a fixed order that
 keeps neighbours apart for people who see colours differently
 (`--comp-series-1` to `-8` in `comp.css`, for both themes). A ninth stain
