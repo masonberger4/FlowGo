@@ -7,7 +7,7 @@ paths:
   - "crates/flowgo-image/**"
   - "crates/flowgo-legendplex/**"
   - "crates/flowgo-qfacs/**"
-  - "crates/flowgo-app/src/{embed,cellcycle,proliferation,kinetics,images,image_files,image_measure,legendplex,qfacs,derived,keywords,export,binned,math_fit,math_cellcycle,math_proliferation,math_kinetics}.rs"
+  - "crates/flowgo-app/src/{embed,cellcycle,proliferation,kinetics,images,image_files,image_measure,legendplex,qfacs,derived,keywords,platemap,platemap_read,export,binned,math_fit,math_cellcycle,math_proliferation,math_kinetics}.rs"
   - "crates/flowgo-app/src/assistant/**"
   - "crates/flowgo-app/skills/**"
   - "app/src/ui/{assistant,cellcycle,cells,derived,embed,keywords,legendplex,platforms,qfacs}/**"
@@ -31,4 +31,5 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `assistant-workspaces.md`: an assistant that opens or makes a workspace, and `$workspace`
 - `app-derived-params.md`: derived parameters
 - `app-keywords.md`: keyword editing
+- `app-plate-map.md`: plate maps, what each well holds
 - `app-event-export.md`: FCS and CSV export

@@ -41,6 +41,9 @@
 //! | `keywords.list` | `sample` | [`SampleKeywords`](crate::keywords::SampleKeywords) |
 //! | `keywords.set` | `samples`, `name`, `value` | [`StepReport`](crate::StepReport) |
 //! | `keywords.revert` | `samples`, `name` | `StepReport` |
+//! | `platemap.read` | [`PlateMapArgs`](crate::platemap::PlateMapArgs) | [`PlateMapPreview`](crate::platemap::PlateMapPreview) |
+//! | `platemap.apply` | `PlateMapArgs` | [`PlateMapReport`](crate::platemap::PlateMapReport) |
+//! | `platemap.write` | [`WriteList`](crate::platemap::WriteList) | [`ListWritten`](crate::platemap::ListWritten) |
 //! | `groups.keywords` | | list of [`KeywordRow`](crate::groups::KeywordRow) |
 //! | `groups.create` | [`CreateGroup`](crate::groups::CreateGroup) | [`GroupReport`](crate::groups::GroupReport) |
 //! | `groups.update` | [`UpdateGroup`](crate::groups::UpdateGroup) | `GroupReport` |
@@ -283,6 +286,9 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "keywords.list" => json(session.sample_keywords(&args(arguments)?)?),
         "keywords.set" => json(session.set_keyword(&args(arguments)?)?),
         "keywords.revert" => json(session.revert_keyword(&args(arguments)?)?),
+        "platemap.read" => json(session.read_plate_map(&args(arguments)?)?),
+        "platemap.apply" => json(session.apply_plate_map(&args(arguments)?)?),
+        "platemap.write" => json(session.write_plate_list(&args(arguments)?)?),
         "tables.list" => json(session.tables()?),
         "tables.create" => json(session.create_table(args(arguments)?)?),
         "tables.update" => json(session.update_table(args(arguments)?)?),

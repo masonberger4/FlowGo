@@ -29,11 +29,14 @@ flowgo-wsp = { path = "../flowgo-wsp" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# Plate maps: Excel workbooks, and CSV files as Excel saves them on Windows.
+calamine = "0.40"
+encoding_rs = "0.8"
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-calamine = "0.40"
+rust_xlsxwriter = "0.96"
 # Writes the archives that the tests read.
 zip = { version = "7.3", default-features = false, features = ["deflate"] }

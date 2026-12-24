@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde_json::{Map, Value, json};
 
-use super::{change_layout, layouts, plates, qfacs, skills, steps, workspaces};
+use super::{change_layout, layouts, platemap, plates, qfacs, skills, steps, workspaces};
 use crate::plate_picture::SCHEME_KEYS;
 use crate::{AppError, Reply, Session, dispatch};
 
@@ -100,6 +100,21 @@ fn picking(mut properties: Value, samples: &str) -> Value {
         );
     }
     properties
+}
+
+/// The arguments that give a plate map.
+fn plate_map() -> Value {
+    json!({
+        "text": text("The map as text: columns separated by tabs or commas, the headings in the first line."),
+        "path": text("Or the full path of an .xlsx, .xls, .csv, .tsv or .txt file with the map."),
+        "sheet": text("The workbook's sheet; the first one with a map when left out."),
+        "columns": {
+            "type": "array",
+            "items": object(json!({ "from": text("The column's name in the map."), "name": text("The keyword to set, when it should have another name.") }), &["from"]),
+            "description": "The columns to take; all when left out."
+        },
+        "every_plate": { "type": "boolean", "description": "True when a map without plate names counts for every plate picked. Only when the person says that the plates are the same." }
+    })
 }
 
 /// `properties` with the arguments of a paged reply added.
@@ -216,7 +231,7 @@ pub fn tools() -> Vec<Tool> {
                 paging(
                     picking(
                         json!({
-                            "fields": { "type": "array", "items": { "type": "string", "enum": plates::EXTRA_FIELDS }, "description": "More columns, when needed: path, bytes, panel, cytometer, date, parameters (their number), missing (the file is gone)." }
+                            "fields": { "type": "array", "items": { "type": "string", "enum": plates::EXTRA_FIELDS }, "description": "More columns, when needed: path, bytes, panel, cytometer, date, parameters (their number), missing (the file is gone), plate_map (a column for each thing a plate map or a set keyword says the samples hold)." }
                         }),
                         "Only these samples.",
                     ),
@@ -758,6 +773,45 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "read_plate_map",
+            command: "platemap.read",
+            description: "Reads a plate map, which says what each well holds (cell line, stain, dose), and compares it with the samples: its columns, what each sample would get, problems and notes. Changes nothing. Call it before apply_plate_map. The map is a table with a Well column, or a File name column, and one column per thing, or plate layouts with 1, 2, 3 along the top and A, B, C down the side. A Plate column tells plates apart.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                paging(
+                    picking(plate_map(), "The samples the map is for; all when left out."),
+                    100,
+                ),
+                &[],
+            ),
+        },
+        Tool {
+            name: "apply_plate_map",
+            command: "platemap.apply",
+            description: "Sets what a plate map says as keywords on the samples, one keyword per column, in one step of undo. It changes nothing when read_plate_map names a problem. A well that the map lists with an empty cell loses an earlier value.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                picking(plate_map(), "The samples the map is for; all when left out."),
+                &[],
+            ),
+        },
+        Tool {
+            name: "write_plate_list",
+            command: "platemap.write",
+            description: "Writes an .xlsx list of the samples (file name, plate, well) with columns for the person to fill in: what the samples hold now, or empty Cell line, Stain and Dose. apply_plate_map reads it back.",
+            edits: true,
+            confirm: Confirm::IfFileExists,
+            schema: object(
+                picking(
+                    json!({ "path": text("The .xlsx file to write."), "confirmed": confirmed() }),
+                    "The samples to list; all when left out.",
+                ),
+                &["path"],
+            ),
+        },
+        Tool {
             name: "create_table",
             command: "tables.create",
             description: "Makes a table. Each column is {\"kind\":\"statistic\",\"path\":[population names from the top],\"stat\":stat,\"parameter\":short name} or {\"kind\":\"keyword\",\"name\":keyword}.",
@@ -771,7 +825,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "results_table",
             command: "tables.create",
-            description: "Makes the usual results table for gated samples in one call: the count and percent of parent of every population, and one statistic of every unmixed or compensated stain in the innermost populations. Pick the samples with samples, plate, group or name_contains. Use create_table only when the person wants other columns.",
+            description: "Makes the usual results table for gated samples in one call: what a plate map says each sample holds, the count and percent of parent of every population, and one statistic of every unmixed or compensated stain in the innermost populations. Pick the samples with samples, plate, group or name_contains. Use create_table only when the person wants other columns.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(
@@ -1191,6 +1245,9 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
         "qfacs_results" => qfacs::results(session, &arguments),
         "show_qfacs_math" => qfacs::math(session, arguments),
         "export_qfacs" => qfacs::export(session, &arguments),
+        "read_plate_map" => platemap::read(session, arguments),
+        "apply_plate_map" => platemap::apply(session, arguments),
+        "write_plate_list" => platemap::write(session, arguments),
         "read_skill" => skills::read(plates::text_of(&arguments, "name").unwrap_or_default()),
         "preview_table" | "export_table" => {
             // The rows may be picked like the samples of any other step.
@@ -1291,7 +1348,7 @@ fn needs_ok(session: &Session, tool: &Tool, arguments: &Map<String, Value>) -> O
             let usual = match tool.name {
                 "save_flowjo_workspace" => Some("wsp"),
                 "export_layout" | "export_heat_map" => Some("png"),
-                "qfacs_blank_workbook" | "export_qfacs" => Some("xlsx"),
+                "qfacs_blank_workbook" | "export_qfacs" | "write_plate_list" => Some("xlsx"),
                 _ => None,
             };
             if let Some(usual) = usual.filter(|_| path.extension().is_none()) {

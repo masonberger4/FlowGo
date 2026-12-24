@@ -3,6 +3,7 @@ import { AssistantButton } from "./assistant/Assistant";
 import { useFlowJo } from "../state/flowjo";
 import { derivedStore } from "../state/derived";
 import { keywordsStore } from "../state/keywords";
+import { plateMapStore } from "../state/platemap";
 import { exportGatingMl, importGatingMl } from "../state/gatingml";
 import { newFromTemplate, saveTemplate } from "../state/templates";
 import { useAppState, useStore } from "../state/store";
@@ -56,6 +57,11 @@ export function TopBar() {
                 label: "Keywords…",
                 disabled: !workspace.open || working || focus === null,
                 run: () => keywordsStore(store).show(),
+              },
+              {
+                label: "Plate map…",
+                disabled: !workspace.open || working || workspace.samples === 0,
+                run: () => plateMapStore(store).show(),
               },
             ],
           },

@@ -966,6 +966,7 @@ name = "flowgo-app"
 version = "0.1.0"
 dependencies = [
  "calamine",
+ "encoding_rs",
  "flowgo-analysis",
  "flowgo-cache",
  "flowgo-cluster",
@@ -982,6 +983,7 @@ dependencies = [
  "flowgo-qfacs",
  "flowgo-table",
  "flowgo-wsp",
+ "rust_xlsxwriter",
  "serde",
  "serde_json",
  "sha2 0.10.9",

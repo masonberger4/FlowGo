@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PanelParameter, SampleRow } from "../src/engine/types";
 import { defaultAxes } from "../src/plot/axes";
-import { filterSamples, sortSamples, visibleRange, wellOrder } from "../src/ui/samples";
+import { filterSamples, labelLine, labelLines, sortSamples, visibleRange, wellOrder } from "../src/ui/samples";
 
 function sample(id: number, name: string, well: string | null, events: number, plate: string | null = null): SampleRow {
   return {
@@ -79,6 +79,21 @@ describe("the rows that exist for a long list", () => {
     expect(visibleRange(149_900, 300, 30, 5000)).toEqual({ first: 4988, last: 5000 });
     expect(visibleRange(0, 300, 30, 4)).toEqual({ first: 0, last: 4 });
     expect(visibleRange(900, 300, 30, 0)).toEqual({ first: 22, last: 22 });
+  });
+});
+
+describe("what a plate map says", () => {
+  const plain = { name: "a.fcs", well: "A1", plate: null } as SampleRow;
+  const held = { ...plain, labels: { "Cell line": "HeLa", Stain: "PE" } };
+
+  it("is written on one line or on several", () => {
+    expect(labelLine(plain)).toBe("");
+    expect(labelLine(held)).toBe("HeLa · PE");
+    expect(labelLines(held)).toEqual(["Cell line: HeLa", "Stain: PE"]);
+  });
+
+  it("is found by the filter", () => {
+    expect(filterSamples([plain, held], "hela a1")).toEqual([held]);
   });
 });
 

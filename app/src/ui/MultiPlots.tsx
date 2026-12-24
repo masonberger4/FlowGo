@@ -10,6 +10,7 @@ import { farText, useShares } from "../state/shares";
 import { type TileSize, useAppState, useStore } from "../state/store";
 import { findPath } from "../state/tree";
 import { formatPercent } from "./gateTree";
+import { labelLines } from "./samples";
 import { rowLetter } from "./heatmap/plate";
 
 /** Of a plot with its axes written out, and of one of the many on a plate, in CSS pixels. */
@@ -184,7 +185,7 @@ export function WellPlots({
       odd={odd.has(other.id)}
       caption={(place === undefined ? null : wellOf(other)) ?? other.name}
       detail={events}
-      title={[other.name, other.well, other.plate, share(other.id), why(other.id)].filter(Boolean).join(" · ")}
+      title={[other.name, other.well, other.plate, ...labelLines(other), share(other.id), why(other.id)].filter(Boolean).join(" · ")}
       current={other.id === sample.id}
       style={place === undefined ? undefined : { gridRow: place.row + 2, gridColumn: place.column + 2 }}
       onOpen={() => store.openSample(other.id)}

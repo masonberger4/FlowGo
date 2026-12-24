@@ -122,7 +122,7 @@ export function TableEditor() {
   const store = useStore();
   const tables = tablesStore(store);
   const state = useTablesState(tables);
-  const { workspace, busy } = useAppState();
+  const { workspace, busy, samples } = useAppState();
   const [draft, setDraft] = useState<Draft>(BLANK);
 
   // An undo or a redo changes the tables.
@@ -254,8 +254,14 @@ export function TableEditor() {
                       aria-label="Keyword name"
                       value={draft.keyword}
                       placeholder="$WELLID"
+                      list="table-keywords"
                       onChange={(event) => setDraft({ ...draft, keyword: event.target.value })}
                     />
+                    <datalist id="table-keywords">
+                      {[...new Set(samples.flatMap((sample) => Object.keys(sample.labels ?? {})))].map((name) => (
+                        <option key={name} value={name} />
+                      ))}
+                    </datalist>
                   </label>
                 ) : (
                   <>
