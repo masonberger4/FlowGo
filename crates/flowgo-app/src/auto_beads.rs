@@ -496,13 +496,10 @@ impl Session {
             Some((events, source)) => (Some(events), source),
             None => (None, self.source(sample, wanted)?),
         };
-        let parent: Option<&EventMask> =
-            match (held, &held_events) {
-                (Some(id), Some(events)) => Some(events.mask(id).ok_or_else(|| {
-                    AppError::not_found(format!("That population cannot be gated on {name}."))
-                })?),
-                _ => None,
-            };
+        let parent: Option<&EventMask> = match (held, &held_events) {
+            (Some(id), Some(events)) => Some(events.mask(id).ok_or_else(|| sample.not_shown(id.0))?),
+            _ => None,
+        };
         let step = scatter.map(|(x, y)| AutoStep::new(BEADS, x, y, AutoMethod::cells(Tightness::Usual)));
         let mut events = AutoSample {
             scales: &scales,

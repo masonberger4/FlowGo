@@ -557,11 +557,11 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
         marked.extend(stand);
         moved += changed;
         let tree = session.gate_tree(row.id)?;
-        if let Some(problem) = tree
-            .problem
-            .as_ref()
-            .or_else(|| tree.populations.iter().find_map(|p| p.problem.as_ref()))
-        {
+        if let Some(problem) = tree.problem.clone().or_else(|| {
+            tree.populations
+                .iter()
+                .find_map(|p| p.problem.as_ref().map(|why| format!("{}: {why}", p.name)))
+        }) {
             problems.push(json!({ "sample": row.id, "name": row.name, "problem": problem }));
         }
         let all: Vec<Vec<String>> = known.iter().map(|(_, path)| path.clone()).collect();

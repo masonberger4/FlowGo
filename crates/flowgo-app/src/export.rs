@@ -285,9 +285,10 @@ impl Session {
             }
             Some(id) => {
                 let (held, source) = self.evaluate(sample, extra)?;
-                let mask = held.mask(PopulationId(id)).cloned().ok_or_else(|| {
-                    AppError::not_found(format!("population {id} cannot be evaluated on it."))
-                })?;
+                let mask = held
+                    .mask(PopulationId(id))
+                    .cloned()
+                    .ok_or_else(|| sample.not_shown(id))?;
                 Ok((Some(mask), source.event_count()))
             }
         }

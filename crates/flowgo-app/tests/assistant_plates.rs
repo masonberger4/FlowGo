@@ -425,6 +425,31 @@ fn a_raw_plate_becomes_a_table_in_one_undoable_job() {
         json!({ "matrix": matrix["id"], "samples": first }),
     );
     assert_eq!(given["assigned"], 3);
+
+    // A gate on one of its results is named when the matrix goes again.
+    let parameters = p.tool("sample_parameters", json!({ "sample": first[0] }));
+    let unmixed = parameters["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|row| row["name"].as_str().filter(|name| name.starts_with("Comp-")))
+        .unwrap()
+        .to_owned();
+    p.tool(
+        "add_gate",
+        json!({ "sample": first[0], "name": "Bright", "gate": {
+            "type": "range", "x": p.at(first[0], &unmixed), "range": { "min": 1_000.0 }
+        } }),
+    );
+    p.tool("assign_compensation", json!({ "samples": [first[0]] }));
+    let shown = p.tool("plate_gates", json!({ "plate": "Plate_001", "limit": 50 }));
+    assert_eq!(shown["problems"].as_array().unwrap().len(), 1, "{shown}");
+    let problem = shown["problems"][0]["problem"].as_str().unwrap();
+    assert!(
+        problem.starts_with(&format!("Bright: This sample has no parameter named {unmixed}.")),
+        "{problem}"
+    );
+    assert!(problem.ends_with("and this sample has no matrix."), "{problem}");
     assert!(
         p.refused("assign_compensation", json!({ "matrix": matrix["id"] }))
             .contains("which samples")

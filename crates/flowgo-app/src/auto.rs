@@ -351,12 +351,7 @@ impl Session {
             None => (None, self.source(&sample, &[x, y])?),
         };
         let parent = match (arguments.parent, &held) {
-            (Some(id), Some(held)) => Some(held.mask(PopulationId(id)).ok_or_else(|| {
-                AppError::not_found(format!(
-                    "That population cannot be gated on {}.",
-                    sample.record.name
-                ))
-            })?),
+            (Some(id), Some(held)) => Some(held.mask(PopulationId(id)).ok_or_else(|| sample.not_shown(id))?),
             _ => None,
         };
         let step = AutoStep::new("", x, y, AutoMethod::contour_through(arguments.point));
