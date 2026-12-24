@@ -7,5 +7,6 @@
 - Open: no weighting other than the matrix's own weights. FlowJo has no per-cell removal to compare with.
 
 ## Lessons
+- Signatures per cell type were measured and not built. Private plates, 21 cell lines with two unstained wells each; the matrix kept the same stain rows, and only the autofluorescence rows changed: all lines' wells together, or the two wells of the line itself. On dye-only wells of the same line from seven other plates, the line's own rows made the main stain wider for 15 of 21 lines (median spread 2,436 against 2,082) and its median no closer to zero (698 against 589). With one well per line it was worse too. Unstained wells of every cell type in one matrix is the better advice.
 - Per-cell matching to one signature (AutoSpectral, bioRxiv 10.1101/2025.10.27.684855) did worse than matrix rows where autofluorescence is a mix of several components.
 - A search that stops at the first weak split missed a signature; splitting first and then merging found it.
