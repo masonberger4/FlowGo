@@ -93,9 +93,10 @@ test("the assistant's steps happen in the workspace, from the panel and from an 
   await expect(panel.getByText(`Bearer ${view.settings.token}`)).toBeVisible();
   // The skills, as files for an agent with a folder of its own.
   await expect(panel.getByRole("listitem").filter({ hasText: "Gate a plate" })).toBeVisible();
+  const skills = await panel.locator(".assistant-skills > li").count();
   page.once("dialog", (dialog) => void dialog.accept(folder));
   await panel.getByRole("button", { name: "Save skill files…" }).click();
-  await expect(page.getByText(/^Saved 5 skills in /)).toBeVisible();
+  await expect(page.getByText(`Saved ${skills} skills in `)).toBeVisible();
   await panel.getByRole("button", { name: "Settings" }).click();
 
   const before = await engine<{ revision: number }>(page, "workspace.state");
