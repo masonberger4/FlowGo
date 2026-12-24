@@ -197,3 +197,226 @@ fn every_cell_of_a_table_opens_to_its_math() {
         assert!(error.message.ends_with('.'), "{}", error.message);
     }
 }
+
+fn number(value: &Value) -> f64 {
+    value.as_str().unwrap().parse().unwrap()
+}
+
+/// The numbers of one column of a table of the math, by its title.
+fn column(math: &Value, title: &str, at: usize) -> Vec<f64> {
+    let table = table(math, title);
+    let rows = table["rows"].as_array().unwrap();
+    rows.iter().map(|row| number(&row["cells"][at])).collect()
+}
+
+fn table<'a>(math: &'a Value, title: &str) -> &'a Value {
+    let tables = math["tables"].as_array().unwrap();
+    tables
+        .iter()
+        .find(|table| table["title"] == title)
+        .unwrap_or_else(|| panic!("no table {title}"))
+}
+
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} is not {b}");
+}
+
+/// Gives a sample a compensation matrix of three detectors, or a spectral
+/// one of four with a row of autofluorescence. Its results are the
+/// parameters from 11 on.
+fn give_matrix(s: &Session, sample: u64, spectral: bool) {
+    let matrix = if spectral {
+        json!({
+            "name": "Panel", "spectral": true,
+            "detectors": ["FITC-A", "PerCP-Cy5-5-A", "AmCyan-A", "PE-Texas Red-A"],
+            "outputs": [
+                { "detector": "FITC-A", "label": "FITC", "name": "" },
+                { "detector": "PE-Texas Red-A", "label": "AF 594", "name": "" },
+                { "detector": "AmCyan-A", "label": "AF 1", "name": "" }
+            ],
+            "values": [1.0, 0.1, 0.2, 0.3, 0.02, 0.4, 0.0, 1.0, 0.6, 0.2, 1.0, 0.3]
+        })
+    } else {
+        json!({
+            "name": "Three", "spectral": false,
+            "detectors": ["FITC-A", "PerCP-Cy5-5-A", "AmCyan-A"],
+            "outputs": [
+                { "detector": "FITC-A", "label": "FITC", "name": "" },
+                { "detector": "PerCP-Cy5-5-A", "label": null, "name": "" },
+                { "detector": "AmCyan-A", "label": null, "name": "" }
+            ],
+            "values": [1.0, 0.1, 0.02, 0.05, 1.0, 0.0, 0.2, 0.03, 1.0]
+        })
+    };
+    let report = call(
+        s,
+        "comp.apply",
+        json!({ "matrix": matrix, "samples": [sample], "setup": { "controls": [] } }),
+    );
+    assert_eq!(report["assigned"], json!([sample]));
+}
+
+#[test]
+fn one_event_of_a_matrix_result_opens_to_its_math() {
+    let (s, samples, [_, live]) = workspace("events");
+    for spectral in [false, true] {
+        give_matrix(&s, samples[0], spectral);
+        for parameter in [11, 12, 13] {
+            // Without an event it is the one at the median.
+            let asked = json!({ "sample": samples[0], "population": live, "parameter": parameter });
+            let math = call(&s, "math.event", asked);
+            assert_eq!(math["place"], "Cells / Live · one.fcs");
+            let steps = math["steps"].as_array().unwrap();
+            assert_eq!(steps.last().unwrap()["result"], math["result"]);
+
+            // Redone from the numbers shown: the parts add up to the sum.
+            let detectors = "The detectors of this event";
+            let (values, coefficients) = (column(&math, detectors, 2), column(&math, detectors, 3));
+            let sum: f64 = values.iter().zip(&coefficients).map(|(v, c)| v * c).sum();
+            assert_eq!(sum, number(&steps[0]["result"]));
+            assert_eq!(f64::from(sum as f32), number(&math["result"]));
+            // The solve: 1 for its own signature.
+            let own = column(&math, detectors, 1);
+            near(own.iter().zip(&coefficients).map(|(s, c)| s * c).sum(), 1.0);
+
+            // Each row's amount is the sum its own math gives.
+            let light = math["tables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["title"].as_str().unwrap().starts_with("Where the light"))
+                .unwrap();
+            let mut opened = 0;
+            for row in light["rows"].as_array().unwrap() {
+                if row["open"].is_null() {
+                    assert_eq!(row["cells"][1], steps[0]["result"]);
+                    continue;
+                }
+                let other = call(&s, "math.event", row["open"]["args"].clone());
+                assert_eq!(other["steps"][0]["result"], row["cells"][1]);
+                assert_eq!(other["event"]["number"], math["event"]["number"]);
+                opened += 1;
+            }
+            assert_eq!(opened, 2);
+
+            let titles: Vec<&str> = math["tables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["title"].as_str().unwrap())
+                .collect();
+            assert_eq!(titles.contains(&"How close the fit comes"), spectral);
+            // Alexa Fluor 594 is a stain; AF 1 is the cells' own light.
+            let glow = spectral && parameter != 13;
+            assert_eq!(titles.contains(&"Autofluorescence taken out"), glow);
+            if glow {
+                let totals = &table(&math, "Autofluorescence taken out")["totals"];
+                near(number(&totals[2][3]), sum);
+                assert!(number(&totals[1][3]) != 0.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn statistics_of_a_matrix_result_open_to_an_event() {
+    let (s, samples, [_, live]) = workspace("examples");
+    give_matrix(&s, samples[0], true);
+    for stat in OF_A_PARAMETER {
+        let request = json!({ "sample": samples[0], "population": live, "stat": stat, "parameter": 11, "percentile": 33.0 });
+        let math = call(&s, "math.stat", request.clone());
+        let steps = math["steps"].as_array().unwrap();
+        assert_eq!(steps.last().unwrap()["result"], math["result"], "{stat}");
+        let events: Vec<&Value> = math["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|input| input["open"]["command"] == "math.event")
+            .collect();
+        let direct = !["robust_sd", "robust_cv", "mad", "mad_percent"].contains(&stat);
+        assert_eq!(!events.is_empty(), direct, "{stat}");
+        for input in events {
+            let opened = call(&s, "math.event", input["open"]["args"].clone());
+            assert_eq!(opened["result"], input["value"], "{stat}");
+        }
+        // A parameter of the file has no such math.
+        let mut raw = request;
+        raw["parameter"] = 6.into();
+        let raw = call(&s, "math.stat", raw);
+        assert!(!raw.to_string().contains("math.event"), "{stat}");
+    }
+}
+
+#[test]
+fn the_events_of_a_population_are_walked_through() {
+    let (s, samples, [_, live]) = workspace("walk");
+    give_matrix(&s, samples[0], false);
+    let ask = |population: Value, event: Value| json!({ "sample": samples[0], "population": population, "parameter": 11, "event": event });
+    let count = call(
+        &s,
+        "math.stat",
+        json!({ "sample": samples[0], "population": live, "stat": "count" }),
+    );
+    // Back to the first, then forward to the last: every event once.
+    let mut at = call(&s, "math.event", ask(json!(live), Value::Null));
+    while let Some(previous) = at["event"]["previous"].as_u64() {
+        at = call(&s, "math.event", ask(json!(live), json!(previous)));
+    }
+    let mut walked = 1;
+    while let Some(next) = at["event"]["next"].as_u64() {
+        at = call(&s, "math.event", ask(json!(live), json!(next)));
+        assert!(!at.to_string().contains("This event is not in"));
+        walked += 1;
+    }
+    assert_eq!(walked as f64, number(&count["result"]));
+
+    // Over all the events every one is next to the one before.
+    let all = call(&s, "math.event", ask(Value::Null, json!(1)));
+    assert_eq!(
+        all["event"],
+        json!({ "number": 1, "of": 11_585, "previous": null, "next": 2 })
+    );
+    let last = call(&s, "math.event", ask(Value::Null, json!(11_585)));
+    assert_eq!(last["event"]["next"], Value::Null);
+    // An event outside the population is shown and said to be outside.
+    let outside = (1..200)
+        .map(|event| call(&s, "math.event", ask(json!(live), json!(event))))
+        .find(|math| math.to_string().contains("This event is not in Live."));
+    assert!(outside.is_some());
+
+    for (parameter, event) in [(11, 0), (11, 11_586), (0, 1), (99, 1)] {
+        let bad = json!({ "sample": samples[0], "parameter": parameter, "event": event });
+        let error = dispatch(&s, "math.event", bad).unwrap_err();
+        assert!(error.message.ends_with('.'), "{}", error.message);
+    }
+}
+
+#[test]
+fn a_rescaled_cytometer_has_a_step_for_it() {
+    let (s, _, _) = workspace("rescaled");
+    let dir = std::env::temp_dir().join(format!("flowgo-math-rescaled-{}", std::process::id()));
+    let path = variant(&dir, "three.fcs", 4);
+    let mut bytes = fs::read(&path).unwrap();
+    let at = bytes.windows(5).position(|w| w == b"LSRII").unwrap();
+    bytes[at..at + 5].copy_from_slice(b"YETI ");
+    fs::write(&path, bytes).unwrap();
+    let sample = call(&s, "samples.add", json!({ "paths": [path] }))["added"][0]
+        .as_u64()
+        .unwrap();
+    give_matrix(&s, sample, false);
+    let math = call(&s, "math.event", json!({ "sample": sample, "parameter": 12 }));
+    let steps = math["steps"].as_array().unwrap();
+    assert!(
+        steps.last().unwrap()["math"]
+            .as_str()
+            .unwrap()
+            .ends_with("÷ 10000")
+    );
+    assert_eq!(steps.last().unwrap()["result"], math["result"]);
+    let median = call(
+        &s,
+        "math.stat",
+        json!({ "sample": sample, "stat": "median", "parameter": 12 }),
+    );
+    assert_eq!(median["result"], math["result"]);
+}

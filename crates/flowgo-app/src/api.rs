@@ -64,6 +64,7 @@
 //! | `stats.compute` | [`StatArgs`](crate::analysis::StatArgs) | [`StatReply`](crate::analysis::StatReply) |
 //! | `math.stat` | [`StatMathArgs`](crate::math::StatMathArgs) | [`Math`](crate::math::Math): the math behind one statistic |
 //! | `math.table` | [`TableMathArgs`](crate::math::TableMathArgs) | [`Math`](crate::math::Math): the math behind one cell of a table |
+//! | `math.event` | [`EventMathArgs`](crate::math::EventMathArgs) | [`Math`](crate::math::Math): the math behind one event's compensated or unmixed value |
 //! | `embed.run` | [`RunArgs`](crate::embed::RunArgs) | [`RunReport`](crate::embed::RunReport) |
 //! | `embed.list` | [`ListArgs`](crate::embed::ListArgs) | list of [`EmbedRow`](crate::embed::EmbedRow) |
 //! | `embed.remove` | [`EmbedArgs`](crate::embed::EmbedArgs) | [`GateReport`](crate::GateReport) |
@@ -243,6 +244,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "stats.compute" => json(session.statistics(&args(arguments)?)?),
         "math.stat" => json(session.statistic_math(&args(arguments)?)?),
         "math.table" => json(session.table_math(&args(arguments)?)?),
+        "math.event" => json(session.event_math(&args(arguments)?)?),
         "embed.run" => json(session.run_embedding(args(arguments)?)?),
         "embed.list" => json(session.embeddings(&args(arguments)?)?),
         "embed.remove" => json(session.remove_embedding(&args(arguments)?)?),

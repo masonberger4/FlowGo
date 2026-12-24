@@ -550,6 +550,9 @@ pub struct ScaleRow {
     /// True when the scale is stored for this sample, false when it is
     /// FlowGo's default for the parameter.
     pub stored: bool,
+    /// True for a compensated or unmixed parameter: a result of the
+    /// sample's matrix.
+    pub from_matrix: bool,
 }
 
 /// One statistic the interface asks for.

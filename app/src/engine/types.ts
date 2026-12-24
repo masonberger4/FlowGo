@@ -280,6 +280,8 @@ export interface ScaleRow {
   label?: string;
   scale: ScaleSpec;
   stored: boolean;
+  /** True for a compensated or unmixed parameter. */
+  from_matrix?: boolean;
 }
 
 export type StatName =
