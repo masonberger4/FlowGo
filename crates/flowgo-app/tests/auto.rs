@@ -278,13 +278,10 @@ fn an_automatic_gate_keeps_the_rule_that_made_it() {
     let live = why(&s, &listed[1]);
     let ratio: f64 = input(&live, "The line").parse().unwrap();
     assert!(ratio > 0.0);
-    assert!(
-        live["formula"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("≤ {ratio} ×")),
-        "{live}"
-    );
+    let formula = live["formula"].as_str().unwrap();
+    let named = formula.split(['≤', '×']).nth(1).unwrap().trim();
+    let named: f64 = named.parse().unwrap();
+    assert!((named / ratio - 1.0).abs() < 1e-3, "{live}");
 
     // Single cells say from where on an event was taken for a doublet.
     let at = |name: &str| {

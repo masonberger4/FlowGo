@@ -153,7 +153,6 @@ test("gates every sample of the plate with gates of its own, as one step", async
   const why = page.getByRole("dialog", { name: "The math" });
   await expect(why).toContainText("not stretched to take in doublets");
   await expect(why).toContainText("The 3 samples gated together settled which cluster to outline.");
-  await page.screenshot({ path: "/tmp/shot/why.png" });
   await why.getByRole("button", { name: "Close the math" }).click();
   // Each sample has an outline of its own.
   expect(new Set(outlines).size).toBe(3);
