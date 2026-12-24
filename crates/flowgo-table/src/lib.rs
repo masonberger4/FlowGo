@@ -91,7 +91,7 @@
 //!   half a million, and the cell of a sample that lacks the population.
 //! * FlowJo's CSV export. See [`CsvSink`].
 //!
-//! Formula columns are not implemented.
+//! Formula columns are in [`formula`], from FlowJo's documentation only.
 
 mod csv;
 mod definition;
@@ -106,7 +106,10 @@ mod xlsx;
 
 pub use csv::{CsvFile, CsvSink};
 pub use definition::{ColumnDefinition, ColumnValue, StatisticKind, TableDefinition, ValueKind};
-pub use engine::{SampleInput, TableOptions, TableRun, Value, no_keywords, sample_values};
+pub use engine::{
+    SampleInput, SummaryWork, TableOptions, TableRun, Value, explain_summary, no_keywords, sample_values,
+    written,
+};
 pub use error::TableError;
 pub use format::{Cell, LARGE, NumberStyle, flowjo_number};
 pub use long::LongSink;

@@ -16,7 +16,9 @@ use flowgo_cache::SourceId;
 use flowgo_comp::Unmixer;
 use flowgo_fcs::FcsFile;
 use flowgo_fcs::scale::flowjo_rescale;
-use flowgo_gate::{EventSource, Gate, Interval, ParameterId, PopulationId, Rule, Scale, StatRequest};
+use flowgo_gate::{
+    EventSource, Gate, Interval, ParameterId, PopulationId, Rule, Scale, Scales, StatRequest, StatWork,
+};
 use flowgo_journal::{Command, Step};
 use serde::{Deserialize, Serialize};
 
@@ -1326,6 +1328,36 @@ impl Session {
         Ok(frame)
     }
 
+    /// The scales of a sample with one for each of these parameters: some
+    /// statistics are taken on the parameter's scale.
+    fn statistic_scales(&self, sample: &Sampled, parameters: &[ParameterId]) -> Result<Scales, AppError> {
+        let mut scales = sample.resolved.scales.clone();
+        for parameter in parameters {
+            if scales.get(*parameter).is_none() {
+                scales.set(*parameter, self.built(self.default_spec(sample, *parameter))?);
+            }
+        }
+        Ok(scales)
+    }
+
+    /// One statistic of a sample with the numbers behind it, computed over
+    /// the same events and scales as [`Session::statistics`].
+    pub(crate) fn statistic_work(
+        &self,
+        sample: &Sampled,
+        spec: &StatSpec,
+    ) -> Result<(StatRequest, StatWork), AppError> {
+        let request = spec.request()?;
+        let parameters: Vec<ParameterId> = spec.parameter.into_iter().collect();
+        for parameter in &parameters {
+            sample.check(*parameter)?;
+        }
+        let scales = self.statistic_scales(sample, &parameters)?;
+        let (held, mut source) = self.evaluate(sample, &parameters)?;
+        let work = held.work(&sample.resolved.tree, &scales, &mut source, request)?;
+        Ok((request, work))
+    }
+
     /// Statistics of populations of a sample, in request order.
     pub fn statistics(&self, arguments: &StatArgs) -> Result<StatReply, AppError> {
         let sample = self.sampled(arguments.sample)?;
@@ -1340,13 +1372,7 @@ impl Session {
                 }
             }
         }
-        // Some statistics are taken on the parameter's scale.
-        let mut scales = sample.resolved.scales.clone();
-        for parameter in &parameters {
-            if scales.get(*parameter).is_none() {
-                scales.set(*parameter, self.built(self.default_spec(&sample, *parameter))?);
-            }
-        }
+        let scales = self.statistic_scales(&sample, &parameters)?;
         let (held, mut source) = self.evaluate(&sample, &parameters)?;
         let values = held.statistics(&sample.resolved.tree, &scales, &mut source, &requests)?;
         Ok(StatReply {

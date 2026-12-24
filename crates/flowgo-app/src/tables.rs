@@ -629,6 +629,49 @@ impl Problems {
     }
 }
 
+impl ColumnRecord {
+    /// What a statistic column asks of a sample, or why the sample has
+    /// nothing for it, as a sentence. `None` for any other column.
+    pub(crate) fn request(&self, sample: &Sampled) -> Result<Option<StatSpec>, String> {
+        let ColumnSpec::Statistic {
+            path,
+            stat,
+            parameter,
+            percentile,
+            of,
+        } = &self.value
+        else {
+            return Ok(None);
+        };
+        let name = &sample.record.name;
+        let population = population_at(sample, path)
+            .ok_or_else(|| format!("{name} has no population {}.", path.join(" / ")))?;
+        // FlowJo names a parameter "FL1-A :: CD3", its short name and its
+        // label.
+        let position = |short: &String| {
+            sample
+                .position(short)
+                .or_else(|| sample.position(short.split(" :: ").next().unwrap_or(short)))
+                .ok_or_else(|| format!("{name} has no parameter {short}."))
+        };
+        let parameter = parameter.as_ref().map(position).transpose()?;
+        let ancestor = |ancestor: &String| {
+            path.iter()
+                .rposition(|n| n == ancestor)
+                .and_then(|at| population_at(sample, &path[..=at]).flatten())
+                .ok_or_else(|| format!("{name} has no ancestor {ancestor} of {}.", path.join(" / ")))
+        };
+        let of = of.as_ref().map(ancestor).transpose()?;
+        Ok(Some(StatSpec {
+            population,
+            stat: stat.clone(),
+            parameter,
+            percentile: *percentile,
+            of,
+        }))
+    }
+}
+
 /// A population's id in a sample, by its path of names.
 fn population_at(sample: &Sampled, path: &[String]) -> Option<Option<u64>> {
     let mut population = None;
@@ -795,58 +838,14 @@ impl Session {
                         values[at] = Value::Text(value);
                     }
                 }
-                ColumnSpec::Statistic {
-                    path,
-                    stat,
-                    parameter,
-                    percentile,
-                    of,
-                } => {
-                    let Some(population) = population_at(&sample, path) else {
-                        problems.add(format!("{name} has no population {}.", path.join(" / ")));
-                        continue;
-                    };
-                    let parameter = match parameter {
-                        // FlowJo names a parameter "FL1-A :: CD3", its short
-                        // name and its label.
-                        Some(short) => match sample
-                            .position(short)
-                            .or_else(|| sample.position(short.split(" :: ").next().unwrap_or(short)))
-                        {
-                            Some(position) => Some(position),
-                            None => {
-                                problems.add(format!("{name} has no parameter {short}."));
-                                continue;
-                            }
-                        },
-                        None => None,
-                    };
-                    let of = match of {
-                        Some(ancestor) => {
-                            let found = path
-                                .iter()
-                                .rposition(|n| n == ancestor)
-                                .and_then(|at| population_at(&sample, &path[..=at]).flatten());
-                            if found.is_none() {
-                                problems.add(format!(
-                                    "{name} has no ancestor {ancestor} of {}.",
-                                    path.join(" / ")
-                                ));
-                                continue;
-                            }
-                            found
-                        }
-                        None => None,
-                    };
-                    requests.push(StatSpec {
-                        population,
-                        stat: stat.clone(),
-                        parameter,
-                        percentile: *percentile,
-                        of,
-                    });
-                    places.push(at);
-                }
+                ColumnSpec::Statistic { .. } => match column.request(&sample) {
+                    Ok(Some(request)) => {
+                        requests.push(request);
+                        places.push(at);
+                    }
+                    Ok(None) => {}
+                    Err(problem) => problems.add(problem),
+                },
             }
         }
         if !requests.is_empty() {
@@ -862,6 +861,25 @@ impl Session {
             }
         }
         (name, values)
+    }
+
+    /// The table and the samples whose rows a preview shows.
+    pub(crate) fn preview_rows(&self, arguments: &RunTable) -> Result<(TableRecord, Vec<u64>), AppError> {
+        let (table, mut samples) = self.table_and_samples(arguments)?;
+        samples.truncate(PREVIEW_ROWS);
+        Ok((table, samples))
+    }
+
+    /// The names of these samples and their values for every column, hidden
+    /// ones included and formulas left empty: what a table's formulas are
+    /// computed from.
+    pub(crate) fn full_rows(&self, table: &TableRecord, samples: &[u64]) -> (Vec<String>, Vec<Vec<Value>>) {
+        let columns: Vec<&ColumnRecord> = table.columns.iter().collect();
+        let mut problems = Problems::default();
+        samples
+            .iter()
+            .map(|id| self.table_row(*id, &columns, true, &mut problems))
+            .unzip()
     }
 
     /// Computes a table over a group's samples, for the editor's preview.

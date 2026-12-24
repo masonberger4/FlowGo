@@ -505,6 +505,12 @@
   color: var(--text-faint);
 }
 
+.stats-math-hint {
+  margin: -4px 12px 8px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
 .stats-bar {
   display: flex;
   align-items: center;

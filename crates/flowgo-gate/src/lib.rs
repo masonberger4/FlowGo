@@ -133,6 +133,7 @@ mod source;
 mod stats;
 mod transform;
 mod tree;
+mod work;
 
 pub use auto::{
     AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, OWN_FIT_EVENTS, Placement, Side, auto_gate,
@@ -145,9 +146,10 @@ pub use grid::in_flowjo_polygon;
 pub use mask::EventMask;
 pub use scale::{BIEX_CHANNELS, BiexSettings, BiexTable, FLOWJO_RESOLUTION, MAX_RESOLUTION, Scale};
 pub use source::{Columns, EventSource};
-pub use stats::{StatOptions, StatRequest, Statistic, flowjo_stored_value};
+pub use stats::{Ranked, StatOptions, StatRequest, Statistic, flowjo_stored_value};
 pub use transform::{
     ArcsinhScale, ArcsinhSettings, Hyperlog, HyperlogSettings, LogScale, LogSettings, Logicle,
     LogicleSettings,
 };
 pub use tree::{CHUNK_EVENTS, Evaluation, GatingTree, Population, PopulationId, Rule, Update};
+pub use work::{ChannelMean, Fullest, Moments, StatWork, Work};

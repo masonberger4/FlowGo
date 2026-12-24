@@ -233,6 +233,24 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "show_math",
+            command: "math.stat",
+            description: "The math behind one statistic: its formula, the values that went in and each step to the result, in full. Takes one statistic the way compute_stats does. Use it to explain a number; never work the steps out yourself.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({
+                    "sample": sample(),
+                    "population": id("The population's id from gating_tree; leave out for all events."),
+                    "stat": text("The statistic, one of those of compute_stats."),
+                    "parameter": id("The parameter's position, for a statistic of a parameter."),
+                    "percentile": { "type": "number", "description": "0 to 100, for percentile." },
+                    "of": id("The other population, for freq_of.")
+                }),
+                &["sample", "stat"],
+            ),
+        },
+        Tool {
             name: "axis_scales",
             command: "scales.list",
             description: "The axis scale of each of a sample's parameters.",

@@ -93,7 +93,7 @@ pub enum Statistic {
 }
 
 impl Statistic {
-    fn parameter(&self) -> Option<ParameterId> {
+    pub(crate) fn parameter(&self) -> Option<ParameterId> {
         use Statistic::*;
         match *self {
             Count | FreqOfParent | FreqOfGrandparent | FreqOfTotal | FreqOf(_) => None,
@@ -201,16 +201,7 @@ impl Evaluation {
         requests: &[StatRequest],
         options: StatOptions,
     ) -> Result<Vec<Option<f64>>, GateError> {
-        if self.ids.len() != tree.len()
-            || tree
-                .populations()
-                .iter()
-                .zip(&self.ids)
-                .any(|(p, id)| p.id != *id)
-            || source.event_count() != self.events as u64
-        {
-            return Err(GateError::StaleEvaluation);
-        }
+        self.check(tree, source)?;
         let position = |id: PopulationId| tree.position(id).ok_or(GateError::UnknownPopulation(id));
         let parent_of = |at: usize| -> Result<Option<usize>, GateError> {
             tree.populations()[at].parent.map(position).transpose()
@@ -288,32 +279,7 @@ impl Evaluation {
                 }
             }
 
-            let mut start = 0;
-            while start < self.events {
-                let len = (self.events - start).min(CHUNK_EVENTS);
-                let values = &mut values[..len];
-                let first_word = start / 64;
-                for (parameter, users) in &by_parameter {
-                    source
-                        .read(*parameter, start as u64, values)
-                        .map_err(GateError::Source)?;
-                    for g in users {
-                        let group = &mut groups[*g];
-                        for w in 0..len.div_ceil(64) {
-                            let mut left = match group.population {
-                                Some(at) => self.masks[at].words()[first_word + w],
-                                None => full_word(first_word + w, self.events),
-                            };
-                            while left != 0 {
-                                let bit = left.trailing_zeros() as usize;
-                                left &= left - 1;
-                                group.add(values[w * 64 + bit]);
-                            }
-                        }
-                    }
-                }
-                start += len;
-            }
+            self.feed(source, &by_parameter, &mut groups, &mut values)?;
 
             for (r, g) in &pending {
                 let group = &mut groups[*g];
@@ -355,50 +321,108 @@ impl Evaluation {
         }
         Ok(results)
     }
+
+    /// Refuses a tree or a source other than the ones evaluated.
+    pub(crate) fn check<S: EventSource + ?Sized>(
+        &self,
+        tree: &GatingTree,
+        source: &S,
+    ) -> Result<(), GateError> {
+        let same = self.ids.len() == tree.len()
+            && tree
+                .populations()
+                .iter()
+                .zip(&self.ids)
+                .all(|(p, id)| p.id == *id)
+            && source.event_count() == self.events as u64;
+        same.then_some(()).ok_or(GateError::StaleEvaluation)
+    }
+
+    /// One pass over the sample: hands every event of each group's
+    /// population to the group. `by_parameter` lists the groups to feed by
+    /// the parameter they read, and `values` holds one chunk of events.
+    pub(crate) fn feed<S: EventSource + ?Sized>(
+        &self,
+        source: &mut S,
+        by_parameter: &BTreeMap<ParameterId, Vec<usize>>,
+        groups: &mut [Group],
+        values: &mut [f64],
+    ) -> Result<(), GateError> {
+        let mut start = 0;
+        while start < self.events {
+            let len = (self.events - start).min(CHUNK_EVENTS);
+            let values = &mut values[..len];
+            let first_word = start / 64;
+            for (parameter, users) in by_parameter {
+                source
+                    .read(*parameter, start as u64, values)
+                    .map_err(GateError::Source)?;
+                for g in users {
+                    let group = &mut groups[*g];
+                    for w in 0..len.div_ceil(64) {
+                        let mut left = match group.population {
+                            Some(at) => self.masks[at].words()[first_word + w],
+                            None => full_word(first_word + w, self.events),
+                        };
+                        while left != 0 {
+                            let bit = left.trailing_zeros() as usize;
+                            left &= left - 1;
+                            group.add(values[w * 64 + bit]);
+                        }
+                    }
+                }
+            }
+            start += len;
+        }
+        Ok(())
+    }
 }
 
 /// Everything asked about one parameter of one population.
-struct Group {
+pub(crate) struct Group {
     population: Option<usize>,
     parameter: ParameterId,
     /// Events in the population.
     members: u64,
+    /// Values that are not numbers, which every statistic leaves out.
+    pub(crate) left_out: u64,
 
     // What to accumulate.
-    moments: bool,
+    pub(crate) moments: bool,
     logs: bool,
-    channels: Option<Arc<BiexTable>>,
-    histogram: Option<(Binner, Vec<u64>)>,
-    ordered: bool,
+    pub(crate) channels: Option<Arc<BiexTable>>,
+    pub(crate) histogram: Option<(Binner, Vec<u64>)>,
+    pub(crate) ordered: bool,
     ordered_pass: usize,
 
     // What the current pass does.
-    streaming: bool,
-    collecting: bool,
+    pub(crate) streaming: bool,
+    pub(crate) collecting: bool,
 
     // Welford's running mean and sum of squared deviations.
-    n: u64,
-    mean: f64,
-    squares: f64,
+    pub(crate) n: u64,
+    pub(crate) mean: f64,
+    pub(crate) squares: f64,
     // For the textbook geometric mean.
-    positive: u64,
-    log_sum: f64,
+    pub(crate) positive: u64,
+    pub(crate) log_sum: f64,
     // For FlowJo's geometric mean on a biexponential scale.
-    channel_n: u64,
-    channel_sum: u64,
+    pub(crate) channel_n: u64,
+    pub(crate) channel_sum: u64,
     // For percentiles.
-    sorted: Vec<f64>,
+    pub(crate) sorted: Vec<f64>,
     is_sorted: bool,
     /// The median absolute deviation and the median, once computed.
     deviations: Option<Option<(f64, f64)>>,
 }
 
 impl Group {
-    fn new(population: Option<usize>, parameter: ParameterId, members: u64) -> Group {
+    pub(crate) fn new(population: Option<usize>, parameter: ParameterId, members: u64) -> Group {
         Group {
             population,
             parameter,
             members,
+            left_out: 0,
             moments: false,
             logs: false,
             channels: None,
@@ -421,7 +445,7 @@ impl Group {
     }
 
     /// Notes what a statistic needs accumulated.
-    fn need(&mut self, statistic: Statistic, scales: &Scales) -> Result<(), GateError> {
+    pub(crate) fn need(&mut self, statistic: Statistic, scales: &Scales) -> Result<(), GateError> {
         match statistic {
             Statistic::Mean(_) | Statistic::Sd(_) | Statistic::Cv(_) => self.moments = true,
             Statistic::GeometricMean(parameter) => match scales.get(parameter) {
@@ -440,13 +464,14 @@ impl Group {
         Ok(())
     }
 
-    fn streams(&self) -> bool {
+    pub(crate) fn streams(&self) -> bool {
         self.moments || self.logs || self.channels.is_some() || self.histogram.is_some()
     }
 
     #[inline]
     fn add(&mut self, value: f64) {
         if value.is_nan() {
+            self.left_out += 1;
             return;
         }
         if self.streaming {
@@ -476,7 +501,7 @@ impl Group {
         }
     }
 
-    fn streamed_statistic(&self, statistic: Statistic) -> Option<f64> {
+    pub(crate) fn streamed_statistic(&self, statistic: Statistic) -> Option<f64> {
         let sd = || (self.n > 1).then(|| (self.squares / (self.n - 1) as f64).sqrt());
         match statistic {
             Statistic::Mean(_) => (self.n > 0).then_some(self.mean),
@@ -498,7 +523,7 @@ impl Group {
         }
     }
 
-    fn sort(&mut self) {
+    pub(crate) fn sort(&mut self) {
         if !self.is_sorted {
             self.sorted.sort_unstable_by(f64::total_cmp);
             self.is_sorted = true;
@@ -507,7 +532,7 @@ impl Group {
 
     /// A statistic read off the sorted values. Not the absolute deviations,
     /// which reorder them.
-    fn ordered_statistic(&self, statistic: Statistic) -> Option<f64> {
+    pub(crate) fn ordered_statistic(&self, statistic: Statistic) -> Option<f64> {
         let values = &self.sorted;
         match statistic {
             Statistic::Median(_) => percentile(values, 50.0),
@@ -523,7 +548,7 @@ impl Group {
 
     /// The median absolute deviation and the median. Computed once: it
     /// replaces the sorted values with their distances from the median.
-    fn median_abs_dev(&mut self) -> Option<(f64, f64)> {
+    pub(crate) fn median_abs_dev(&mut self) -> Option<(f64, f64)> {
         if let Some(known) = self.deviations {
             return known;
         }
@@ -620,25 +645,60 @@ pub fn flowjo_stored_value(value: f32) -> f64 {
     f64::copysign(stored, f64::from(value))
 }
 
+/// A percentile read off values in order, with what it was read from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ranked {
+    /// The percentage of the way through the values, 0 to 100.
+    pub percent: f64,
+    /// How many values there are.
+    pub events: u64,
+    /// The place in the order, counted from 0: `(events - 1) * percent /
+    /// 100`. It usually falls between two values.
+    pub rank: f64,
+    /// The value at the place rounded down.
+    pub low: f64,
+    /// The value after it, or the same value at the very end.
+    pub high: f64,
+    /// `low + (rank - floor(rank)) * (high - low)`.
+    pub value: f64,
+}
+
 /// The value at a percentage of the way through sorted values, interpolated
 /// between the two nearest.
-fn percentile(sorted: &[f64], percent: f64) -> Option<f64> {
+pub(crate) fn ranked(sorted: &[f64], percent: f64) -> Option<Ranked> {
     if sorted.is_empty() || !(0.0..=100.0).contains(&percent) {
         return None;
     }
     let rank = (sorted.len() - 1) as f64 * percent / 100.0;
     let below = rank.floor() as usize;
-    let lo = sorted[below];
-    Some(match sorted.get(below + 1) {
-        Some(hi) => lo + (rank - below as f64) * (hi - lo),
-        None => lo,
+    let low = sorted[below];
+    let (high, value) = match sorted.get(below + 1) {
+        Some(high) => (*high, low + (rank - below as f64) * (high - low)),
+        None => (low, low),
+    };
+    Some(Ranked {
+        percent,
+        events: sorted.len() as u64,
+        rank,
+        low,
+        high,
+        value,
     })
 }
+
+fn percentile(sorted: &[f64], percent: f64) -> Option<f64> {
+    ranked(sorted, percent).map(|at| at.value)
+}
+
+/// The percentiles one standard deviation either side of the median of a
+/// normal distribution.
+pub(crate) const ROBUST_LOW: f64 = 15.87;
+pub(crate) const ROBUST_HIGH: f64 = 84.13;
 
 /// Half the distance between the percentiles one standard deviation either
 /// side of the median of a normal distribution.
 fn robust_sd(sorted: &[f64]) -> Option<f64> {
-    Some((percentile(sorted, 84.13)? - percentile(sorted, 15.87)?) / 2.0)
+    Some((percentile(sorted, ROBUST_HIGH)? - percentile(sorted, ROBUST_LOW)?) / 2.0)
 }
 
 #[cfg(test)]

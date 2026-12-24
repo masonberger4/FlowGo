@@ -42,6 +42,7 @@ const STEP_NAMES: Record<string, string> = {
   sample_keywords: "Read keywords",
   gating_tree: "Read the gating tree",
   compute_stats: "Computed statistics",
+  show_math: "Looked at the math of a statistic",
   axis_scales: "Read axis scales",
   list_groups: "Listed groups",
   list_tables: "Listed tables",

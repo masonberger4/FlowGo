@@ -16,6 +16,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `gating-engine.md`: the gate and statistics crate
 - `flowjo-gate-rule.md`: which events FlowJo counts in a polygon; read before changing gating or counts
 - `flowjo-geomean-rule.md`: geometric mean
+- `show-math.md`: the math behind a statistic, and the pattern for other numbers
 - `flowjo-gate-docs.md`: other statistics and gate types, from documentation
 - `axis-transforms.md`, `flowjo-transforms.md`: axis scales
 - `gating-analysis.md`: gating through the cache

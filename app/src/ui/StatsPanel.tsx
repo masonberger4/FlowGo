@@ -1,6 +1,7 @@
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import "../styles/panels.css";
-import { errorMessage, type ScaleRow } from "../engine/types";
+import { errorMessage, type ScaleRow, type StatName } from "../engine/types";
+import type { MathRequest } from "../state/math";
 import { useAppState, useStore } from "../state/store";
 import { formatCount, formatPercent, pathLabel } from "./gateTree";
 import { ChevronIcon, CloseIcon, SearchIcon, WarningIcon } from "./icons";
@@ -18,6 +19,7 @@ import {
   toggleParameter,
 } from "./statistics";
 import { useEscape } from "./keys";
+import { MathNumber } from "./math/MathNumber";
 
 const STORED = "flowgo.statistics.parameters";
 
@@ -118,6 +120,10 @@ export function StatsPanel() {
   const parent = population === null ? null : (populations.find((row) => row.id === population.parent) ?? null);
   const grandparent = parent === null ? null : (populations.find((row) => row.id === parent.parent) ?? null);
 
+  /** Opens the math of one number shown, once the numbers are those of the population picked. */
+  const math = (stat: StatName, parameter?: number): MathRequest | null =>
+    fresh ? { command: "math.stat", args: { sample: focus, population: picked, stat, parameter } } : null;
+
   const copy = () => {
     if (statistics === null || !fresh || sample === null) return;
     const text = statisticsText(sample.name, path, statistics, rows ?? []);
@@ -169,7 +175,7 @@ export function StatsPanel() {
           <div className="stat-summary">
             <div className="stat-count">
               <span className="stat-count-value" data-stat="count">
-                {formatCount(statistics?.count)}
+                <MathNumber request={math("count")}>{formatCount(statistics?.count)}</MathNumber>
               </span>
               <span className="stat-of">events</span>
             </div>
@@ -179,16 +185,25 @@ export function StatsPanel() {
                 label="Of parent"
                 of={population === null ? "" : (parent?.name ?? "All events")}
                 percent={statistics?.ofParent ?? null}
+                math={math("freq_parent")}
               />
               <Share
                 stat="freq_grandparent"
                 label="Of grandparent"
                 of={parent === null ? "" : (grandparent?.name ?? "All events")}
                 percent={statistics?.ofGrandparent ?? null}
+                math={math("freq_grandparent")}
               />
-              <Share stat="freq_total" label="Of total" of="" percent={statistics?.ofTotal ?? null} />
+              <Share
+                stat="freq_total"
+                label="Of total"
+                of=""
+                percent={statistics?.ofTotal ?? null}
+                math={math("freq_total")}
+              />
             </dl>
           </div>
+          <p className="stats-math-hint">Click a number to see its math.</p>
 
           <div className="stats-bar">
             <h3>Parameters</h3>
@@ -228,8 +243,10 @@ export function StatsPanel() {
                           <div key={stat.stat} className="stat-cell">
                             <dt title={stat.name}>{stat.label}</dt>
                             <dd data-stat={stat.stat} title={value === null ? undefined : String(value)}>
-                              {stat.percent ? formatPercent(value) : formatStat(value)}
-                              {stat.percent && value !== null && <span className="unit">%</span>}
+                              <MathNumber request={math(stat.stat, parameter.index)}>
+                                {stat.percent ? formatPercent(value) : formatStat(value)}
+                                {stat.percent && value !== null && <span className="unit">%</span>}
+                              </MathNumber>
                             </dd>
                           </div>
                         );
@@ -247,7 +264,19 @@ export function StatsPanel() {
 }
 
 /** One frequency of the population: what it is a share of, the percentage, and a bar. */
-function Share({ stat, label, of, percent }: { stat: string; label: string; of: string; percent: number | null }) {
+function Share({
+  stat,
+  label,
+  of,
+  percent,
+  math,
+}: {
+  stat: string;
+  label: string;
+  of: string;
+  percent: number | null;
+  math: MathRequest | null;
+}) {
   return (
     <div className="stat-share">
       <dt>
@@ -259,8 +288,10 @@ function Share({ stat, label, of, percent }: { stat: string; label: string; of: 
         )}
       </dt>
       <dd data-stat={stat} title={percent === null ? undefined : String(percent)}>
-        {formatPercent(percent)}
-        {percent !== null && <span className="unit">%</span>}
+        <MathNumber request={math}>
+          {formatPercent(percent)}
+          {percent !== null && <span className="unit">%</span>}
+        </MathNumber>
       </dd>
       <span className="share-track">
         <span className="share" style={{ width: `${Math.max(0, Math.min(100, percent ?? 0))}%` }} />
