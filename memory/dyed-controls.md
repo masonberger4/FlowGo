@@ -21,4 +21,3 @@
 - "Shows only the dye" needs cosine 0.97 with the dye's colour. On some plates the dim wells fall short and are only left out as "another shape"; the row was still right because the bright wells agree once the glow is out. A largest group of such wells could still win.
 - A stain with no bright well at all is not helped: a control from another plate is the way out.
 - Not built: dye-only wells as the unstained events for stained wells that carry the dye, which would keep the dye out of the row itself.
-- Not built: a check on the samples for light no row explains (see unmix-plate.md).

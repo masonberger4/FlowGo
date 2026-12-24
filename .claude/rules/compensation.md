@@ -19,3 +19,4 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `unmix-plate.md`: grading and pooling controls, unmixing a plate in one step, control maps
 - `dim-stain.md`: a live/dead dye or other dim stain every cell carries
 - `dyed-controls.md`: stain controls that also carry the dye, agreement beyond the glow, two stains of one colour
+- `unexplained-light.md`: the check of a plate's samples for light no row explains, such as a dye without a control

@@ -69,6 +69,7 @@ use std::fmt;
 use flowgo_cache::{Column, EventCache, SourceId};
 use flowgo_fcs::{FcsFile, ReadAt};
 
+use crate::autofluor::UnstainedEvents;
 use crate::controls::{self, Autofluorescence, BuildOptions, StainControl};
 use crate::error::CompError;
 use crate::mask::EventMask;
@@ -904,6 +905,82 @@ fn scatter_gate(x: &[f64], y: &[f64], usable: &EventMask, coverage: f64) -> Even
         inside = Some(now);
     }
     inside.unwrap_or(keep)
+}
+
+/// The most events of a sample that [`cells_of`] reads.
+const LOOKED_AT: u64 = 20_000;
+/// The pieces it reads them in, spread evenly over the file.
+const PIECES: u64 = 20;
+/// The most cells it keeps.
+const CELLS: usize = 5_000;
+
+/// Cells of a sample, for a look at its light: events from all over the
+/// file, without those off scale and those outside the main population on
+/// scatter, as [`analyze`] leaves them out of a control. Of a large file
+/// only a part is read.
+///
+/// `detectors` names the detectors whose values are wanted.
+pub fn cells_of<S: ReadAt>(file: &FcsFile<S>, detectors: &[String]) -> Result<UnstainedEvents, CompError> {
+    let channels = Channels::of(file);
+    let position = |name: &String| {
+        file.parameters()
+            .iter()
+            .position(|p| p.name == *name)
+            .ok_or_else(|| CompError::Mismatch(format!("the file has no detector {name:?}")))
+    };
+    let mut wanted: Vec<usize> = detectors.iter().map(position).collect::<Result<_, _>>()?;
+    wanted.extend(channels.scatter.iter().flatten());
+    wanted.extend(channels.saturated);
+
+    let total = file.event_count();
+    let pieces = if total <= LOOKED_AT { 1 } else { PIECES };
+    let length = total.min(LOOKED_AT) / pieces;
+    let mut columns: Vec<Vec<f64>> = vec![Vec::new(); wanted.len()];
+    for piece in 0..pieces {
+        let start = total / pieces * piece;
+        let mut reader = file.events_in(start..start + length, length.max(1) as usize)?;
+        while let Some(block) = reader.next_block()? {
+            for (column, at) in columns.iter_mut().zip(&wanted) {
+                block.column(*at, column)?;
+            }
+        }
+    }
+
+    let flag = channels.saturated.and_then(|_| columns.pop());
+    let scatter = channels.scatter.and_then(|_| {
+        let side = columns.pop();
+        columns.pop().zip(side)
+    });
+    let ranges: Vec<f64> = wanted[..columns.len()]
+        .iter()
+        .map(|at| file.parameters().get(*at).map_or(0.0, |p| p.range))
+        .collect();
+    let read = columns.first().map_or(0, Vec::len);
+    let usable = EventMask::from_fn(read as u64, |event| {
+        let event = event as usize;
+        flag.as_ref().is_none_or(|flag| flag[event] == 0.0)
+            && columns
+                .iter()
+                .zip(&ranges)
+                .all(|(column, range)| *range <= 1.0 || column[event] < range - 1.0)
+    });
+    let kept = match &scatter {
+        Some((forward, side)) => {
+            scatter_gate(forward, side, &usable, AutoOptions::default().scatter_coverage)
+        }
+        None => usable,
+    };
+    let cells: Vec<Vec<f64>> = columns
+        .iter()
+        .map(|column| {
+            let mut cells = Vec::with_capacity(kept.count() as usize);
+            selected(&kept, |event| cells.push(column[event]));
+            cells
+        })
+        .collect();
+    let mut events = UnstainedEvents::new(detectors)?.with_limit(CELLS);
+    events.push(&cells.iter().map(Vec::as_slice).collect::<Vec<&[f64]>>())?;
+    Ok(events)
 }
 
 /// Whether a control's name says that it is unstained.

@@ -8,6 +8,7 @@ import { expect, type Page, test } from "@playwright/test";
 const scratch = process.env.FLOWGO_E2E_DIR ?? "";
 const data = join(scratch, "comp-data");
 const plates = join(scratch, "comp-plates");
+const hidden = join(scratch, "comp-hidden");
 const workspace = join(scratch, "Compensation test.flowgo");
 
 const NAMES = ["FSC-A", "SSC-A", "B1-A", "B2-A", "B3-A", "B4-A", "B5-A", "B6-A", "Time"];
@@ -116,6 +117,11 @@ test.beforeAll(() => {
   writeControl(join(data, "Tube 3.fcs"), 3, [2]);
   writeControl(join(data, "Unstained.fcs"), 4, []);
   writeControl(join(data, "Mix.fcs"), 5, [0, 1, 2]);
+  // Samples with a stain that none of the controls carries.
+  mkdirSync(hidden, { recursive: true });
+  writeControl(join(hidden, "FITC.fcs"), 40, [0]);
+  writeControl(join(hidden, "Unstained.fcs"), 41, []);
+  [1, 2, 3].forEach((at) => writeControl(join(hidden, `Tube ${at}.fcs`), 41 + at, [0, 2]));
   // Two plates of one layout whose names say nothing about the controls.
   mkdirSync(plates, { recursive: true });
   ["P1", "P2"].forEach((plate, at) => {
@@ -337,4 +343,23 @@ test("unmixes the next plate with a control map of the first", async ({ page }) 
   await page.getByRole("button", { name: "Unmix plates" }).click();
   await page.getByRole("menuitem", { name: "Close" }).click();
   await expect(page.getByRole("heading", { name: "FlowGo" })).toBeVisible();
+});
+
+test("says when the samples carry light that no row explains", async ({ page }) => {
+  await newWorkspace(page, join(scratch, "Hidden dye.flowgo"), hidden, 5);
+  await openScreen(page);
+  await page.getByLabel("Take controls from").selectOption("names");
+  await expect(page.locator(".comp-control")).toHaveCount(2);
+  await page.getByRole("radio", { name: "Spectral unmixing" }).click();
+  // Said before anything is saved, with the detector it shines in.
+  await page.getByRole("button", { name: "Build matrix" }).click();
+  await expect(page.getByRole("heading", { name: "Unmixing matrix, not saved yet" })).toBeVisible();
+  const said = page.locator(".comp-banner", { hasText: "3 of 4 samples carry light that no row of the matrix explains" });
+  await expect(said).toContainText("most of it in B5-A");
+  // And kept with the matrix.
+  await page.getByRole("button", { name: "Build and apply" }).click();
+  await expect(page.getByRole("heading", { name: "Unmixing matrix, saved" })).toBeVisible();
+  await expect(said).toBeVisible();
+  await savedRows(page).first().click();
+  await expect(page.locator(".comp-banner", { hasText: "3 of 4 samples carried light that no row explains" })).toBeVisible();
 });

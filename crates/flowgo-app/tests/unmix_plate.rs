@@ -469,6 +469,11 @@ const DIM_DYE: [f64; DETECTORS] = [0.25, 0.7, 1.0, 0.45, 0.35, 0.05];
 /// The workspace of [`plates`] with a third plate of six wells, in which
 /// every cell carries some of a dim dye, or nothing when not `dyed`.
 fn dim_dye(name: &str, dyed: bool) -> (Plates, Vec<u64>) {
+    third_plate(name, dyed.then_some(&DIM_DYE))
+}
+
+/// The same with any dye.
+fn third_plate(name: &str, dye: Option<&[f64; DETECTORS]>) -> (Plates, Vec<u64>) {
     let plates = plates(name);
     let folder = plates.dir.join("dye");
     fs::create_dir_all(&folder).unwrap();
@@ -479,10 +484,10 @@ fn dim_dye(name: &str, dyed: bool) -> (Plates, Vec<u64>) {
         let amounts: Vec<f64> = (0..EVENTS)
             .map(|_| {
                 let amount = 120.0 * (0.9 * rng.normal()).exp();
-                if dyed { amount } else { 0.0 }
+                if dye.is_some() { amount } else { 0.0 }
             })
             .collect();
-        for (column, dye) in columns[3..].iter_mut().zip(DIM_DYE) {
+        for (column, dye) in columns[3..].iter_mut().zip(dye.unwrap_or(&DIM_DYE)) {
             for (value, amount) in column.iter_mut().zip(&amounts) {
                 *value += (amount * dye) as f32;
             }
@@ -687,4 +692,79 @@ fn a_stain_is_told_from_a_dye_its_wells_carry_when_the_dye_has_a_row() {
 fn a_stain_is_told_from_a_dye_its_wells_carry_when_the_dye_is_found_by_color() {
     // Dead cells in the stained wells only: the dye alone is too dim.
     stain_is_told_from_the_dye("dyed-dim", (0.0, 0.06), true);
+}
+
+/// A dye that shines where the cells hardly glow.
+const FAR_DYE: [f64; DETECTORS] = [0.05, 0.1, 0.15, 0.3, 1.0, 0.7];
+
+/// Unmixes the third plate of [`third_plate`] with these controls.
+fn unmix_third(plates: &Plates, samples: &[u64], controls: Value) -> Value {
+    plates.call(
+        "comp.unmix",
+        json!({ "samples": samples, "controls": controls, "method": "spectral" }),
+    )
+}
+
+#[test]
+fn a_dye_without_a_control_is_reported() {
+    let (plates, dyed) = third_plate("no-control", Some(&FAR_DYE));
+    let reply = unmix_third(&plates, &dyed, plates.controls(&plates.first, &[0, 1, 2]));
+    let quality = &reply["preview"]["quality"];
+    assert_eq!(quality["samples_checked"], 6, "{quality}");
+    let found = &quality["unexplained"];
+    assert!(found["samples"].as_array().unwrap().len() >= 5, "{quality}");
+    assert_eq!(found["detectors"][0], "B5-A", "{found}");
+    assert!(found["share"].as_f64().unwrap() > 0.05, "{found}");
+    // Said before anything else, with the detector it is left in.
+    let notes = texts(&reply["preview"]["notes"]);
+    assert!(
+        notes[0].contains("carry light that no row of the matrix explains")
+            && notes[0].contains(found["detectors"][0].as_str().unwrap()),
+        "{notes:?}"
+    );
+    // It is kept with the matrix.
+    let stored = plates.call("comp.get", json!({ "id": reply["report"]["matrix"] }));
+    assert_eq!(&stored["setup"]["quality"]["unexplained"], found);
+
+    // Named as a control, the dye has a row and nothing is left over.
+    let named = unmix_third(&plates, &dyed, with_dye(&plates, &dyed));
+    let quality = &named["preview"]["quality"];
+    assert_eq!(quality["samples_checked"], 6, "{quality}");
+    assert!(quality.get("unexplained").is_none(), "{quality}");
+}
+
+#[test]
+fn a_plate_whose_light_is_explained_gets_no_warning() {
+    let (plates, plain) = dim_dye("explained", false);
+    // Cells without a stain, on a plate the controls are not on.
+    let reply = unmix_third(&plates, &plain, plates.controls(&plates.first, &[0, 1, 2]));
+    let quality = &reply["preview"]["quality"];
+    assert_eq!(quality["samples_checked"], 6, "{quality}");
+    assert!(quality.get("unexplained").is_none(), "{quality}");
+    // The controls' own plate. One well shines with something else, which
+    // is not enough to speak of the plate, and the two unstained controls
+    // are not judged by themselves.
+    let reply = unmix_third(&plates, &plates.first, plates.controls(&plates.first, &[0, 1, 2]));
+    let quality = &reply["preview"]["quality"];
+    assert_eq!(quality["samples_checked"], WELLS - 2, "{quality}");
+    assert!(quality.get("unexplained").is_none(), "{quality}");
+
+    // Without autofluorescence there is nothing to hold the samples
+    // against, and the reply says so.
+    let reply = plates.call(
+        "comp.unmix",
+        json!({
+            "samples": plain,
+            "controls": plates.controls(&plates.first, &[0, 1, 2]),
+            "method": "spectral",
+            "autofluorescence": false,
+        }),
+    );
+    assert!(reply["preview"]["quality"].get("samples_checked").is_none());
+    assert!(
+        texts(&reply["preview"]["notes"])
+            .iter()
+            .any(|note| note.contains("were not checked for light")),
+        "{reply}"
+    );
 }
