@@ -147,8 +147,8 @@ pub struct TableMathArgs {
     pub summary: Option<String>,
 }
 
-/// The arguments of `math.event`: one event's value of a compensated or
-/// unmixed parameter.
+/// The arguments of `math.event`: one event's value of a compensated,
+/// unmixed or derived parameter.
 #[derive(Debug, Deserialize)]
 pub struct EventMathArgs {
     /// The sample.
@@ -272,7 +272,7 @@ struct Writer<'a> {
     /// The parameter's name, for a statistic of one.
     parameter: String,
     /// Events whose own math can be opened: a value and an event that has
-    /// it. Only for a compensated or unmixed parameter.
+    /// it. Only for a compensated, unmixed or derived parameter.
     examples: Vec<(f64, u64)>,
     math: Math,
 }

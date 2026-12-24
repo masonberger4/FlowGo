@@ -381,8 +381,14 @@ impl Sampled {
         self.panel.parameters.len() + self.derived.len()
     }
 
+    /// The parameters FlowGo works out event by event with math to show:
+    /// the results of the sample's matrix, then its derived parameters.
+    pub(crate) fn calculated(&self) -> std::ops::Range<usize> {
+        self.file_parameters()..self.matrix_end() + self.formulas.len()
+    }
+
     /// The derived parameter at `position`, when it is one.
-    fn formula_at(&self, position: usize) -> Option<&SampleDerived> {
+    pub(crate) fn formula_at(&self, position: usize) -> Option<&SampleDerived> {
         position
             .checked_sub(self.matrix_end())
             .and_then(|at| self.formulas.get(at))
@@ -1115,7 +1121,7 @@ impl Session {
                         None => self.default_spec(&sample, index),
                     },
                     stored: stored.is_some(),
-                    from_matrix: (sample.file_parameters()..sample.matrix_end()).contains(&index),
+                    calculated: sample.calculated().contains(&index),
                 })
             })
             .collect()

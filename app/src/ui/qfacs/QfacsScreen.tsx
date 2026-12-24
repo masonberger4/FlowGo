@@ -10,11 +10,13 @@ import {
   type Setup,
 } from "../../state/qfacs";
 import { useAppState, useStore } from "../../state/store";
+import type { MathRequest } from "../../state/math";
 import { CheckIcon, WarningIcon } from "../icons";
 import { BackIcon } from "../comp/icons";
 import { BeadChart, BindingChart, PlateMap } from "./charts";
 import { flagText, sig3, short, whole } from "./format";
 import { useEscape } from "../keys";
+import { MathNumber } from "../math/MathNumber";
 import "../../styles/qfacs.css";
 
 const SERIES = 8;
@@ -553,6 +555,17 @@ function pairsOf(fits: FitRow[]): Pair[] {
   return out;
 }
 
+/** The math of one number of a fit. */
+function fitMath(row: FitRow, number: "antigens" | "kd" | "r2" | "ns_vs_iso"): MathRequest {
+  const { cell_line, reagent, model } = row;
+  return { command: "math.qfacs", args: { of: "fit", cell_line, reagent, model, number } };
+}
+
+/** The math of one number of a bead line. */
+function beadMath(bead_run: string, number: "slope" | "r2"): MathRequest {
+  return { command: "math.qfacs", args: { of: "bead", bead_run, number } };
+}
+
 function Antigens({ row, missing }: { row: FitRow | null; missing: string }) {
   if (row === null) return <td className="qfacs-cell none">{missing}</td>;
   const text = row.fit.nd
@@ -564,7 +577,9 @@ function Antigens({ row, missing }: { row: FitRow | null; missing: string }) {
   const ok = flags === "OK";
   return (
     <td className={ok ? "qfacs-cell ok" : "qfacs-cell flagged"} title={flags}>
-      <span className="qfacs-value">{text}</span>
+      <span className="qfacs-value">
+        <MathNumber request={fitMath(row, "antigens")}>{text}</MathNumber>
+      </span>
       <span className="qfacs-flag">
         {ok ? <CheckIcon /> : <WarningIcon />}
         {ok ? "OK" : flags}
@@ -682,7 +697,15 @@ function Outputs({ state }: { state: QfacsState }) {
               {run.bead_samples[curve.bead_run]
                 ? ` · ${run.bead_samples[curve.bead_run]}`
                 : ""}{" "}
-              · slope {curve.slope.toFixed(4)} · R² {curve.r2.toFixed(5)} ·{" "}
+              · slope{" "}
+              <MathNumber request={beadMath(curve.bead_run, "slope")}>
+                {curve.slope.toFixed(4)}
+              </MathNumber>{" "}
+              · R²{" "}
+              <MathNumber request={beadMath(curve.bead_run, "r2")}>
+                {curve.r2.toFixed(5)}
+              </MathNumber>{" "}
+              ·{" "}
               <span
                 className={curve.qc === "PASS" ? "qfacs-pass" : "qfacs-check"}
               >
@@ -705,6 +728,7 @@ function Outputs({ state }: { state: QfacsState }) {
           <p className="qfacs-hint">
             Antigens/cell = fitted Bmax × valency, 3 significant figures. ND =
             no specific binding. Flags are QC notes; no values were excluded.
+            Click a number, or a well of the plate, to see its math.
           </p>
 
           <h2>Binding curves</h2>
@@ -719,7 +743,10 @@ function Outputs({ state }: { state: QfacsState }) {
                   {pair.ns?.ns_vs_iso != null && (
                     <span className="qfacs-hint">
                       {" "}
-                      · NS ÷ isotype {pair.ns.ns_vs_iso.toFixed(2)}
+                      · NS ÷ isotype{" "}
+                      <MathNumber request={fitMath(pair.ns, "ns_vs_iso")}>
+                        {pair.ns.ns_vs_iso.toFixed(2)}
+                      </MathNumber>
                     </span>
                   )}
                 </h3>
@@ -730,9 +757,20 @@ function Outputs({ state }: { state: QfacsState }) {
                         <BindingChart row={row} />
                         <figcaption>
                           {row.model === "NS" ? "NS fit" : "Isotype subtracted"}
-                          {row.fit.nd
-                            ? " · ND"
-                            : ` · Kd ${short(row.fit.kd)} µg/mL · R² ${short(row.fit.r2, 4)}`}
+                          {row.fit.nd ? (
+                            " · ND"
+                          ) : (
+                            <>
+                              {" · Kd "}
+                              <MathNumber request={fitMath(row, "kd")}>
+                                {short(row.fit.kd)}
+                              </MathNumber>
+                              {" µg/mL · R² "}
+                              <MathNumber request={fitMath(row, "r2")}>
+                                {short(row.fit.r2, 4)}
+                              </MathNumber>
+                            </>
+                          )}
                         </figcaption>
                       </figure>
                     ) : (
