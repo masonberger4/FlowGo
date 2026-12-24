@@ -1,0 +1,464 @@
+//! Unmixing a plate in one step: several controls of one stain are graded
+//! and pooled, a weak control is said plainly, the quality figures stay
+//! with the matrix, and a control map makes the next plate one step.
+//! The plates are made up.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use flowgo_app::assistant::call_tool;
+use flowgo_app::{Session, SessionConfig, dispatch};
+use serde_json::{Value, json};
+
+const NAMES: [&str; 10] = [
+    "FSC-A", "FSC-H", "SSC-A", "B1-A", "B2-A", "B3-A", "B4-A", "B5-A", "B6-A", "Time",
+];
+const DETECTORS: usize = 6;
+const EVENTS: usize = 3_000;
+/// What the cells look like on their own.
+const GLOW: [f64; DETECTORS] = [0.5, 0.6, 1.0, 0.8, 0.3, 0.1];
+/// The stain of the plate.
+const GREEN: [f64; DETECTORS] = [1.0, 0.35, 0.1, 0.02, 0.0, 0.0];
+/// Something else that one well shines with.
+const OTHER: [f64; DETECTORS] = [0.0, 0.0, 0.02, 0.2, 1.0, 0.45];
+const WELLS: usize = 24;
+
+/// Repeatable random numbers.
+struct Rng(u64);
+
+impl Rng {
+    fn unit(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (((z ^ (z >> 31)) >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    }
+
+    fn normal(&mut self) -> f64 {
+        (-2.0 * self.unit().ln()).sqrt() * (std::f64::consts::TAU * self.unit()).cos()
+    }
+}
+
+/// Cells of which half carry `amount` of the light `dye`, with some debris.
+fn cells(seed: u64, dye: Option<(&[f64; DETECTORS], f64)>) -> Vec<Vec<f32>> {
+    let mut rng = Rng(seed);
+    let mut columns = vec![Vec::with_capacity(EVENTS); NAMES.len()];
+    for event in 0..EVENTS {
+        let debris = rng.unit() < 0.08;
+        let (size, grain, dim) = if debris {
+            (
+                4_000.0 + 1_200.0 * rng.normal(),
+                2_500.0 + 800.0 * rng.normal(),
+                0.15,
+            )
+        } else {
+            (
+                50_000.0 + 6_000.0 * rng.normal(),
+                30_000.0 + 4_500.0 * rng.normal(),
+                1.0,
+            )
+        };
+        let own = dim * (300.0f64.ln() + 0.35 * rng.normal()).exp();
+        let mut light = GLOW.map(|glow| own * glow);
+        if let Some((dye, amount)) = dye
+            && !debris
+            && rng.unit() < 0.5
+        {
+            let amount = amount * (0.4 * rng.normal()).exp();
+            for (at, value) in light.iter_mut().enumerate() {
+                *value += amount * dye[at];
+            }
+        }
+        columns[0].push(size as f32);
+        columns[1].push((size * (0.8 + 0.01 * rng.normal())) as f32);
+        columns[2].push(grain as f32);
+        for (at, clean) in light.iter().enumerate() {
+            columns[3 + at].push((clean + (10.0 + 0.02 * clean) * rng.normal()) as f32);
+        }
+        columns[9].push(event as f32);
+    }
+    columns
+}
+
+/// Writes a little-endian FCS 3.1 file of 32-bit floats for one well.
+fn write_fcs(path: &Path, plate: &str, well: &str, columns: &[Vec<f32>]) {
+    let events = columns[0].len();
+    let data_len = events * columns.len() * 4;
+    let text = |start: usize| {
+        let mut text = format!(
+            "|$BEGINANALYSIS|0|$ENDANALYSIS|0|$BEGINSTEXT|0|$ENDSTEXT|0|$BEGINDATA|{start:08}|$ENDDATA|{:08}|\
+             $BYTEORD|1,2,3,4|$DATATYPE|F|$MODE|L|$NEXTDATA|0|$PAR|{}|$TOT|{events}|$CYT|Test cytometer|\
+             $PLATEID|{plate}|$WELLID|{well}|",
+            start + data_len - 1,
+            NAMES.len(),
+        );
+        for (at, name) in NAMES.iter().enumerate() {
+            let n = at + 1;
+            text.push_str(&format!("$P{n}B|32|$P{n}E|0,0|$P{n}N|{name}|$P{n}R|262144|"));
+        }
+        text
+    };
+    let start = 58 + text(0).len();
+    let text = text(start);
+    let mut bytes = format!(
+        "FCS3.1    {:>8}{:>8}{:>8}{:>8}{:>8}{:>8}",
+        58,
+        58 + text.len() - 1,
+        start,
+        start + data_len - 1,
+        0,
+        0
+    )
+    .into_bytes();
+    bytes.extend_from_slice(text.as_bytes());
+    for event in 0..events {
+        for column in columns {
+            bytes.extend_from_slice(&column[event].to_le_bytes());
+        }
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+struct Plates {
+    session: Session,
+    dir: PathBuf,
+    /// The sample ids of the first plate, by well, A01 first.
+    first: Vec<u64>,
+    /// And of the second.
+    second: Vec<u64>,
+}
+
+/// A workspace with two plates of 24 wells laid out alike. A01 to A03 are
+/// bright wells of the one stain, A04 is a dim one, A05 shines with
+/// something else, A06 and B01 are unstained and say so in their names,
+/// and the rest are stained samples.
+fn plates(name: &str) -> Plates {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "flowgo-unmix-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mut paths = Vec::new();
+    for plate in ["Plate_001", "Plate_002"] {
+        for at in 0..WELLS {
+            let well = format!("{}{:02}", char::from(b'A' + (at / 6) as u8), at % 6 + 1);
+            let (kind, dye): (&str, Option<(&[f64; DETECTORS], f64)>) = match at {
+                3 => ("sample", Some((&GREEN, 500.0))),
+                4 => ("sample", Some((&OTHER, 15_000.0))),
+                5 | 6 => ("Unstained", None),
+                _ => ("sample", Some((&GREEN, 15_000.0))),
+            };
+            let path = dir.join(format!("{plate}_{well}_{kind}.fcs"));
+            write_fcs(&path, plate, &well, &cells(paths.len() as u64 + 1, dye));
+            paths.push(path);
+        }
+    }
+    let session = Session::new(SessionConfig::under(dir.join("app")));
+    dispatch(
+        &session,
+        "workspace.create",
+        json!({ "path": dir.join("w.flowgo") }),
+    )
+    .unwrap();
+    let mut plates = Plates {
+        session,
+        dir,
+        first: Vec::new(),
+        second: Vec::new(),
+    };
+    let report = plates.tool("add_samples", json!({ "paths": paths }));
+    assert_eq!(report["added"].as_array().unwrap().len(), 2 * WELLS);
+    let ids = |plate: &str| -> Vec<u64> {
+        plates.tool("list_samples", json!({ "plate": plate }))["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row[0].as_u64().unwrap())
+            .collect()
+    };
+    let (first, second) = (ids("Plate_001"), ids("Plate_002"));
+    assert_eq!((first.len(), second.len()), (WELLS, WELLS));
+    plates.first = first;
+    plates.second = second;
+    plates
+}
+
+impl Plates {
+    fn call(&self, command: &str, arguments: Value) -> Value {
+        match dispatch(&self.session, command, arguments) {
+            Ok(flowgo_app::Reply::Json(value)) => value,
+            Ok(_) => panic!("{command} did not answer with JSON"),
+            Err(error) => panic!("{command}: {}", error.message),
+        }
+    }
+
+    fn tool(&self, name: &str, arguments: Value) -> Value {
+        let outcome = call_tool(&self.session, "mcp", name, arguments);
+        assert!(!outcome.error, "{name}: {}", outcome.text);
+        serde_json::from_str(&outcome.text).unwrap_or_else(|e| panic!("{name}: {e}: {}", outcome.text))
+    }
+
+    fn refused(&self, name: &str, arguments: Value) -> String {
+        let outcome = call_tool(&self.session, "mcp", name, arguments);
+        assert!(outcome.error, "{name}: {}", outcome.text);
+        outcome.text
+    }
+
+    fn steps(&self) -> usize {
+        self.tool("history", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["undone"] == false)
+            .count()
+    }
+
+    /// The controls of a plate as the person would pick them: every well
+    /// that might do for the stain, and the two unstained ones.
+    fn controls(&self, ids: &[u64], stained: &[usize]) -> Value {
+        let mut controls: Vec<Value> = stained
+            .iter()
+            .map(|at| json!({ "sample": ids[*at], "use": "stain", "stain": "Green" }))
+            .collect();
+        controls.push(json!({ "sample": ids[5], "use": "unstained" }));
+        controls.push(json!({ "sample": ids[6], "use": "unstained" }));
+        json!(controls)
+    }
+}
+
+impl Drop for Plates {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn texts(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| note.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn several_controls_of_one_stain_are_graded_and_pooled() {
+    let p = plates("pool");
+    let preview = p.call(
+        "comp.run",
+        json!({
+            "controls": p.controls(&p.first, &[0, 1, 2, 3, 4]),
+            "method": "spectral",
+            "autofluorescence": true,
+        }),
+    );
+    let quality = &preview["quality"];
+    assert_eq!(quality["grade"], "good", "{quality}");
+    let stains = quality["stains"].as_array().unwrap();
+    assert_eq!(stains.len(), 1, "one row for the five wells: {quality}");
+    let green = &stains[0];
+    assert_eq!(green["stain"], "Green");
+    assert_eq!(green["detector"], "B1-A");
+    assert_eq!(green["controls"], 5);
+    assert_eq!(green["used"], json!([p.first[0], p.first[1], p.first[2]]));
+    assert!(green["agreement"].as_f64().unwrap() > 0.99);
+    assert!(green["stain_index"].as_f64().unwrap() >= 20.0);
+    // The unstained controls land at zero in the stain, well inside their
+    // own spread, and the row is not much widened by the glow's rows.
+    let (median, spread) = (
+        green["background_median"].as_f64().unwrap(),
+        green["background_spread"].as_f64().unwrap(),
+    );
+    assert!(median.abs() < spread, "{green}");
+    assert!(green["spread_factor"].as_f64().unwrap() < 2.0, "{green}");
+    assert!(quality["unstained_events"].as_u64().unwrap() > 4_000);
+
+    let rows = preview["controls"].as_array().unwrap();
+    assert_eq!(rows[0]["grade"], "good");
+    assert_eq!(rows[0]["used"], true);
+    // The dim well is graded down and left out.
+    assert_ne!(rows[3]["grade"], "good", "{}", rows[3]);
+    assert_eq!(rows[3]["used"], false);
+    // The well that shines with something else is bright, and still left
+    // out, because its light has another shape.
+    assert_eq!(rows[4]["used"], false);
+    assert!(rows[4]["agreement"].as_f64().unwrap() < 0.5);
+    assert!(
+        texts(&rows[4]["notices"])
+            .iter()
+            .any(|n| n.contains("differs from the other controls")),
+        "{}",
+        rows[4]
+    );
+    let notes = texts(&preview["notes"]);
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with("Green: 3 of 5 controls went into the signature; 2 were left out")),
+        "{notes:?}"
+    );
+
+    // The pooled row is the stain's own signature.
+    let matrix = &preview["matrix"];
+    let detectors = matrix["detectors"].as_array().unwrap().len();
+    assert_eq!(detectors, DETECTORS);
+    let row: Vec<f64> = matrix["values"].as_array().unwrap()[..DETECTORS]
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    for (found, expected) in row.iter().zip(GREEN) {
+        assert!((found - expected).abs() < 0.02, "{row:?}");
+    }
+}
+
+#[test]
+fn a_weak_control_is_said_plainly() {
+    let p = plates("weak");
+    let preview = p.call(
+        "comp.run",
+        json!({ "controls": p.controls(&p.first, &[3]), "method": "spectral", "autofluorescence": true }),
+    );
+    let grade = preview["quality"]["grade"].as_str().unwrap();
+    assert!(grade == "weak" || grade == "poor", "{}", preview["quality"]);
+    let notes = texts(&preview["notes"]);
+    assert!(
+        notes[0].starts_with(&format!("The control for Green is {grade}: low stain index")),
+        "{notes:?}"
+    );
+    // The matrix is still built: the person decides.
+    assert!(preview["matrix"].is_object());
+
+    // Two controls that do not agree: the better one is used, with a doubt.
+    let apart = p.call(
+        "comp.run",
+        json!({ "controls": p.controls(&p.first, &[0, 4]), "method": "spectral", "autofluorescence": true }),
+    );
+    assert_eq!(apart["quality"]["grade"], "weak", "{}", apart["quality"]);
+    assert!(
+        texts(&apart["notes"])[0].contains("the controls of this stain do not agree with each other"),
+        "{}",
+        apart["notes"]
+    );
+}
+
+#[test]
+fn a_plate_is_unmixed_in_one_step_and_its_map_serves_the_next_plate() {
+    let p = plates("step");
+    // From the names FlowGo can only tell the unstained wells.
+    let proposal = p.tool("propose_controls", json!({ "plate": "Plate_001" }));
+    assert_eq!(proposal["source"], "names");
+    assert_eq!(proposal["controls"]["count"], 2);
+    assert_eq!(proposal["controls"]["rows"][0][1], "A06");
+    assert_eq!(proposal["controls"]["rows"][0][3], "unstained");
+    assert!(texts(&proposal["notes"])[0].starts_with("No sample's name holds a stain"));
+    assert_eq!(proposal["control_maps"], json!([]));
+    // So unmixing on the proposal alone builds nothing, and stores nothing.
+    let before = p.steps();
+    let refused = p.refused("unmix_plate", json!({ "plate": "Plate_001" }));
+    assert!(refused.contains("No matrix could be built"), "{refused}");
+    assert!(
+        p.refused("unmix_plate", json!({}))
+            .contains("Say which samples to unmix")
+    );
+    assert_eq!(p.steps(), before);
+
+    // The person picks the wells once.
+    let done = p.tool(
+        "unmix_plate",
+        json!({
+            "plate": "Plate_001",
+            "controls": p.controls(&p.first, &[0, 1, 2, 3, 4]),
+            "name": "Plate 1",
+            "save_map": "One colour",
+        }),
+    );
+    assert_eq!(done["done"], true, "{done}");
+    assert_eq!(done["assigned"], WELLS);
+    assert_eq!(done["saved_map"], "One colour");
+    assert_eq!(done["controls_picked"], 7);
+    assert_eq!(done["built"]["quality"]["grade"], "good");
+    assert_eq!(
+        done["built"]["quality"]["stains_graded"][0]["used"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(p.steps(), before + 1, "one step of undo");
+
+    // The quality figures are kept with the matrix.
+    let id = done["matrix"].as_u64().unwrap();
+    let stored = p.call("comp.get", json!({ "id": id }));
+    assert_eq!(stored["setup"]["quality"]["grade"], "good", "{}", stored["setup"]);
+    assert_eq!(stored["setup"]["quality"]["stains"][0]["stain"], "Green");
+    assert_eq!(stored["setup"]["controls"].as_array().unwrap().len(), 7);
+
+    // The next plate: the map finds the same wells, and one call does it.
+    let proposal = p.tool(
+        "propose_controls",
+        json!({ "plate": "Plate_002", "map": "one colour" }),
+    );
+    assert_eq!(proposal["source"], "map");
+    assert_eq!(proposal["controls"]["count"], 7);
+    assert_eq!(proposal["control_maps"], json!(["One colour"]));
+    let wells: Vec<&str> = proposal["controls"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[1].as_str().unwrap())
+        .collect();
+    assert_eq!(wells, ["A01", "A02", "A03", "A04", "A05", "A06", "B01"]);
+    let next = p.tool(
+        "unmix_plate",
+        json!({ "plate": "Plate_002", "map": "One colour", "name": "Plate 2" }),
+    );
+    assert_eq!(next["assigned"], WELLS, "{next}");
+    assert_eq!(next["controls_proposed"], 7);
+    assert_eq!(next["built"]["quality"]["grade"], "good");
+    assert_eq!(
+        p.tool("list_compensation", json!({})).as_array().unwrap().len(),
+        2
+    );
+
+    // A plate that lacks a well of the map says so.
+    let part = p.tool(
+        "propose_controls",
+        json!({ "samples": p.second[1..].to_vec(), "map": "One colour" }),
+    );
+    assert_eq!(part["controls"]["count"], 6);
+    assert!(texts(&part["notes"])[0].contains("names a well that these samples do not have: A01"));
+
+    // One undo takes the second plate's matrix away again.
+    p.tool("undo", json!({}));
+    assert_eq!(
+        p.tool("list_compensation", json!({})).as_array().unwrap().len(),
+        1
+    );
+
+    // Maps are kept beside the settings, and can be removed.
+    assert_eq!(
+        p.call("comp.maps", json!({}))[0]["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
+    assert_eq!(
+        p.call("comp.map_remove", json!({ "name": "one colour" })),
+        json!([])
+    );
+    assert!(
+        p.refused(
+            "unmix_plate",
+            json!({ "plate": "Plate_002", "map": "One colour" })
+        )
+        .contains("no control map named")
+    );
+}

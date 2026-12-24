@@ -317,7 +317,7 @@ fn a_raw_plate_becomes_a_table_in_one_undoable_job() {
     assert_eq!(p.tool("list_compensation", json!({})), json!([]));
     assert_eq!(p.labels(), before);
 
-    // Two controls of one stain are called out.
+    // Two controls of one stain that do not agree are called out.
     let twice = p.tool(
         "preview_compensation",
         json!({ "controls": [
@@ -330,7 +330,7 @@ fn a_raw_plate_becomes_a_table_in_one_undoable_job() {
         twice["notes"][0]
             .as_str()
             .unwrap()
-            .starts_with("2 controls carry the stain Green"),
+            .starts_with("The control for Green is weak: the controls of this stain do not agree"),
         "{twice}"
     );
     assert_eq!(preview["notes"], json!([]));

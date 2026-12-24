@@ -85,6 +85,11 @@
 //! | `comp.remove` | `id` | `CompReport` |
 //! | `comp.list` | | list of [`MatrixRow`](crate::comp::MatrixRow) |
 //! | `comp.get` | `id` | [`StoredMatrix`](crate::comp::StoredMatrix) |
+//! | `comp.propose` | [`ProposeArgs`](crate::controlmap::ProposeArgs) | [`Proposal`](crate::controlmap::Proposal) |
+//! | `comp.unmix` | [`UnmixArgs`](crate::controlmap::UnmixArgs) | [`UnmixReply`](crate::controlmap::UnmixReply) |
+//! | `comp.maps` | | list of [`ControlMap`](crate::controlmap::ControlMap) |
+//! | `comp.map_save` | `ControlMap` | list of `ControlMap` |
+//! | `comp.map_remove` | `name` | list of `ControlMap` |
 //! | `assistant.get` | | [`AssistantView`](crate::assistant::AssistantView) |
 //! | `assistant.set` | [`SettingsChange`](crate::assistant::SettingsChange) | `AssistantView` |
 //! | `assistant.activity` | `after` | tool calls since `after`, and the tool server's state |
@@ -259,6 +264,11 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "comp.remove" => json(session.comp_remove(&args(arguments)?)?),
         "comp.list" => json(session.comp_list()?),
         "comp.get" => json(session.comp_get(&args(arguments)?)?),
+        "comp.propose" => json(session.comp_propose(&args(arguments)?)?),
+        "comp.unmix" => json(session.comp_unmix(args(arguments)?)?),
+        "comp.maps" => json(session.comp_maps()),
+        "comp.map_save" => json(session.comp_map_save(args(arguments)?)?),
+        "comp.map_remove" => json(session.comp_map_remove(&args(arguments)?)?),
         "legendplex.get" => json(session.legendplex_get()?),
         "legendplex.kits" => json(flowgo_legendplex::KITS),
         "legendplex.files" => json(session.legendplex_files()?),

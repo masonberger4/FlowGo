@@ -86,6 +86,7 @@ pub mod keyword;
 mod linalg;
 mod mask;
 mod matrix;
+pub mod quality;
 mod unmix;
 
 pub use error::CompError;

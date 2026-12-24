@@ -103,7 +103,7 @@ fn paging(mut properties: Value, usual: usize) -> Value {
 fn controls() -> Value {
     json!({
         "type": "array",
-        "description": "The control samples and what each is for: one control per stain, since each stain control becomes a row of the matrix, and any number of unstained ones. A well with several stains, or with a viability dye that few cells take up, is a poor stain control.",
+        "description": "The control samples and what each is for. Several controls may carry one stain (give them the same stain name): FlowGo grades each, pools the good ones whose signatures agree into one row of the matrix, and says which it left out. Any number of unstained ones. A well with several stains, or with a viability dye that few cells take up, is a poor stain control.",
         "items": object(json!({
             "sample": id("The control's sample id."),
             "use": { "type": "string", "enum": ["unstained", "stain", "auto"], "description": "unstained, stain (one stain only), or auto to let FlowGo tell from the name and the events." },
@@ -297,7 +297,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "preview_compensation",
             command: "comp.run",
-            description: "Builds a compensation or unmixing matrix from control samples and stores nothing. The reply has FlowGo's notes, a quality summary, and for every control what FlowGo took it for, its stain, detector, event counts, stain index and any problem. Read it before apply_compensation.",
+            description: "Builds a compensation or unmixing matrix from control samples and stores nothing. The reply has FlowGo's notes, a grade for every stain (good, weak, poor) with its quality figures, and for every control what FlowGo took it for, its stain, detector, event counts, stain index, grade, whether it was used and any problem. Read it before apply_compensation.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(building(json!({})), &["controls"]),
@@ -442,6 +442,37 @@ pub fn tools() -> Vec<Tool> {
             schema: object(
                 picking(building(json!({})), "The samples that get the matrix."),
                 &["controls"],
+            ),
+        },
+        Tool {
+            name: "propose_controls",
+            command: "comp.propose",
+            description: "Which of the picked samples (one plate) FlowGo would take as controls, and why: from a control map by well when map is given, else from what the samples' names say. Reads no events and stores nothing. The reply also lists the control maps that are kept. Show the proposal to the person before unmix_plate.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                picking(
+                    json!({ "map": text("The name of a control map to go by.") }),
+                    "The samples of the plate.",
+                ),
+                &[],
+            ),
+        },
+        Tool {
+            name: "unmix_plate",
+            command: "comp.unmix",
+            description: "Unmixes (or compensates) a plate in one undo step: takes the controls, builds the matrix, stores it with its quality figures and gives it to the picked samples. The controls are those in controls, plus the wells of the control map in map; with neither, FlowGo's own proposal from the names (see propose_controls). Controls may be on another plate. save_map keeps the controls that are wells of the picked samples as a control map for the next plate. The reply grades every stain (good, weak, poor) with the reasons: tell the person plainly when a control is weak or poor. Nothing is stored when no matrix can be built.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                picking(
+                    building(json!({
+                        "map": text("The name of a control map whose wells are looked up among the picked samples."),
+                        "save_map": text("Keep the controls as a control map of this name."),
+                    })),
+                    "The samples to unmix: the plate. At least one of samples, plate, group or name_contains is needed.",
+                ),
+                &[],
             ),
         },
         Tool {
@@ -696,6 +727,8 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
         "compensation_channels" => plates::channels(session, arguments),
         "preview_compensation" => plates::preview(session, arguments),
         "apply_compensation" => plates::apply(session, arguments),
+        "propose_controls" => plates::propose(session, arguments),
+        "unmix_plate" => plates::unmix(session, arguments),
         "assign_compensation" => plates::assign(session, arguments),
         "show_plot" => plates::show_plot(session, arguments).map(|(header, png)| {
             image = Some(png);

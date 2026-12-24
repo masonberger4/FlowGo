@@ -445,6 +445,7 @@
   color: var(--danger);
 }
 
+.comp-stain-quality,
 .comp-glow-line {
   color: var(--text-soft);
 }

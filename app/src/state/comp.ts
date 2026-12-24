@@ -335,7 +335,12 @@ export class CompStore {
       {
         matrix,
         samples: this.targets(),
-        setup: { controls: specs(controls), autofluorescence: method === "spectral" && autofluorescence },
+        setup: {
+          controls: specs(controls),
+          autofluorescence: method === "spectral" && autofluorescence,
+          // The quality figures of the preview stay with the matrix.
+          ...(preview.quality == null ? {} : { quality: preview.quality }),
+        },
       },
       (done) =>
         done.assigned.length === 0

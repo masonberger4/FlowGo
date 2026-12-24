@@ -8,7 +8,10 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::comp::{ApplyArgs, AssignArgs, ChannelArgs, LeftOut, Method, Preview, RunArgs, Setup};
+use crate::comp::{
+    ApplyArgs, AssignArgs, ChannelArgs, ControlSpec, LeftOut, Method, Preview, RunArgs, Setup,
+};
+use crate::controlmap::{ProposeArgs, Proposed, UnmixArgs};
 use crate::{AppError, SampleRow, Session};
 
 /// The rows of a list reply, unless the caller asks for fewer or more.
@@ -381,6 +384,8 @@ fn summary(preview: &Preview) -> Value {
                 put("positive", json!(control.positive));
                 put("negative", json!(control.negative));
                 put("stain_index", json!(control.separation.map(|v| round(v, 1))));
+                put("grade", json!(control.grade));
+                put("used", json!(control.used));
                 put("problem", json!(control.problem));
                 if !control.notices.is_empty() {
                     put("notices", json!(control.notices));
@@ -428,6 +433,9 @@ fn summary(preview: &Preview) -> Value {
         "problem": preview.problem,
         "notes": preview.notes,
         "quality": {
+            "grade": preview.quality.as_ref().map(|quality| quality.grade.clone()),
+            "stains_graded": preview.quality.as_ref().map(|quality| json!(quality.stains)),
+            "unstained_events_checked": preview.quality.as_ref().and_then(|quality| quality.unstained_events),
             "controls": preview.controls.len(),
             "stains": count("stain"),
             "unstained": count("unstained"),
@@ -494,6 +502,7 @@ pub fn apply(session: &Session, mut arguments: Map<String, Value>) -> Result<Val
         setup: Setup {
             controls: run.controls.clone(),
             autofluorescence: run.autofluorescence,
+            quality: preview.quality.clone(),
         },
     })?;
     let mut built = summary(&preview);
@@ -509,6 +518,110 @@ pub fn apply(session: &Session, mut arguments: Map<String, Value>) -> Result<Val
         "matrix": report.matrix,
         "assigned": report.assigned.len(),
         "left_out": left_out(&report.left_out),
+        "built": built,
+    }))
+}
+
+/// The proposed controls as a table.
+fn proposed_rows(controls: &[Proposed]) -> Value {
+    let rows: Vec<Value> = controls
+        .iter()
+        .map(|c| {
+            json!([
+                c.control.sample,
+                c.well,
+                c.name,
+                c.control.usage,
+                c.control.stain,
+                c.control.detector,
+                c.why
+            ])
+        })
+        .collect();
+    json!({
+        "columns": ["sample", "well", "name", "use", "stain", "detector", "why"],
+        "count": controls.len(),
+        "rows": shortened(rows, 12_000),
+    })
+}
+
+/// `propose_controls`: which of a plate's samples FlowGo would take as
+/// controls. Stores nothing.
+pub fn propose(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
+    let map = text_of(&arguments, "map").map(str::to_owned);
+    arguments.remove("map");
+    let samples: Vec<u64> = pick(session, &mut arguments)?.iter().map(|row| row.id).collect();
+    let proposal = session.comp_propose(&ProposeArgs { samples, map })?;
+    Ok(json!({
+        "source": proposal.source,
+        "map": proposal.map,
+        "controls": proposed_rows(&proposal.controls),
+        "notes": proposal.notes,
+        "control_maps": proposal.maps,
+    }))
+}
+
+/// `unmix_plate`: controls, matrix and the matrix given to the plate, as
+/// one step of undo.
+pub fn unmix(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
+    let controls: Vec<ControlSpec> = match arguments.remove("controls") {
+        Some(Value::Null) | None => Vec::new(),
+        Some(value) => serde_json::from_value(value)?,
+    };
+    let word = |arguments: &mut Map<String, Value>, key: &str| {
+        arguments
+            .remove(key)
+            .and_then(|value| value.as_str().map(|text| text.trim().to_owned()))
+            .filter(|text| !text.is_empty())
+    };
+    let map = word(&mut arguments, "map");
+    let save_map = word(&mut arguments, "save_map");
+    let name = word(&mut arguments, "name");
+    let method: Option<Method> = match arguments.remove("method") {
+        Some(Value::Null) | None => None,
+        Some(value) => Some(serde_json::from_value(value)?),
+    };
+    let autofluorescence = arguments.remove("autofluorescence").and_then(|v| v.as_bool());
+    if !picks(&arguments) {
+        return Err(AppError::invalid(
+            "Say which samples to unmix with samples, plate, group or name_contains.",
+        ));
+    }
+    let samples: Vec<u64> = pick(session, &mut arguments)?.iter().map(|row| row.id).collect();
+    if samples.is_empty() {
+        return Err(AppError::invalid("No sample matches, so nothing was unmixed."));
+    }
+    let reply = session.comp_unmix(UnmixArgs {
+        samples,
+        controls,
+        map,
+        save_map,
+        method,
+        autofluorescence,
+        name,
+    })?;
+    let mut built = summary(&reply.preview);
+    let mut notes = reply.notes.clone();
+    if let Some(map) = built.as_object_mut() {
+        // One list of notes, the proposal's first.
+        if let Some(Value::Array(more)) = map.remove("notes") {
+            notes.extend(
+                more.into_iter()
+                    .filter_map(|note| note.as_str().map(str::to_owned)),
+            );
+        }
+    }
+    let from = |why: &str| reply.controls.iter().filter(|c| c.why == why).count();
+    Ok(json!({
+        "done": reply.report.done,
+        "label": reply.report.label,
+        "matrix": reply.report.matrix,
+        "assigned": reply.report.assigned.len(),
+        "left_out": left_out(&reply.report.left_out),
+        "saved_map": reply.saved_map,
+        "controls_picked": from("Picked."),
+        "controls_proposed": reply.controls.len() - from("Picked."),
+        "notes": notes,
         "built": built,
     }))
 }
