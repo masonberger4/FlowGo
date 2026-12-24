@@ -261,7 +261,7 @@ impl Session {
             }
             if entries.iter().any(|known| well_key(&known.well) == key) {
                 return Err(AppError::invalid(format!(
-                    "Well {} is in the control map twice.",
+                    "Two controls are from well {}. A control map is for one plate at a time.",
                     entry.well.trim()
                 )));
             }

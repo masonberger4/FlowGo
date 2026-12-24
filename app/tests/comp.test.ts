@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CompPreview, MatrixRow, MatrixSpec, SampleRow } from "../src/engine/types";
-import { type ControlDraft, freeTint, freshName, guessUse, notReady, specs, TINTS, withControls } from "../src/state/comp";
+import { type ControlDraft, freeTint, freshName, guessUse, mapEntries, notReady, specs, TINTS, withControls, withProposed } from "../src/state/comp";
 import {
   describeMatrix,
   isGlow,
@@ -171,5 +171,43 @@ describe("signatures", () => {
       drafts,
     );
     expect(found.series.map((line) => line.label)).toEqual(["FITC", "AF 1"]);
+  });
+});
+
+describe("proposed controls", () => {
+  const picked = withControls([], [1], samples);
+  const pe = { sample: 1, use: "stain" as const, stain: "PE", name: "PE.fcs", well: "A01", why: "Well A01 in the control map M." };
+  const blank = { sample: 4, use: "unstained" as const, name: "Blank beads.fcs", well: "A02", why: "Its name says it is unstained." };
+
+  it("keeps what the person picked and replaces what an earlier proposal gave", () => {
+    const first = withProposed(picked, [pe, blank]);
+    expect(first.map((control) => [control.sample, control.stain, control.why])).toEqual([
+      [1, "", undefined],
+      [4, "", blank.why],
+    ]);
+    const second = withProposed(first, [{ ...pe, sample: 3, stain: "APC" }]);
+    expect(second.map((control) => [control.sample, control.stain, control.tint])).toEqual([
+      [1, "", 0],
+      [3, "APC", 1],
+    ]);
+  });
+
+  it("keeps only the wells of the plate in a control map", () => {
+    const rows = samples.map((row) => (row.id === 2 ? row : { ...row, well: `A0${row.id}` }));
+    const controls = withProposed(withControls([], [2, 3], rows), [pe, blank]);
+    // 2 has no well and 3 is not among the samples.
+    expect(mapEntries(controls, rows, new Set([1, 2, 4]))).toEqual({
+      entries: [
+        { well: "A01", use: "stain", stain: "PE" },
+        { well: "A04", use: "unstained" },
+      ],
+      kept: [1, 4],
+      left: 2,
+    });
+  });
+
+  it("names a matrix after its plate", () => {
+    expect(freshName("spectral", [], "P2")).toBe("Unmixing P2");
+    expect(freshName("compensation", [], "")).toBe("Compensation");
   });
 });

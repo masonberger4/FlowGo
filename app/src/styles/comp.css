@@ -99,6 +99,8 @@
 
 .comp-control-fields input,
 .comp-control-fields select,
+.comp-plate select,
+.comp-map-form input,
 .comp-apply input,
 .comp-apply select {
   height: 28px;
@@ -111,6 +113,8 @@
 }
 
 .comp-control-fields input:focus-visible,
+.comp-plate select:focus-visible,
+.comp-map-form input:focus-visible,
 .comp-control-fields select:focus-visible,
 .comp-apply input:focus-visible,
 .comp-apply select:focus-visible {
@@ -122,6 +126,51 @@
 .comp-empty {
   padding: 2px 12px 10px;
   color: var(--text-soft);
+}
+
+/* ---- the plate and where its controls come from ---- */
+
+.comp-plate {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.comp-plate-field {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.comp-plate-field > span {
+  font-weight: 600;
+}
+
+.comp-plate-map {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.comp-map-form {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.comp-map-form input {
+  flex: 1 1 140px;
+}
+
+.comp-map-form small {
+  flex: 1 1 100%;
+  color: var(--text-soft);
+  font-size: 12px;
 }
 
 /* ---- controls ---- */
@@ -191,6 +240,12 @@
   flex: 1 1 120px;
 }
 
+.comp-control-why {
+  margin-top: 5px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
 .comp-found {
   margin-top: 7px;
 }
@@ -221,6 +276,9 @@
 }
 
 .comp-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   padding: 4px 12px 12px;
 }
 
@@ -338,6 +396,7 @@
 
 .comp-run {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 10px 12px;
@@ -346,6 +405,7 @@
 }
 
 .comp-run-note {
+  flex: 1 1 100%;
   color: var(--text-soft);
   font-size: 12px;
 }

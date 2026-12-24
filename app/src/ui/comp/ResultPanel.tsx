@@ -1,10 +1,11 @@
-import type { StoredMatrix } from "../../engine/types";
+import type { CompQuality, StoredMatrix } from "../../engine/types";
 import type { CompState, CompStore, Target } from "../../state/comp";
 import { useAppState } from "../../state/store";
 import { WarningIcon } from "../icons";
 import { TrashIcon } from "./icons";
 import { MatrixTable } from "./MatrixTable";
 import { describeMatrix, matrixSpectra, percent, previewSpectra, rowTints } from "./series";
+import { TargetOptions } from "./PlatePanel";
 import { SpectrumChart } from "./SpectrumChart";
 
 const count = (n: number, one: string, many: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
@@ -30,16 +31,18 @@ function Steps() {
           which undo takes back.
         </li>
       </ol>
+      <p>
+        <strong>Build and apply</strong> does the last two at once. Keep the wells of your controls as a control
+        map, and the next plate with the same layout needs only the map and that button.
+      </p>
     </div>
   );
 }
 
 /** The bar under a preview: the matrix's name, the samples that get it, and the button that stores it. */
 function ApplyBar({ comp, state }: { comp: CompStore; state: CompState }) {
-  const { samples, selected } = useAppState();
   const { name, target, stale, working, storedAs, saved } = state;
   const stored = saved.find((row) => row.id === storedAs);
-  const chosen = samples.filter((sample) => selected.has(sample.id)).length;
   return (
     <div className="comp-apply">
       <label className="comp-apply-field">
@@ -49,10 +52,7 @@ function ApplyBar({ comp, state }: { comp: CompStore; state: CompState }) {
       <label className="comp-apply-field">
         <span>Apply to</span>
         <select value={target} aria-label="Samples to apply to" onChange={(event) => comp.setTarget(event.target.value as Target)}>
-          <option value="all">All {count(samples.length, "sample", "samples")} of the workspace</option>
-          <option value="selected" disabled={chosen === 0}>
-            {chosen === 0 ? "The samples selected in the list (none)" : `The ${count(chosen, "sample", "samples")} selected in the list`}
-          </option>
+          <TargetOptions comp={comp} />
           <option value="none">No sample yet: only save the matrix</option>
         </select>
       </label>
@@ -82,6 +82,20 @@ function ApplyBar({ comp, state }: { comp: CompStore; state: CompState }) {
   );
 }
 
+/** How good the controls of each stain were, one line each. */
+function StainGrades({ quality }: { quality: CompQuality | null | undefined }) {
+  return (quality?.stains ?? []).map((stain) => (
+    <p className="comp-stain-quality" key={stain.stain}>
+      {stain.stain}: {stain.grade} control
+      {stain.stain_index !== undefined && `, stain index ${stain.stain_index}`}
+      {stain.controls > 1 && `, ${stain.used.length} of ${stain.controls} controls used`}
+      {stain.background_spread !== undefined &&
+        `. Unstained cells land at ${Math.round(stain.background_median ?? 0).toLocaleString()} with a spread of ${Math.round(stain.background_spread).toLocaleString()}`}
+      .
+    </p>
+  ));
+}
+
 function Preview({ comp, state }: { comp: CompStore; state: CompState }) {
   const preview = state.preview;
   if (preview === null) return <Steps />;
@@ -92,7 +106,9 @@ function Preview({ comp, state }: { comp: CompStore; state: CompState }) {
     <>
       <header className="comp-result-head">
         <h2>
-          {matrix === null ? "No matrix" : matrix.spectral ? "Unmixing matrix, not saved yet" : "Compensation matrix, not saved yet"}
+          {matrix === null
+            ? "No matrix"
+            : `${matrix.spectral ? "Unmixing" : "Compensation"} matrix, ${state.storedAs === null ? "not saved yet" : "saved"}`}
         </h2>
         {matrix !== null && <p>{describeMatrix(matrix)}</p>}
       </header>
@@ -123,16 +139,7 @@ function Preview({ comp, state }: { comp: CompStore; state: CompState }) {
           <span>{note}</span>
         </p>
       ))}
-      {(preview.quality?.stains ?? []).map((stain) => (
-        <p className="comp-stain-quality" key={stain.stain}>
-          {stain.stain}: {stain.grade} control
-          {stain.stain_index !== undefined && `, stain index ${stain.stain_index}`}
-          {stain.controls > 1 && `, ${stain.used.length} of ${stain.controls} controls used`}
-          {stain.background_spread !== undefined &&
-            `. Unstained cells land at ${Math.round(stain.background_median ?? 0).toLocaleString()} with a spread of ${Math.round(stain.background_spread).toLocaleString()}`}
-          .
-        </p>
-      ))}
+      <StainGrades quality={preview.quality} />
       {spectra.series.length > 0 && <SpectrumChart spectra={spectra} title="Signatures of the controls" />}
       {glow !== null && (
         <p className="comp-glow-line">
@@ -206,6 +213,7 @@ function Stored({ comp, state, stored }: { comp: CompStore; state: CompState; st
           Close
         </button>
       </div>
+      <StainGrades quality={stored.setup?.quality} />
       {matrix.spectral && <SpectrumChart spectra={spectra} title="Signatures in the matrix" />}
       <MatrixTable matrix={matrix} tints={rowTints(matrix, spectra)} />
     </>

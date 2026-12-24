@@ -7,6 +7,7 @@ import { expect, type Page, test } from "@playwright/test";
 
 const scratch = process.env.FLOWGO_E2E_DIR ?? "";
 const data = join(scratch, "comp-data");
+const plates = join(scratch, "comp-plates");
 const workspace = join(scratch, "Compensation test.flowgo");
 
 const NAMES = ["FSC-A", "SSC-A", "B1-A", "B2-A", "B3-A", "B4-A", "B5-A", "B6-A", "Time"];
@@ -33,8 +34,11 @@ function random(seed: number): { unit: () => number; normal: () => number } {
   return { unit, normal: () => Math.sqrt(-2 * Math.log(unit())) * Math.cos(2 * Math.PI * unit()) };
 }
 
-/** Writes a little-endian FCS 3.1 file of 32-bit floats: cells of which 40% carry each of `stains`. */
-function writeControl(path: string, seed: number, stains: number[]): void {
+/**
+ * Writes a little-endian FCS 3.1 file of 32-bit floats: cells of which 40% carry each of `stains`, from the
+ * well of a plate when one is given.
+ */
+function writeControl(path: string, seed: number, stains: number[], place?: { plate: string; well: string }): void {
   const { unit, normal } = random(seed);
   const values = new Float32Array(EVENTS * NAMES.length);
   for (let event = 0; event < EVENTS; event++) {
@@ -61,6 +65,7 @@ function writeControl(path: string, seed: number, stains: number[]): void {
       `|$BEGINANALYSIS|0|$ENDANALYSIS|0|$BEGINSTEXT|0|$ENDSTEXT|0|$BEGINDATA|${String(start).padStart(8, "0")}` +
       `|$ENDDATA|${String(start + dataLength - 1).padStart(8, "0")}|$BYTEORD|1,2,3,4|$DATATYPE|F|$MODE|L|$NEXTDATA|0` +
       `|$PAR|${NAMES.length}|$TOT|${EVENTS}|$CYT|Test cytometer|`;
+    if (place !== undefined) out += `$PLATEID|${place.plate}|$WELLID|${place.well}|`;
     NAMES.forEach((name, at) => {
       const n = at + 1;
       out += `$P${n}B|32|$P${n}E|0,0|$P${n}N|${name}|$P${n}R|262144|`;
@@ -91,6 +96,17 @@ async function openScreen(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { name: "Compensation and unmixing" })).toBeVisible();
 }
 
+/** Makes a workspace of the files in `folder`, from the start page or with a workspace open. */
+async function newWorkspace(page: Page, path: string, folder: string, samples: number): Promise<void> {
+  answerPrompt(page, path);
+  await page.locator(".topbar .menu").first().getByRole("button").first().click();
+  await page.getByRole("menuitem", { name: "New…" }).click();
+  await expect(page.getByText("No samples yet")).toBeVisible();
+  answerPrompt(page, folder);
+  await page.getByRole("button", { name: "Add a folder" }).click();
+  await expect(page.locator(".sample-row")).toHaveCount(samples);
+}
+
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(() => {
@@ -100,6 +116,14 @@ test.beforeAll(() => {
   writeControl(join(data, "Tube 3.fcs"), 3, [2]);
   writeControl(join(data, "Unstained.fcs"), 4, []);
   writeControl(join(data, "Mix.fcs"), 5, [0, 1, 2]);
+  // Two plates of one layout whose names say nothing about the controls.
+  mkdirSync(plates, { recursive: true });
+  ["P1", "P2"].forEach((plate, at) => {
+    [[], [0], [1], [2], [0, 1, 2]].forEach((stains, column) => {
+      const well = `A0${column + 1}`;
+      writeControl(join(plates, `${plate} ${well}.fcs`), 10 + 10 * at + column, stains, { plate, well });
+    });
+  });
 });
 
 test.beforeEach(async ({ page }) => {
@@ -110,14 +134,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("builds a matrix from picked controls and applies it as one step of undo", async ({ page }) => {
-  // From the top bar, which works whether or not a workspace is open already.
-  answerPrompt(page, workspace);
-  await page.locator(".topbar .menu").first().getByRole("button").first().click();
-  await page.getByRole("menuitem", { name: "New…" }).click();
-  await expect(page.getByText("No samples yet")).toBeVisible();
-  answerPrompt(page, data);
-  await page.getByRole("button", { name: "Add a folder" }).click();
-  await expect(page.locator(".sample-row")).toHaveCount(5);
+  await newWorkspace(page, workspace, data, 5);
 
   await openScreen(page);
   await expect(page.getByRole("heading", { name: "Build a matrix from your controls" })).toBeVisible();
@@ -231,6 +248,93 @@ test("unmixes with autofluorescence from a stored matrix's controls", async ({ p
   await page.getByRole("button", { name: "Samples", exact: true }).click();
   await expect(page.locator(".sample-row")).toHaveCount(5);
   await page.getByRole("button", { name: "Compensation test" }).click();
+  await page.getByRole("menuitem", { name: "Close" }).click();
+  await expect(page.getByRole("heading", { name: "FlowGo" })).toBeVisible();
+});
+
+test("builds and applies in one click with the controls the names give", async ({ page }) => {
+  await newWorkspace(page, join(scratch, "Unmix by names.flowgo"), data, 5);
+  await openScreen(page);
+  await page.getByRole("button", { name: "Build and apply" }).click();
+  await expect(page.locator(".toast", { hasText: "Applied the matrix Compensation to 5 samples" })).toBeVisible();
+  // The controls it took are listed with what it found in them, and the tube without a stain's name is not one.
+  await expect(page.locator(".comp-control")).toHaveCount(3);
+  await expect(page.locator(".comp-control", { hasText: "PE.fcs" })).toContainText("PE, brightest in B2");
+  await expect(page.getByRole("heading", { name: "Compensation matrix, saved" })).toBeVisible();
+  await expect(page.locator(".comp-stain-quality")).toHaveCount(2);
+  await expect(savedRows(page).first()).toContainText("Compensation · 2 stains · 5 samples");
+  // The grades stay with the matrix.
+  await savedRows(page).first().click();
+  await expect(page.locator(".comp-stain-quality")).toHaveCount(2);
+  // It was one step.
+  await undo(page).click();
+  await expect(savedRows(page)).toHaveCount(0);
+});
+
+test("unmixes the next plate with a control map of the first", async ({ page }) => {
+  const samplesToUnmix = page.getByLabel("Samples to unmix");
+  const from = page.getByLabel("Take controls from");
+  const oneStep = page.getByRole("button", { name: "Build and apply" });
+  const controls = page.locator(".comp-control");
+  await newWorkspace(page, join(scratch, "Unmix plates.flowgo"), plates, 10);
+  await openScreen(page);
+
+  // Names that say nothing give no controls, and the screen says so.
+  await samplesToUnmix.selectOption("plate:P1");
+  await oneStep.click();
+  await expect(page.locator(".comp-plate")).toContainText("names do not say which are controls");
+  await expect(savedRows(page)).toHaveCount(0);
+
+  // The controls of the first plate are picked by hand and kept as a map.
+  await page.getByRole("button", { name: "Add controls…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add control samples" });
+  for (const well of ["A01", "A02", "A03", "A04"]) {
+    await dialog.getByRole("checkbox", { name: new RegExp(`^P1 ${well}`) }).check();
+  }
+  await dialog.getByRole("button", { name: "Add 4 controls" }).click();
+  await page.getByLabel("Use of P1 A01.fcs").selectOption("unstained");
+  await page.getByLabel("Stain of P1 A02.fcs").fill("FITC");
+  await page.getByLabel("Stain of P1 A03.fcs").fill("PE");
+  await page.getByLabel("Stain of P1 A04.fcs").fill("APC");
+  await page.getByRole("button", { name: "Keep as control map…" }).click();
+  await page.getByLabel("Name of the control map").fill("Three stains");
+  await expect(page.locator(".comp-map-form")).toContainText("4 wells with their uses and stains");
+  await page.getByRole("button", { name: "Keep", exact: true }).click();
+  await expect(from).toHaveValue("map:Three stains");
+
+  // Choosing the second plate brings that plate's own wells in place of the first's.
+  await samplesToUnmix.selectOption("plate:P2");
+  await expect(controls).toHaveCount(4);
+  await expect(controls.first()).toContainText("P2 A01.fcs");
+  await expect(controls.first()).toContainText("Well A01 in the control map Three stains.");
+  await expect(page.getByLabel("Stain of P2 A04.fcs")).toHaveValue("APC");
+  await oneStep.click();
+  await expect(page.locator(".toast", { hasText: "Applied the matrix Compensation P2 to 5 samples" })).toBeVisible();
+  await expect(savedRows(page)).toHaveCount(1);
+  await expect(savedRows(page).first()).toContainText("3 stains · 5 samples");
+  await expect(controls.nth(3)).toContainText("APC, brightest in B5");
+  await undo(page).click();
+  await expect(savedRows(page)).toHaveCount(0);
+
+  // The map outlives the page. Over both plates its wells are not unique, which is said, and nothing is taken.
+  await page.reload();
+  await openScreen(page);
+  await from.selectOption("map:Three stains");
+  await expect(page.locator(".comp-plate")).toContainText("A control map is for one plate at a time");
+  await expect(controls).toHaveCount(0);
+  await samplesToUnmix.selectOption("plate:P1");
+  await expect(controls).toHaveCount(4);
+  await expect(controls.first()).toContainText("P1 A01.fcs");
+
+  // Deleting a map asks first, because undo does not bring it back.
+  await page.getByRole("button", { name: "Delete this control map…" }).click();
+  await page.getByRole("button", { name: "Delete it" }).click();
+  await expect(from).toHaveValue("");
+  await expect(from.locator("optgroup")).toHaveCount(0);
+  await expect(controls).toHaveCount(4);
+
+  await page.getByRole("button", { name: "Samples", exact: true }).click();
+  await page.getByRole("button", { name: "Unmix plates" }).click();
   await page.getByRole("menuitem", { name: "Close" }).click();
   await expect(page.getByRole("heading", { name: "FlowGo" })).toBeVisible();
 });

@@ -13,6 +13,9 @@
 - Spread factor: sqrt of `inverse(M Mt)[k][k] * (M Mt)[k][k]` (variance inflation). A note is written from 2.
 - A weak or poor control does not stop the step. The notes say it in a sentence.
 
+## On the screen
+- "Build and apply" calls comp.unmix; "Samples to unmix" and "Take controls from" (`ui/comp/PlatePanel.tsx`) pick the plate and the map. Details: comp-screen.md.
+
 ## Lessons
 - A stain index alone does not catch a well that glows in the wrong place: one such well had a high index and few events. Agreement with the stain's other controls does.
 - A viability dye that live cells take up dimly cannot be told from the unstained control by brightness, and leaving it out widens the main stain several times over on wells that carry it. The background figures do not show this, because they come from unstained controls. It is now found by color: dim-stain.md.
@@ -20,6 +23,5 @@
 ## Not built
 - A check on the samples themselves for light no row explains. On the private set the unexplained light peaked in the same detector in most dye-carrying wells and in no one detector among unstained wells, so a plate-level count may work.
 - A proposal from the events alone (which wells are unstained, which share a stain).
-- The screen has no button for comp.unmix or for control maps; it shows the grades and notes of comp.run.
 - Autofluorescence per cell type, saturated detectors one by one, and held-out background figures.
 - comp.unmix took about 16 s for 88 controls of 44 detectors on a 4-core cloud container (measured once, release build): the controls are read three times (analysis, autofluorescence, background).
