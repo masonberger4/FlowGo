@@ -7,7 +7,8 @@
 //! afterwards. It holds the corners the gate was given, so whether the gate
 //! was moved since is seen by comparing, and no edit of gates has to know of
 //! it. A removed gate leaves its record behind: an undo brings the gate back
-//! under the same key, and a key is never given out twice.
+//! under the same key, and a key is never given out twice. A copy of the
+//! gate points back at the record (see `gate_copies`).
 //!
 //! `math.gate` puts the record into words, as the [`Math`] every derived
 //! number has.
@@ -26,6 +27,7 @@ use serde_json::json;
 use crate::analysis::Sampled;
 use crate::auto::AutoTightness;
 use crate::error::AppError;
+use crate::gate_copies::{CopyRecord, stored_copy};
 use crate::math::{Math, MathInput, Open, input, num, place};
 use crate::session::Session;
 
@@ -279,7 +281,7 @@ impl AutoRecord {
 
     /// Whether the stored gate is still the one that was placed. A number
     /// read back from JSON can differ in its last digit.
-    fn still(&self, stored: &StoredPopulation) -> bool {
+    pub(crate) fn still(&self, stored: &StoredPopulation) -> bool {
         let same = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs());
         let Rule::Gate(gate) = stored.rule.rule() else {
             return false;
@@ -418,8 +420,9 @@ impl AutoRecord {
         inputs
     }
 
-    /// How the gate came to sit there, in a sentence.
-    fn how(&self) -> Option<String> {
+    /// How the gate came to sit there, in a sentence. `sample` is what to
+    /// call the sample the rule placed it on.
+    fn how(&self, sample: &str) -> Option<String> {
         let fit = self.fit.as_ref()?;
         if let AutoRule::Peak { number, of, .. } = self.rule {
             return (number == 1 || number == of).then(|| {
@@ -434,21 +437,21 @@ impl AutoRecord {
                 "no cluster of its own where the others have theirs".to_owned()
             };
             return Some(format!(
-                "This sample has {few}, so it was given the gate fitted to all {} samples together.",
+                "With {few}, {sample} was given the gate fitted to all {} samples together.",
                 fit.samples
             ));
         }
         Some(match fit.placed {
             Placed::Outline if fit.samples > 1 => format!(
-                "The outline was fitted to this sample's own events. The {} samples gated together settled which cluster to outline.",
+                "The outline was fitted to the events of {sample} itself. The {} samples gated together settled which cluster to outline.",
                 fit.samples
             ),
-            Placed::Outline => "The outline was fitted to this sample's own events.".to_owned(),
+            Placed::Outline => format!("The outline was fitted to the events of {sample} itself."),
             Placed::Valley if live => {
-                "The line lies in this sample's own gap between live and dead cells.".to_owned()
+                format!("The line lies in the gap between live and dead cells of {sample} itself.")
             }
             Placed::Valley => "The line lies in the gap between two clusters.".to_owned(),
-            Placed::Shared => "This sample's cells form one group with no gap of its own, so the gap of the other samples and the width of the group placed the line.".to_owned(),
+            Placed::Shared => format!("The cells of {sample} form one group with no gap of their own, so the gap of the other samples and the width of the group placed the line."),
             Placed::Spread => "No gap between live and dead cells was found, so the line lies 3 standard deviations beside the live cells.".to_owned(),
         })
     }
@@ -567,16 +570,26 @@ impl Session {
         Ok(marks)
     }
 
-    /// Why an automatic gate is where it is: its rule, the settings, what it
-    /// was fitted to and what it keeps now.
+    /// Why a gate is where it is, when an automatic rule placed it or it is
+    /// a copy: the rule, the settings, what it was fitted to, where the copy
+    /// came from and what it keeps now.
     pub fn gate_math(&self, arguments: &GateMathArgs) -> Result<Math, AppError> {
         let id = PopulationId(arguments.population);
-        let (sample, bytes) = {
+        let (sample, copy, bytes) = {
             let guard = self.lock();
             let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
             let sample = Sampled::of(open, arguments.sample)?;
-            let bytes = open.file.get(AUTO_GATE_KIND, &population_key(&sample.key, id))?;
-            (sample, bytes)
+            let key = population_key(&sample.key, id);
+            let copy = stored_copy(&open.file, &key)?;
+            let rule = match &copy {
+                Some(copy) => copy.origin.auto.clone(),
+                None => Some(key),
+            };
+            let bytes = match rule {
+                Some(key) => open.file.get(AUTO_GATE_KIND, &key)?,
+                None => None,
+            };
+            (sample, copy, bytes)
         };
         let stored = sample
             .def
@@ -586,37 +599,62 @@ impl Session {
                 AppError::not_found(format!("{} has no population {}.", sample.record.name, id.0))
             })?;
         let name = &stored.name;
-        let bytes = bytes.ok_or_else(|| {
-            AppError::not_found(format!(
-                "FlowGo has no record of how {name} was made: it was drawn by hand, copied from another sample, or made by a version that kept none."
-            ))
-        })?;
-        let record: AutoRecord = serde_json::from_slice(&bytes).map_err(|_| {
-            AppError::new(
-                "damaged",
-                format!("The record of how {name} was made cannot be read by this FlowGo."),
-            )
-        })?;
+        if copy.is_none() && bytes.is_none() {
+            return Err(AppError::not_found(format!(
+                "FlowGo has no record of how {name} was made: it was drawn by hand, came from a FlowJo file, or was made or copied by a version that kept none."
+            )));
+        }
+        let record = bytes
+            .map(|bytes| serde_json::from_slice::<AutoRecord>(&bytes))
+            .transpose()
+            .map_err(|_| {
+                AppError::new(
+                    "damaged",
+                    format!("The record of how {name} was made cannot be read by this FlowGo."),
+                )
+            })?;
 
         let mut math = Math {
             title: format!("Why {name} is where it is"),
             place: place(&sample, Some(id)),
-            formula: record.formula(),
-            inputs: record.inputs(),
+            formula: record.as_ref().map_or_else(
+                || "The gate is a copy. No rule placed it on this sample".to_owned(),
+                AutoRecord::formula,
+            ),
             ..Math::default()
         };
-        let still = record.still(stored);
-        if !still {
+        // Whether the gate is still as it was placed, or as it was given.
+        let still = match (&copy, &record) {
+            (Some(copy), _) => copy.still(stored),
+            (None, Some(record)) => record.still(stored),
+            (None, None) => true,
+        };
+        if let Some(copy) = &copy {
+            math.copied(copy, still, record.is_some());
+        } else if !still {
             math.notes.push(
                 "The gate was changed after it was placed. The rule and the values here are those it was placed with.".into(),
             );
         }
-        if let Some(fit) = &record.fit
-            && let Some(why) = &fit.review
-        {
-            math.notes.push(format!("Marked as worth a look: {why}"));
+        if let Some(record) = &record {
+            math.inputs.extend(record.inputs());
+            if let Some(why) = record.fit.as_ref().and_then(|fit| fit.review.as_ref()) {
+                math.notes.push(if copy.is_some() {
+                    format!("Marked as worth a look on the sample it was placed on: {why}")
+                } else {
+                    format!("Marked as worth a look: {why}")
+                });
+            }
+            let on = match &copy {
+                Some(copy) => copy
+                    .origin
+                    .placed_on
+                    .as_deref()
+                    .unwrap_or("the sample it was placed on"),
+                None => "this sample",
+            };
+            math.notes.extend(record.how(on));
         }
-        math.notes.extend(record.how());
 
         // What it keeps now, as the count's own math has it.
         match self.evaluate(&sample, &[]) {
@@ -627,17 +665,24 @@ impl Session {
                 if let (Some(now), Some(before)) = (held.count(id), before) {
                     math.result = Some(now.to_string());
                     math.inputs.push(MathInput {
-                        name: "Events it keeps now".into(),
+                        name: if copy.is_some() {
+                            "Events it keeps in this sample now"
+                        } else {
+                            "Events it keeps now"
+                        }
+                        .into(),
                         value: Some(now.to_string()),
                         open: Some(Open {
                             command: "math.stat",
                             args: json!({ "sample": sample.id, "population": id.0, "stat": "count" }),
                         }),
                     });
-                    let moved = record
-                        .fit
-                        .as_ref()
-                        .is_some_and(|fit| (fit.parent_events, fit.inside_events) != (before, now));
+                    // The counts of a copy's rule are those of another sample.
+                    let moved = copy.is_none()
+                        && record
+                            .as_ref()
+                            .and_then(|record| record.fit.as_ref())
+                            .is_some_and(|fit| (fit.parent_events, fit.inside_events) != (before, now));
                     if still && moved {
                         math.notes.push(
                             "The gate itself has not moved, but it keeps other events than when it was placed: a gate above it, the matrix or an axis was changed since.".into(),
@@ -649,25 +694,65 @@ impl Session {
                 .notes
                 .push(format!("What it keeps now cannot be counted. {}", error.message)),
         }
+        if let Some(record) = &record {
+            math.notes.extend(record.about());
+        }
+        Ok(math)
+    }
+}
+
+impl Math {
+    /// Says of a copied gate where it came from, and what that means for the
+    /// rule behind it, when there is one.
+    fn copied(&mut self, copy: &CopyRecord, still: bool, ruled: bool) {
+        let origin = &copy.origin;
+        if let Some(from) = &origin.sample {
+            self.inputs.push(input("Copied from", from.clone()));
+        }
+        if let Some(on) = origin.placed_on.as_ref().filter(|_| ruled) {
+            self.inputs.push(input("Placed by the rule on", on.clone()));
+        }
+        self.notes.push(copy.how());
+        self.notes.push(
+            if !ruled {
+                "FlowGo has no record of a rule behind it: it was drawn by hand, came from a FlowJo file, or was made by a version that kept none."
+            } else if origin.changed {
+                "It was changed after the rule placed it and before it was copied. The rule and the values here are those it was placed with, on the sample it was placed on."
+            } else {
+                "The rule was fitted to the sample it was placed on, not to this one. Its values here are from there."
+            }
+            .into(),
+        );
+        if !still {
+            self.notes
+                .push("The gate was changed on this sample after it was copied.".into());
+        }
+    }
+}
+
+impl AutoRecord {
+    /// What else to know of the rule, whatever sample it is read on.
+    fn about(&self) -> Vec<String> {
+        let mut notes = Vec::new();
         if let AutoRule::SingleCells {
             doublets: Some(_), ..
-        } = record.rule
+        } = self.rule
         {
-            math.notes.push(
+            notes.push(
                 "Two cells that pass the laser together have about twice the area of one and a longer pulse. An event is taken for a doublet when it has more than 1.5 times the usual area and its pulse is more than 1.3 times as long as the usual one and more than 2.5 standard deviations longer.".into(),
             );
         }
-        math.notes.push(if matches!(record.rule, AutoRule::Peak { .. }) {
+        notes.push(if matches!(self.rule, AutoRule::Peak { .. }) {
             "The ends lie on the plot's grid of 256 steps. Neighbouring peaks share no event.".into()
-        } else if !matches!(record.rule, AutoRule::Live { .. }) {
+        } else if !matches!(self.rule, AutoRule::Live { .. }) {
             "The outline is drawn on the plot's grid of 256 steps and simplified to a few corners, so it follows the density closely, not exactly.".into()
         } else {
             "The gate follows the line on the plot's grid of 256 steps.".into()
         });
-        math.notes.push(format!(
+        notes.push(format!(
             "The rule is FlowGo's own (version {}) and is not taken from FlowJo.",
-            record.version
+            self.version
         ));
-        Ok(math)
+        notes
     }
 }

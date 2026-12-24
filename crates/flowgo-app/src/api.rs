@@ -72,7 +72,8 @@
 //! | `math.heatmap` | [`HeatmapMathArgs`](crate::plate::HeatmapMathArgs) | [`Math`](crate::math::Math): the math behind one sample's number in a `plate.heatmap` reply |
 //! | `math.table` | [`TableMathArgs`](crate::math::TableMathArgs) | [`Math`](crate::math::Math): the math behind one cell of a table |
 //! | `math.event` | [`EventMathArgs`](crate::math::EventMathArgs) | [`Math`](crate::math::Math): the math behind one event's compensated, unmixed or derived value |
-//! | `math.gate` | [`GateMathArgs`](crate::auto_record::GateMathArgs) | [`Math`](crate::math::Math): why an automatic gate is where it is |
+//! | `math.gate` | [`GateMathArgs`](crate::auto_record::GateMathArgs) | [`Math`](crate::math::Math): why an automatic or copied gate is where it is |
+//! | `math.far` | [`FarMathArgs`](crate::plate_far::FarMathArgs) | [`Math`](crate::math::Math): why a sample is, or is not, marked as far from its plate |
 //! | `math.qfacs` | [`QfacsMathArgs`](crate::math_qfacs::QfacsMathArgs) | [`Math`](crate::math::Math): the math behind one number of the last qFACS run |
 //! | `math.cellcycle` | [`CellCycleMathArgs`](crate::math_cellcycle::CellCycleMathArgs) | [`Math`](crate::math::Math): the math behind one number of a cell cycle |
 //! | `math.proliferation` | [`ProliferationMathArgs`](crate::math_proliferation::ProliferationMathArgs) | [`Math`](crate::math::Math): the math behind one number of a proliferation model |
@@ -87,6 +88,7 @@
 //! | `platforms.proliferation` | [`ProliferationArgs`](crate::proliferation::ProliferationArgs) | [`ProliferationResult`](crate::proliferation::ProliferationResult) |
 //! | `platforms.kinetics` | [`KineticsArgs`](crate::kinetics::KineticsArgs) | [`KineticsResult`](crate::kinetics::KineticsResult) |
 //! | `plate.heatmap` | [`HeatmapArgs`](crate::plate::HeatmapArgs) | [`HeatmapReply`](crate::plate::HeatmapReply) |
+//! | `plate.far` | [`FarArgs`](crate::plate_far::FarArgs) | list of [`FarSample`](crate::plate_far::FarSample): the samples whose share is far from the rest of their plate |
 //! | `plate.export` | [`PlateExportArgs`](crate::plate_picture::PlateExportArgs) | [`ExportReport`](crate::layout::ExportReport) |
 //! | `images.list` | [`ImageListArgs`](crate::images::ImageListArgs) | [`ImageList`](crate::images::ImageList) |
 //! | `images.read` | [`ImageReadArgs`](crate::images::ImageReadArgs) | [`Frame`] of one cell's channels |
@@ -309,6 +311,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "math.table" => json(session.table_math(&args(arguments)?)?),
         "math.event" => json(session.event_math(&args(arguments)?)?),
         "math.gate" => json(session.gate_math(&args(arguments)?)?),
+        "math.far" => json(session.far_math(&args(arguments)?)?),
         "math.qfacs" => json(session.qfacs_math(&args(arguments)?)?),
         "math.cellcycle" => json(session.cell_cycle_math(&args(arguments)?)?),
         "math.proliferation" => json(session.proliferation_math(&args(arguments)?)?),
@@ -325,6 +328,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "platforms.kinetics" => json(session.kinetics(&args(arguments)?)?),
         "plate.export" => json(session.export_plate(&args(arguments)?)?),
         "plate.heatmap" => json(session.plate_heatmap(&args(arguments)?)?),
+        "plate.far" => json(session.plate_far(&args(arguments)?)?),
         "events.export" => json(session.export_events(&args(arguments)?)?),
         "images.list" => json(session.image_list(&args(arguments)?)?),
         "images.check" => json(session.image_check(&args(arguments)?)?),

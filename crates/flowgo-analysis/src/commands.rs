@@ -508,6 +508,17 @@ impl Command for AssignMatrix {
     }
 }
 
+/// One population that [`CopyTree::copy`] or [`SyncTree::sync`] wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopiedPopulation {
+    /// The population it is a copy of, in the tree copied from.
+    pub source: PopulationId,
+    /// The tree it is in.
+    pub tree: String,
+    /// The copy.
+    pub id: PopulationId,
+}
+
 /// Copies the populations of one tree to other trees, as one step of
 /// undo: "apply to group". Every copy gets a new id, and parents and
 /// boolean operands point at the copies.
@@ -527,19 +538,15 @@ pub struct CopyTree {
     pub scales: bool,
 }
 
-impl Command for CopyTree {
-    fn kind(&self) -> &str {
-        "tree.copy"
-    }
-
-    fn label(&self) -> String {
-        match self.to.len() {
-            1 => "Apply gates to 1 sample".to_owned(),
-            count => format!("Apply gates to {count} samples"),
-        }
-    }
-
-    fn apply(&self, edit: &mut Edit<'_>) -> Result<(), CommandError> {
+impl CopyTree {
+    /// Copies the populations and says which came from which: for a command
+    /// that stores something of its own with each copy.
+    ///
+    /// # Errors
+    ///
+    /// As for the command itself.
+    pub fn copy(&self, edit: &mut Edit<'_>) -> Result<Vec<CopiedPopulation>, CommandError> {
+        let mut made = Vec::new();
         check_tree_key(&self.from)?;
         let mut targets = BTreeSet::new();
         for target in &self.to {
@@ -597,12 +604,34 @@ impl Command for CopyTree {
                     &population.to_bytes(),
                 )?;
                 copies.insert(*id, copy);
+                made.push(CopiedPopulation {
+                    source: *id,
+                    tree: target.to_owned(),
+                    id: copy,
+                });
             }
             for (parameter, bytes) in &scales {
                 edit.put(SCALE_KIND, &scale_key(target, parameter), bytes)?;
             }
         }
-        Ok(())
+        Ok(made)
+    }
+}
+
+impl Command for CopyTree {
+    fn kind(&self) -> &str {
+        "tree.copy"
+    }
+
+    fn label(&self) -> String {
+        match self.to.len() {
+            1 => "Apply gates to 1 sample".to_owned(),
+            count => format!("Apply gates to {count} samples"),
+        }
+    }
+
+    fn apply(&self, edit: &mut Edit<'_>) -> Result<(), CommandError> {
+        self.copy(edit).map(|_| ())
     }
 }
 
@@ -765,16 +794,16 @@ pub struct SyncTree {
     pub own: Vec<PopulationId>,
 }
 
-impl Command for SyncTree {
-    fn kind(&self) -> &str {
-        "tree.sync"
-    }
-
-    fn label(&self) -> String {
-        "Synchronize gates".to_owned()
-    }
-
-    fn apply(&self, edit: &mut Edit<'_>) -> Result<(), CommandError> {
+impl SyncTree {
+    /// Synchronizes the trees and says which populations were added or
+    /// changed, and from which: for a command that stores something of its
+    /// own with each. A population that was already the same is not named.
+    ///
+    /// # Errors
+    ///
+    /// As for the command itself.
+    pub fn sync(&self, edit: &mut Edit<'_>) -> Result<Vec<CopiedPopulation>, CommandError> {
+        let mut made = Vec::new();
         check_tree_key(&self.from)?;
         check_tree_key(&self.group)?;
         let ids = population_ids(edit)?;
@@ -875,6 +904,11 @@ impl Command for SyncTree {
                         &population_key(target, copy),
                         &population.to_bytes(),
                     )?;
+                    made.push(CopiedPopulation {
+                        source: *id,
+                        tree: target.to_owned(),
+                        id: copy,
+                    });
                 }
                 copies.insert(*id, copy);
             }
@@ -885,6 +919,20 @@ impl Command for SyncTree {
                 }
             }
         }
-        Ok(())
+        Ok(made)
+    }
+}
+
+impl Command for SyncTree {
+    fn kind(&self) -> &str {
+        "tree.sync"
+    }
+
+    fn label(&self) -> String {
+        "Synchronize gates".to_owned()
+    }
+
+    fn apply(&self, edit: &mut Edit<'_>) -> Result<(), CommandError> {
+        self.sync(edit).map(|_| ())
     }
 }

@@ -6,7 +6,7 @@ import { PlotTile, type TileContent } from "../plot/PlotTile";
 import { type PlotAxes, plotGates } from "../plot/shapes";
 import { fitColumns, fitSize, gateSteps, wellGrid, wellOf } from "../plot/steps";
 import type { PlotFrame } from "../engine/frame";
-import { useShares } from "../state/shares";
+import { farText, useShares } from "../state/shares";
 import { type TileSize, useAppState, useStore } from "../state/store";
 import { findPath } from "../state/tree";
 import { formatPercent } from "./gateTree";
@@ -163,6 +163,10 @@ export function WellPlots({
   const picked = path?.[path.length - 1] ?? null;
   const share = (id: number) =>
     picked === null || !shares.has(id) ? null : `${picked} ${formatPercent(shares.get(id)?.percent)}%`;
+  const why = (id: number) => {
+    const far = odd.get(id);
+    return far === undefined ? null : farText(far);
+  };
   const where = population.length === 0 ? "All events" : population.join(" › ");
 
   const tile = (other: SampleRow, place?: { row: number; column: number }) => (
@@ -180,7 +184,7 @@ export function WellPlots({
       odd={odd.has(other.id)}
       caption={(place === undefined ? null : wellOf(other)) ?? other.name}
       detail={events}
-      title={[other.name, other.well, other.plate, share(other.id)].filter(Boolean).join(" · ")}
+      title={[other.name, other.well, other.plate, share(other.id), why(other.id)].filter(Boolean).join(" · ")}
       current={other.id === sample.id}
       style={place === undefined ? undefined : { gridRow: place.row + 2, gridColumn: place.column + 2 }}
       onOpen={() => store.openSample(other.id)}

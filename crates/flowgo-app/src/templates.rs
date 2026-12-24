@@ -7,7 +7,8 @@
 //! - the groups, with their rules but without the samples put in or taken
 //!   out by hand, which belong to the old samples;
 //! - each group's own gates, axis scales and compensation (the trees whose
-//!   key is `group:<id>`);
+//!   key is `group:<id>`), and the rule behind a gate that an automatic one
+//!   was copied from, without the name of its sample;
 //! - the compensation and unmixing matrices;
 //! - the derived parameters;
 //! - the layouts, in a form that names no sample: each layer names its
@@ -29,7 +30,7 @@
 //! still match; the new file is first told to give out no id at or below
 //! the highest one copied.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -41,6 +42,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::derived::DERIVED_KIND;
 use crate::error::{AppError, file_name};
+use crate::gate_copies::for_template;
 use crate::groups::{GROUP_KIND, GroupRecord};
 use crate::session::{Session, WorkspaceState, same_file};
 use crate::template_layouts::{TEMPLATE_LAYOUT_KIND, template_layouts};
@@ -126,13 +128,15 @@ fn group_of(tree: &str) -> Option<u64> {
     tree.strip_prefix(GROUP_TREE)?.parse().ok()
 }
 
-/// What a template keeps of `file`.
-fn contents(file: &WorkspaceFile) -> Result<Contents, AppError> {
+/// What a template keeps of `file`. `template` is its name, when a workspace
+/// starts from it.
+fn contents(file: &WorkspaceFile, template: Option<&str>) -> Result<Contents, AppError> {
     let mut records = Vec::new();
     let mut highest = 0_u64;
     let mut counts = TemplateCounts::default();
     let mut bad = None;
     let mut groups = BTreeMap::new();
+    let mut gates = Vec::new();
 
     file.for_each(GROUP_KIND, |id, bytes| {
         let (Ok(number), Ok(mut group)) = (id.parse::<u64>(), serde_json::from_slice::<GroupRecord>(bytes))
@@ -168,8 +172,22 @@ fn contents(file: &WorkspaceFile) -> Result<Contents, AppError> {
                 id: id.to_owned(),
                 value: bytes.to_vec(),
             });
+            gates.push((id.to_owned(), bytes.to_vec()));
         }
     })?;
+    let mut kept = BTreeSet::new();
+    for (key, bytes) in &gates {
+        for (kind, id, value) in for_template(file, key, bytes, template)? {
+            // The key of a rule's record names a sample and a population of
+            // the old workspace: the new one must not give those ids out.
+            if let Some((tree, population)) = parse_population_key(&id) {
+                highest = highest.max(population.0).max(tree.parse().unwrap_or(0));
+            }
+            if kept.insert((kind, id.clone())) {
+                records.push(Record { kind, id, value });
+            }
+        }
+    }
     file.for_each(SCALE_KIND, |id, bytes| {
         if parse_scale_key(id).is_some_and(|(tree, _)| group_tree(tree)) {
             records.push(Record {
@@ -297,7 +315,7 @@ impl Session {
                     "A template cannot replace the open workspace. Choose another name.",
                 ));
             }
-            contents(&open.file)?
+            contents(&open.file, None)?
         };
         // Written under another name and renamed, so a failure part way
         // leaves any template that was there before.
@@ -336,6 +354,7 @@ impl Session {
                 ),
             ));
         }
+        let name = template_name(template);
         let open_now = self
             .lock()
             .as_ref()
@@ -343,14 +362,14 @@ impl Session {
         let contents = if open_now {
             let guard = self.lock();
             let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
-            contents(&open.file)?
+            contents(&open.file, Some(&name))?
         } else {
             let file = WorkspaceFile::open(template)?;
-            let read = contents(&file);
+            let read = contents(&file, Some(&name));
             let _ = file.close();
             read?
         };
-        let label = format!("Start from template {}", template_name(template));
+        let label = format!("Start from template {name}");
         if let Err(error) = write_new(path, &contents, label) {
             let _ = fs::remove_file(path);
             return Err(error);

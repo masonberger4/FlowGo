@@ -225,6 +225,8 @@ export interface PopulationRow {
   problem?: string;
   /** True when an automatic gate made it: `math.gate` says why it is where it is. */
   auto?: boolean;
+  /** True when it is a copy of another sample's, a group's or a template's gate: `math.gate` says from where. */
+  copied?: boolean;
 }
 
 /** The reply of `gates.tree`: parents come before their children. */

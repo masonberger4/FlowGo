@@ -14,6 +14,7 @@ export interface MathRequest {
     | "math.table"
     | "math.event"
     | "math.gate"
+    | "math.far"
     | "math.qfacs"
     | "math.legendplex"
     | "math.cellcycle"
