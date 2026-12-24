@@ -77,6 +77,7 @@ pub mod math_legendplex;
 pub mod math_proliferation;
 pub mod math_qfacs;
 mod page_data;
+mod page_titles;
 pub mod picture;
 pub mod plate;
 pub mod plate_picture;

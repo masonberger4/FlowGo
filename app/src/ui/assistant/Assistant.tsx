@@ -68,6 +68,8 @@ const STEP_NAMES: Record<string, string> = {
   list_layouts: "Listed layouts",
   show_layout: "Looked at a layout",
   make_layout: "Made a layout",
+  change_layout: "Changed a layout",
+  repeat_layout: "Repeated a layout over samples",
   heat_map: "Read a heat map",
   list_compensation: "Listed compensation",
   history: "Read the undo history",

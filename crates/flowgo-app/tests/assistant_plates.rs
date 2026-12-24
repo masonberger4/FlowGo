@@ -883,3 +883,327 @@ fn a_plate_becomes_layouts_and_a_heat_map() {
             .contains("stat is one of")
     );
 }
+
+/// The items of a kind on a stored layout.
+fn on_page(p: &Plate, layout: &Value, kind: &str) -> Vec<Value> {
+    let Ok(flowgo_app::Reply::Json(stored)) = flowgo_app::dispatch(&p.session, "layouts.list", json!({}))
+    else {
+        panic!("no layouts");
+    };
+    let row = stored
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == *layout)
+        .unwrap();
+    row["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == kind)
+        .cloned()
+        .collect()
+}
+
+fn header(p: &Plate, arguments: Value) -> Value {
+    let shown = call_tool(&p.session, "mcp", "show_layout", arguments);
+    assert!(!shown.error, "{}", shown.text);
+    assert!(shown.image.is_some());
+    serde_json::from_str(&shown.text).unwrap()
+}
+
+fn columns(plots: &[Value]) -> usize {
+    plots
+        .iter()
+        .map(|plot| plot["x"].to_string())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+#[test]
+fn a_layout_is_changed_step_by_step() {
+    let p = plate("change");
+    let first = ids(&p.tool("list_samples", json!({ "limit": 16 })));
+    p.tool("auto_gate_samples", json!({ "samples": first[..15] }));
+
+    // A grid keeps its form while what it shows changes.
+    let made = p.tool(
+        "make_layout",
+        json!({ "samples": first[..10], "x": "FSC-A", "y": "SSC-A", "population": "Cells", "arrange": "grid" }),
+    );
+    let id = made["layout"].clone();
+    let start = on_page(&p, &id, "plot");
+    assert_eq!(columns(&start), 5);
+    let steps = p.labels().len();
+    let changed = p.tool(
+        "change_layout",
+        json!({ "id": id, "x": "B1-A", "y": "none", "population": "Cells/Single Cells", "gates": false, "count_axis": "count", "name": "Stains" }),
+    );
+    assert_eq!(changed["name"], "Stains", "{changed}");
+    assert_eq!(p.labels().len(), steps + 1);
+    let shown = header(&p, json!({ "id": id }));
+    assert_eq!(shown["warnings"]["count"], 0, "{shown}");
+    assert_eq!(shown["plots_with_gates"], 0);
+    assert_eq!(shown["plots"]["count"], 10);
+    let row = &shown["plots"]["list"][0];
+    assert_eq!(row["x"], "B1-A");
+    assert_eq!(row["y"], Value::Null);
+    assert_eq!(row["samples"], json!([first[0]]));
+    assert_eq!(row["population"], json!(["Cells/Single Cells"]));
+    let after = on_page(&p, &id, "plot");
+    assert_eq!(after[3]["x"], start[3]["x"]);
+    assert_eq!(after[3]["y_mode"], "count");
+    p.tool("undo", json!({}));
+    assert_eq!(on_page(&p, &id, "plot"), start);
+
+    // Samples come and go, and the grid closes up.
+    p.tool(
+        "change_layout",
+        json!({ "id": id, "remove_samples": [first[0]], "add_samples": [first[10], first[11], first[1]] }),
+    );
+    let after = on_page(&p, &id, "plot");
+    assert_eq!(after.len(), 11);
+    assert_eq!(columns(&after), 5);
+    assert_eq!(after[0]["layers"][0]["sample"], first[1]);
+    assert_eq!(after[0]["x"], start[0]["x"]);
+    let titles = on_page(&p, &id, "text");
+    assert_eq!(titles.len(), 11);
+    assert!(titles[10]["text"].as_str().unwrap().contains("A12"), "{titles:?}");
+
+    // One without the population leaves the page, and the reply names it.
+    let less = p.tool(
+        "change_layout",
+        json!({ "id": id, "population": "all events", "add_samples": [first[15]] }),
+    );
+    assert_eq!(less["plots"], 12, "{less}");
+    let less = p.tool("change_layout", json!({ "id": id, "population": "Cells" }));
+    assert_eq!(less["plots"], 11);
+    assert_eq!(
+        less["without_the_population"]["samples"][0]["sample"], first[15],
+        "{less}"
+    );
+
+    // Set out at the wells' places, then as a grid again.
+    p.tool("change_layout", json!({ "id": id, "arrange": "plate" }));
+    assert_eq!(columns(&on_page(&p, &id, "plot")), 11);
+    let ids_now: Vec<Value> = on_page(&p, &id, "plot")
+        .iter()
+        .map(|plot| plot["id"].clone())
+        .collect();
+    p.tool("change_layout", json!({ "id": id, "remove_plots": [ids_now[4]] }));
+    let gap = on_page(&p, &id, "plot");
+    // The place of the well that left stays empty.
+    let x = |at: usize| gap[at]["x"].as_f64().unwrap();
+    assert!(x(4) - x(3) > 1.5 * (x(3) - x(2)));
+    p.tool("change_layout", json!({ "id": id, "columns": 3 }));
+    assert_eq!(columns(&on_page(&p, &id, "plot")), 3);
+    let same = p.tool("change_layout", json!({ "id": id, "columns": 3 }));
+    assert_eq!(same["changed"], false);
+
+    // One plot by its number.
+    p.tool(
+        "change_layout",
+        json!({ "id": id, "plots": [ids_now[0]], "x": "B1-A" }),
+    );
+    let mixed = on_page(&p, &id, "plot");
+    assert_eq!(
+        (&mixed[0]["x_param"], &mixed[1]["x_param"]),
+        (&json!("B1-A"), &json!("FSC-A"))
+    );
+    let said = p.refused("change_layout", json!({ "id": id, "add_samples": [first[12]] }));
+    assert!(said.contains("different parameters"), "{said}");
+
+    // An overlay takes samples as further curves in colours of their own.
+    let over = p.tool(
+        "make_layout",
+        json!({ "samples": first[..2], "x": "B1-A", "population": "Cells" }),
+    )["layout"]
+        .clone();
+    p.tool(
+        "change_layout",
+        json!({ "id": over, "remove_samples": [first[0]], "add_samples": [first[2], first[3]], "controls": [first[2]] }),
+    );
+    let plots = on_page(&p, &over, "plot");
+    assert_eq!(plots.len(), 1);
+    let layers = plots[0]["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 3);
+    assert_eq!(layers[1]["control"], true);
+    assert_ne!(layers[0]["color"], layers[1]["color"]);
+    assert_ne!(layers[1]["color"], layers[2]["color"]);
+    assert_ne!(layers[0]["color"], layers[2]["color"]);
+    let steps = p.labels();
+    for (arguments, why) in [
+        (json!({ "id": 9_999 }), "no layout"),
+        (json!({ "id": over, "y": "SSC-A" }), "histograms"),
+        (json!({ "id": over, "x": "nothing" }), "nothing"),
+        (json!({ "id": over, "plots": [77] }), "no plot 77"),
+        (json!({ "id": over, "remove_samples": [first[0]] }), "No plot"),
+        (
+            json!({ "id": over, "remove_samples": first[1..4] }),
+            "No plot would",
+        ),
+        (json!({ "id": over, "controls": [first[9]] }), "add_samples"),
+        (json!({ "id": over, "arrange": "grid" }), "more than one sample"),
+        (json!({ "id": over, "add_samples": [9_999] }), "no sample"),
+        (json!({ "id": over, "population": "Live" }), "whole path"),
+    ] {
+        let said = p.refused("change_layout", arguments);
+        assert!(said.contains(why), "{why}: {said}");
+    }
+    assert_eq!(p.labels(), steps);
+}
+
+#[test]
+fn a_page_a_person_arranged_keeps_its_places() {
+    let p = plate("arranged");
+    let first = ids(&p.tool("list_samples", json!({ "limit": 6 })));
+    let made = p.tool(
+        "make_layout",
+        json!({ "samples": first[..4], "x": "FSC-A", "arrange": "grid" }),
+    );
+    let id = made["layout"].clone();
+    let Ok(flowgo_app::Reply::Json(stored)) = flowgo_app::dispatch(&p.session, "layouts.list", json!({}))
+    else {
+        panic!("no layouts");
+    };
+    let store = |layout: &Value| {
+        flowgo_app::dispatch(
+            &p.session,
+            "layouts.update",
+            json!({ "id": id, "layout": layout, "label": "Move plot" }),
+        )
+        .unwrap()
+    };
+    // The second title says something else now, and the last plot is moved
+    // away from its title.
+    let mut layout = stored[0].clone();
+    layout["items"][2]["text"] = json!("Treated");
+    layout["items"][7]["y"] = json!(500.0);
+    store(&layout);
+    p.tool("change_layout", json!({ "id": id, "remove_samples": [first[0]] }));
+    let left = on_page(&p, &id, "plot");
+    assert_eq!(left.len(), 3);
+    assert_eq!(left[0]["x"], layout["items"][3]["x"]);
+    assert_eq!(left[2]["y"], 500.0);
+    assert_eq!(on_page(&p, &id, "text").len(), 3);
+    let said = p.refused("change_layout", json!({ "id": id, "add_samples": [first[4]] }));
+    assert!(said.contains("arrange"), "{said}");
+    // Asked to, FlowGo sets the page out again. The person's words stay.
+    p.tool(
+        "change_layout",
+        json!({ "id": id, "add_samples": [first[4]], "arrange": "grid" }),
+    );
+    assert_eq!(on_page(&p, &id, "plot").len(), 4);
+    let titles = on_page(&p, &id, "text");
+    assert_eq!(titles[0]["text"], "Treated");
+    assert!(titles[3]["text"].as_str().unwrap().contains("A05"), "{titles:?}");
+
+    // A text that is no title would be covered.
+    let Ok(flowgo_app::Reply::Json(stored)) = flowgo_app::dispatch(&p.session, "layouts.list", json!({}))
+    else {
+        panic!("no layouts");
+    };
+    let mut layout = stored[0].clone();
+    layout["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "id": 900, "kind": "text", "x": 5.0, "y": 5.0, "text": "Figure 1", "size": 12.0 }));
+    store(&layout);
+    let said = p.refused("change_layout", json!({ "id": id, "columns": 1 }));
+    assert!(said.contains("not the title"), "{said}");
+    p.tool("change_layout", json!({ "id": id, "gates": false }));
+    assert_eq!(on_page(&p, &id, "text").len(), 5);
+}
+
+#[test]
+fn a_layout_is_repeated_over_a_plate() {
+    let p = plate("repeat");
+    let first = ids(&p.tool("list_samples", json!({ "limit": 6 })));
+    p.tool("auto_gate_samples", json!({ "samples": first[..5] }));
+    let made = p.tool(
+        "make_layout",
+        json!({ "samples": [first[0]], "x": "FSC-A", "y": "SSC-A", "population": "Cells", "arrange": "grid" }),
+    );
+    let id = made["layout"].clone();
+    let steps = p.labels();
+    // The title is the page's own sample, not the one the layout was made of.
+    let svg = p.dir.join("page.svg");
+    let report = p.tool(
+        "repeat_layout",
+        json!({ "id": id, "samples": first, "path": svg }),
+    );
+    assert_eq!(report["samples"], 6, "{report}");
+    assert_eq!(report["files"]["count"], 6);
+    // One sample has no gates.
+    assert_eq!(report["warnings"]["count"], 1, "{report}");
+    let second = fs::read_to_string(report["files"]["list"][1].as_str().unwrap()).unwrap();
+    let same_as = |made: Value, page: &str| {
+        let layout = p.tool("make_layout", made)["layout"].clone();
+        let file = p.dir.join("one.svg");
+        p.tool(
+            "export_layout",
+            json!({ "id": layout, "path": file, "confirmed": true }),
+        );
+        p.tool("undo", json!({}));
+        assert!(page == fs::read_to_string(&file).unwrap(), "another page");
+    };
+    same_as(
+        json!({ "samples": [first[1]], "x": "FSC-A", "y": "SSC-A", "population": "Cells", "arrange": "grid" }),
+        &second,
+    );
+    // The files are not replaced unasked, though none has the name given.
+    assert!(!svg.exists());
+    let said = p.refused(
+        "repeat_layout",
+        json!({ "id": id, "samples": first, "path": svg }),
+    );
+    assert!(said.contains("6 files exist"), "{said}");
+    p.tool(
+        "repeat_layout",
+        json!({ "id": id, "samples": first, "path": svg, "confirmed": true }),
+    );
+
+    // One file for the whole plate, and tiles on a sheet.
+    let whole = p.tool(
+        "repeat_layout",
+        json!({ "id": id, "plate": "Plate_001", "path": p.dir.join("all.pdf") }),
+    );
+    assert_eq!(
+        (&whole["pages"], &whole["files"]["count"]),
+        (&json!(96), &json!(1)),
+        "{whole}"
+    );
+    let tiles = json!({ "id": id, "samples": first[..5], "path": p.dir.join("tiles.png"), "arrange": "grid", "dpi": 72 });
+    let sheet = p.tool("repeat_layout", tiles.clone());
+    assert_eq!(sheet["files"]["count"], 1, "{sheet}");
+    if let Ok(folder) = std::env::var("FLOWGO_TEST_PICTURES") {
+        fs::copy(p.dir.join("tiles.png"), Path::new(&folder).join("tiles.png")).unwrap();
+    }
+    assert!(p.refused("repeat_layout", tiles).contains("would be replaced"));
+    assert_eq!(p.labels(), steps);
+    let page = header(&p, json!({ "id": id, "sample": first[5] }));
+    assert_eq!(page["warnings"]["count"], 1, "{page}");
+
+    // A control stays on every page; without one, two samples on a page
+    // would be the same one twice.
+    let over = p.tool(
+        "make_layout",
+        json!({ "samples": first[..2], "x": "B1-A", "population": "Cells" }),
+    )["layout"]
+        .clone();
+    let path = p.dir.join("over.svg");
+    let ask = json!({ "id": over, "samples": first[..5], "path": path });
+    let said = p.refused("repeat_layout", ask.clone());
+    assert!(said.contains("controls"), "{said}");
+    p.tool("change_layout", json!({ "id": over, "controls": [first[0]] }));
+    let report = p.tool("repeat_layout", ask);
+    let third = fs::read_to_string(report["files"]["list"][2].as_str().unwrap()).unwrap();
+    same_as(
+        json!({ "samples": [first[0], first[2]], "x": "B1-A", "population": "Cells" }),
+        &third,
+    );
+    assert!(
+        p.refused("repeat_layout", json!({ "id": over, "path": path }))
+            .contains("which samples")
+    );
+}

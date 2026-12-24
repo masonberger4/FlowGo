@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use super::plates::{shortened, text_of};
 use super::steps::{paths, picked};
 use crate::layout::{CreateLayout, RenderArgs};
+use crate::page_titles::{self, ABOVE, RIGHT, TITLE};
 use crate::plate::{HeatmapArgs, HeatmapStat, well_of_name, well_position};
 use crate::plate_picture::PlateExportArgs;
 use crate::{AppError, SampleRow, Session};
@@ -37,21 +38,15 @@ pub(super) const HEAT_STATS: [&str; 15] = [
 ];
 
 /// The most curves of an overlay: more cannot be told apart by colour.
-const MAX_OVERLAY: usize = PALETTE.len();
+pub(super) const MAX_OVERLAY: usize = PALETTE.len();
 /// The most plots of a page.
-const MAX_PLOTS: usize = 96;
+pub(super) const MAX_PLOTS: usize = 96;
 /// The room at the edges of the page, in points.
 const MARGIN: f64 = 24.0;
 /// The room left of a plot for its y axis.
 const LEFT: f64 = 58.0;
-/// The room above a plot for its title.
-const ABOVE: f64 = 24.0;
 /// The room below a plot for its x axis.
 const BELOW: f64 = 42.0;
-/// The room right of a plot.
-const RIGHT: f64 = 10.0;
-/// The height of a title's letters.
-const TITLE: f64 = 8.0;
 /// The longest side of the picture an agent gets, in pixels.
 const PICTURE: f64 = 1_600.0;
 
@@ -65,13 +60,13 @@ enum Arrange {
 
 /// A path of names as an agent writes it, which may have spaces around the
 /// slashes. Names can hold slashes themselves, so the whole is compared.
-fn same_path(path: &[String], asked: &str) -> bool {
+pub(super) fn same_path(path: &[String], asked: &str) -> bool {
     path.join("/") == asked || path.join(" / ") == asked
 }
 
 /// The parameter an agent named, by its short name or its label. A label
 /// that both a detector and its unmixed result carry means the result.
-fn parameter(session: &Session, rows: &[SampleRow], asked: &str) -> Result<String, AppError> {
+pub(super) fn parameter(session: &Session, rows: &[SampleRow], asked: &str) -> Result<String, AppError> {
     for row in rows {
         let known = session.parameter_rows(row.id)?;
         let labelled = |wanted: bool| {
@@ -128,11 +123,15 @@ fn parameter(session: &Session, rows: &[SampleRow], asked: &str) -> Result<Strin
 
 /// The samples that have a population, with its id in each, and those that
 /// lack it, for the reply.
-type Found = (Vec<(SampleRow, Option<u64>)>, Vec<Value>);
+pub(super) type Found = (Vec<(SampleRow, Option<u64>)>, Vec<Value>);
 
 /// Finds the population `asked` in every sample. Without one, every sample
 /// shows all events.
-fn with_population(session: &Session, rows: Vec<SampleRow>, asked: Option<&str>) -> Result<Found, AppError> {
+pub(super) fn with_population(
+    session: &Session,
+    rows: Vec<SampleRow>,
+    asked: Option<&str>,
+) -> Result<Found, AppError> {
     let Some(asked) = asked else {
         return Ok((rows.into_iter().map(|row| (row, None)).collect(), Vec::new()));
     };
@@ -164,7 +163,7 @@ fn place(row: &SampleRow) -> Option<(u32, u32)> {
 }
 
 /// The row and column of each plot on the page, counted from 0.
-fn places(rows: &[(SampleRow, Option<u64>)], columns: Option<u32>) -> Result<Vec<(u32, u32)>, AppError> {
+pub(super) fn places(rows: &[&SampleRow], columns: Option<u32>) -> Result<Vec<(u32, u32)>, AppError> {
     if let Some(columns) = columns {
         return Ok((0..rows.len() as u32)
             .map(|at| (at / columns, at % columns))
@@ -172,7 +171,7 @@ fn places(rows: &[(SampleRow, Option<u64>)], columns: Option<u32>) -> Result<Vec
     }
     let mut taken: BTreeMap<(u32, u32), &str> = BTreeMap::new();
     let mut places = Vec::with_capacity(rows.len());
-    for (row, _) in rows {
+    for row in rows {
         let at = place(row).ok_or_else(|| {
             AppError::invalid(format!(
                 "{} names no well, so it has no place on a plate. Use arrange: grid.",
@@ -195,7 +194,7 @@ fn places(rows: &[(SampleRow, Option<u64>)], columns: Option<u32>) -> Result<Vec
 
 /// The plots in a row, and the side of a plot, for a page that is easy to
 /// read: a few large ones on a Letter page, or many on a wider one.
-fn usual_columns(plots: usize) -> u32 {
+pub(super) fn usual_columns(plots: usize) -> u32 {
     match plots {
         0 | 1 => 1,
         2..=4 => 2,
@@ -213,19 +212,72 @@ fn side(columns: u32) -> f64 {
     }
 }
 
-/// A sample's name as the title of a plot `width` points wide. One that is
-/// too long is cut, with the well in front, since the well is often in the
-/// part that is lost.
-fn title(name: &str, well: Option<&str>, width: f64) -> String {
-    let room = (width / (TITLE * 0.55)) as usize;
-    if name.chars().count() <= room {
-        return name.to_owned();
+/// A plot of one sample with its title, as `make_layout` puts it on a page.
+pub(super) struct Part {
+    pub(super) title: (u64, TextItem),
+    /// Whether the title is the sample's name, written again when the
+    /// plot's width changes. Words of the person's own stay.
+    pub(super) named: bool,
+    pub(super) id: u64,
+    pub(super) plot: PlotItem,
+    pub(super) row: SampleRow,
+}
+
+/// A page of plots, one at each place (row and column from 0), all of the
+/// size that suits so many across.
+pub(super) fn set_out(parts: Vec<Part>, places: &[(u32, u32)]) -> (Page, Vec<Item>) {
+    let across = 1 + places.iter().map(|at| at.1).max().unwrap_or(0);
+    let down = 1 + places.iter().map(|at| at.0).max().unwrap_or(0);
+    let side = side(across);
+    let (wide, tall) = (LEFT + side + RIGHT, ABOVE + side + BELOW);
+    let mut page = Page::default();
+    page.width = page.width.max(2.0 * MARGIN + f64::from(across) * wide);
+    page.height = page.height.max(2.0 * MARGIN + f64::from(down) * tall);
+    let mut items = Vec::with_capacity(2 * parts.len());
+    for (part, (down, across)) in parts.into_iter().zip(places) {
+        let mut plot = part.plot;
+        plot.x = MARGIN + f64::from(*across) * wide + LEFT;
+        plot.y = MARGIN + f64::from(*down) * tall + ABOVE;
+        plot.width = side;
+        plot.height = side;
+        plot.legend = false;
+        let (id, mut text) = part.title;
+        (text.x, text.y) = page_titles::place(&plot);
+        if part.named {
+            text.text = page_titles::title(&part.row.name, part.row.well.as_deref(), side);
+        }
+        items.push(Item {
+            id,
+            kind: ItemKind::Text(text),
+        });
+        items.push(Item {
+            id: part.id,
+            kind: ItemKind::Plot(plot),
+        });
     }
-    let text = match well {
-        Some(well) => format!("{well}  {name}"),
-        None => name.to_owned(),
-    };
-    text.chars().take(room.saturating_sub(1)).chain(['…']).collect()
+    (page, items)
+}
+
+/// A title still without its place and words, which `set_out` gives it.
+pub(super) fn new_title() -> TextItem {
+    TextItem {
+        x: 0.0,
+        y: 0.0,
+        text: String::new(),
+        size: TITLE,
+        width: None,
+        height: None,
+        color: None,
+        border: None,
+    }
+}
+
+/// The plots in a row that an agent asked for.
+pub(super) fn columns_of(arguments: &Map<String, Value>) -> Option<u32> {
+    arguments
+        .get("columns")
+        .and_then(Value::as_u64)
+        .map(|columns| columns.clamp(1, 24) as u32)
 }
 
 /// `make_layout`.
@@ -294,53 +346,30 @@ pub fn make(session: &Session, mut arguments: Map<String, Value>) -> Result<Valu
         gates,
         layers,
     };
-    let mut page = Page::default();
-    let mut kinds = Vec::new();
-    if arrange == Arrange::Overlay {
+    let (page, items) = if arrange == Arrange::Overlay {
         let layers = rows.iter().enumerate().map(|(at, row)| layer(row, at)).collect();
-        kinds.push(ItemKind::Plot(plot(
-            MARGIN + LEFT,
-            MARGIN + ABOVE,
-            side(1),
-            layers,
-        )));
+        let kind = ItemKind::Plot(plot(MARGIN + LEFT, MARGIN + ABOVE, side(1), layers));
+        (Page::default(), vec![Item { id: 1, kind }])
     } else {
         let columns = match arrange {
             Arrange::Plate => None,
-            _ => Some(match arguments.get("columns").and_then(Value::as_u64) {
-                Some(columns) => columns.clamp(1, 24) as u32,
-                None => usual_columns(rows.len()),
-            }),
+            _ => Some(columns_of(&arguments).unwrap_or(usual_columns(rows.len()))),
         };
-        let places = places(&rows, columns)?;
-        let across = 1 + places.iter().map(|at| at.1).max().unwrap_or(0);
-        let down = 1 + places.iter().map(|at| at.0).max().unwrap_or(0);
-        let side = side(across);
-        let (wide, tall) = (LEFT + side + RIGHT, ABOVE + side + BELOW);
-        page.width = page.width.max(2.0 * MARGIN + f64::from(across) * wide);
-        page.height = page.height.max(2.0 * MARGIN + f64::from(down) * tall);
-        for (row, (down, across)) in rows.iter().zip(places) {
-            let left = MARGIN + f64::from(across) * wide + LEFT;
-            let top = MARGIN + f64::from(down) * tall + ABOVE;
-            // A text's words stand inside its box, 8 points from its edge.
-            kinds.push(ItemKind::Text(TextItem {
-                x: left - flowgo_layout::TEXT_BOX_PADDING,
-                y: top - ABOVE,
-                text: title(&row.0.name, row.0.well.as_deref(), side + RIGHT),
-                size: TITLE,
-                width: None,
-                height: None,
-                color: None,
-                border: None,
-            }));
-            kinds.push(ItemKind::Plot(plot(left, top, side, vec![layer(row, 0)])));
-        }
-    }
-    let items = kinds
-        .into_iter()
-        .zip(1..)
-        .map(|(kind, id)| Item { id, kind })
-        .collect();
+        let samples: Vec<&SampleRow> = rows.iter().map(|(row, _)| row).collect();
+        let places = places(&samples, columns)?;
+        let parts = rows
+            .iter()
+            .zip(0..)
+            .map(|(row, at)| Part {
+                title: (2 * at + 1, new_title()),
+                named: true,
+                id: 2 * at + 2,
+                plot: plot(0.0, 0.0, 0.0, vec![layer(row, 0)]),
+                row: row.0.clone(),
+            })
+            .collect();
+        set_out(parts, &places)
+    };
     let name = text_of(&arguments, "name").map(str::to_owned);
     let (wide, tall) = (page.width, page.height);
     let report = session.create_filled_layout(CreateLayout { name }, page, items)?;
@@ -402,7 +431,7 @@ pub fn show(session: &Session, arguments: &Map<String, Value>) -> Result<(Value,
     let frame = session.render_layout(&RenderArgs {
         id,
         scale: Some((PICTURE / longest).clamp(0.25, 1.5)),
-        sample: None,
+        sample: arguments.get("sample").and_then(Value::as_u64),
     })?;
     let warnings: Vec<Value> = frame.header["warnings"].as_array().cloned().unwrap_or_default();
     Ok((
@@ -413,6 +442,7 @@ pub fn show(session: &Session, arguments: &Map<String, Value>) -> Result<(Value,
             "height": frame.header["height"],
             "plots_with_gates": frame.header["plots_with_gates"],
             "warnings": { "count": warnings.len(), "list": shortened(warnings, 4_000) },
+            "plots": super::change_layout::plots(session, &row.layout),
         }),
         frame.data,
     ))
@@ -557,16 +587,13 @@ pub fn heat_map(session: &Session, mut arguments: Map<String, Value>) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use super::{short, title, usual_columns};
+    use super::{short, usual_columns};
 
     #[test]
-    fn numbers_and_titles_are_short() {
+    fn numbers_are_short() {
         assert_eq!(short(12_345.678), 12_346.0);
         assert_eq!(short(0.001_234_567), 0.001_234_6);
         assert_eq!(short(0.0), 0.0);
-        assert_eq!(title("A01.fcs", Some("A01"), 100.0), "A01.fcs");
-        assert_eq!(title(&"é".repeat(100), None, 44.0), format!("{}…", "é".repeat(9)));
-        assert_eq!(title("a long name", Some("A01"), 44.0), "A01  a lo…");
     }
 
     #[test]

@@ -18,6 +18,23 @@ Use this when the person wants plots on a page, histograms laid over each other,
 5. Call `show_layout` with `id: <layout>` and read `warnings` and `plots_with_gates`. If the person wanted gates and it is 0, the population has no gates on those parameters: check `plate_gates` for the population above the gate and its parameters. If you can see pictures, check that every plot has events in it.
 6. To save it, ask for the path unless the person gave one, and call `export_layout` with `id: <layout>` and `path`, a full path ending in `.pdf`, `.png`, `.svg`, `.jpg` or `.pptx`.
 
+## Steps to change a layout
+
+1. Call `list_layouts` for its number unless you have it, then `show_layout` with `id: <layout>`. `plots` gives the number of each plot and what it shows.
+2. Call `change_layout` with `id: <layout>` and only what should change: `x`, `y`, `population`, `gates`, `count_axis`, `name`, `add_samples`, `remove_samples`, `remove_plots`, `columns` or `arrange`. It holds for every plot. For some of them, add `plots: [<numbers>]`. For histograms instead of dot plots, give `y: "none"`.
+3. Read `without_the_population`: those samples left the page. Tell the person which.
+4. Call `show_layout` again and check it as above. If it is not what the person wanted, call `undo`.
+
+## Steps to repeat a layout over samples
+
+Use this when the person wants the same page for every sample, such as a gating strategy or one sample against a control.
+
+1. Start from a layout of one sample. The person may have one; `list_layouts` shows them. Otherwise call `make_layout` with `samples: [<one id>]`.
+2. If a control should be on every page, such as an unstained sample, call `change_layout` with `add_samples: [<control>]` and `controls: [<control>]`.
+3. Call `show_layout` with `id: <layout>` and `sample: <another sample>`. It shows that sample's page.
+4. Ask for the path unless the person gave one, and call `repeat_layout` with `id: <layout>`, PICK and `path`. A path ending in `.pdf` or `.pptx` puts all pages in one file. Add `arrange: "grid"` when the person wants the samples side by side.
+5. Tell the person how many pages were written, where, and what `warnings` says.
+
 ## Steps for a heat map
 
 1. Pick the samples of one plate, as above.
@@ -28,5 +45,5 @@ Use this when the person wants plots on a page, histograms laid over each other,
 
 ## Do not
 
-- Do not write positions or sizes yourself. If a page is not what the person wants, call `undo` and `make_layout` again, or let them arrange it under Layouts.
+- Do not write positions or sizes yourself. If a page is not what the person wants, call `change_layout`, or let them arrange it under Layouts.
 - Do not work out averages, ratios or fold changes from a heat map yourself. Use `results_table` or a formula column.
