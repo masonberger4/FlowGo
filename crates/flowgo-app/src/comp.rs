@@ -37,6 +37,7 @@ use flowgo_journal::{Command, CommandError, Edit, Step};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
+use crate::lost_gates::{LostGates, lost};
 use crate::sample::SampleRecord;
 use crate::session::{Open, Session, WorkspaceState, run};
 
@@ -444,6 +445,10 @@ pub struct ApplyArgs {
     /// What the matrix was made from, kept with it.
     #[serde(default)]
     pub setup: Setup,
+    /// Stop before anything is stored when gates of the samples would lose
+    /// a parameter they are on. The reply then says which, in `held`.
+    #[serde(default)]
+    pub hold: bool,
 }
 
 /// What a matrix was made from: kept with the matrix so that the screen can
@@ -470,13 +475,28 @@ pub struct AssignArgs {
     pub matrix: Option<u64>,
     /// The samples.
     pub samples: Vec<u64>,
+    /// Stop before anything is stored when gates of the samples would lose
+    /// a parameter they are on. The reply then says which, in `held`.
+    #[serde(default)]
+    pub hold: bool,
 }
 
-/// The arguments of `comp.get` and `comp.remove`.
+/// The arguments of `comp.get`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct MatrixArgs {
     /// The matrix's id.
     pub id: u64,
+}
+
+/// The arguments of `comp.remove`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RemoveArgs {
+    /// The matrix's id.
+    pub id: u64,
+    /// Stop before anything is stored when gates of the samples would lose
+    /// a parameter they are on. The reply then says which, in `held`.
+    #[serde(default)]
+    pub hold: bool,
 }
 
 /// A sample that was left out of a step, and why.
@@ -503,6 +523,10 @@ pub struct CompReport {
     pub assigned: Vec<u64>,
     /// The samples that were left out.
     pub left_out: Vec<LeftOut>,
+    /// The gates that would have been lost, when the step was to hold for
+    /// them. Nothing was stored then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<LostGates>,
     /// The workspace after the step.
     pub state: WorkspaceState,
 }
@@ -788,7 +812,16 @@ fn comp_report(
         matrix,
         assigned,
         left_out,
+        held: None,
         state: open.state()?,
+    })
+}
+
+/// The reply of a step that stopped because gates would be lost.
+fn held_report(open: &Open, held: LostGates, left_out: Vec<LeftOut>) -> Result<CompReport, AppError> {
+    Ok(CompReport {
+        held: Some(held),
+        ..comp_report(open, None, Vec::new(), left_out)?
     })
 }
 
@@ -1434,6 +1467,11 @@ impl Session {
                 left_out.first().map_or("", |first| first.reason.as_str())
             )));
         }
+        if arguments.hold
+            && let Some(held) = lost(open, &fits, Some(&matrix))?
+        {
+            return held_report(open, held, left_out);
+        }
         let command = StoreMatrix {
             matrix,
             setup,
@@ -1488,6 +1526,12 @@ impl Session {
                 (fits, Vec::new(), label)
             }
         };
+        if arguments.hold {
+            let matrix = arguments.matrix.and_then(|id| open.model.matrix(MatrixId(id)));
+            if let Some(held) = lost(open, &fits, matrix)? {
+                return held_report(open, held, left_out);
+            }
+        }
         let step = if fits.is_empty() {
             None
         } else {
@@ -1509,7 +1553,7 @@ impl Session {
 
     /// Deletes a stored matrix, as one step of undo. The samples that used
     /// it are left without one.
-    pub fn comp_remove(&self, arguments: &MatrixArgs) -> Result<CompReport, AppError> {
+    pub fn comp_remove(&self, arguments: &RemoveArgs) -> Result<CompReport, AppError> {
         let mut guard = self.lock();
         let open = guard.as_mut().ok_or_else(AppError::no_workspace)?;
         let id = MatrixId(arguments.id);
@@ -1519,6 +1563,11 @@ impl Session {
             .map(|matrix| matrix.name.clone())
             .ok_or_else(|| AppError::not_found(format!("The workspace has no matrix {}.", id.0)))?;
         let users = samples_of(open, id);
+        if arguments.hold
+            && let Some(held) = lost(open, &users, None)?
+        {
+            return held_report(open, held, Vec::new());
+        }
         let step = run(open, |file| file.execute(&DropMatrix { id, name }))?;
         comp_report(open, step, users, Vec::new())
     }

@@ -9,7 +9,8 @@ words, such as "gate single live cells on every sample of plate 1, then make
 a table of % CD45+ per well". Each step the agent takes shows in the panel
 and happens in the workspace as an ordinary edit: it is on screen, on the
 Undo list and saved with the workspace. Steps that remove gates, replace a
-sample's gates or overwrite a file are held back until you say yes.
+sample's gates or overwrite a file are held back until you say yes. So is a
+matrix that would leave gates without the parameter they are on.
 
 An agent can name a job of several steps, such as "Unmix and gate plate 1".
 All of it is then one entry on the Undo list, and one Undo takes it back. It

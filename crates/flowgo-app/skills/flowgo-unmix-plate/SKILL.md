@@ -14,7 +14,7 @@ Use this when samples need unmixing or compensation. FlowGo grades the controls,
    - unstained: `use: "unstained"`
    - stained with one stain: `use: "stain"` and `stain: "<name>"`. Several wells may carry the same stain. Give them the same name.
    - stained with the live/dead dye only: also `use: "stain"`, all with one name such as "Live/Dead". Without these wells the dye's light ends up in the other stains.
-4. Call `unmix_plate` with PICK, and `controls` as confirmed or `map`. Add `save_map: "<name>"` if the next plate has the same layout, so that it needs only the map's name.
+4. Call `unmix_plate` with PICK, and `controls` as confirmed or `map`. Add `save_map: "<name>"` if the next plate has the same layout, so that it needs only the map's name. If it answers "Held back", gates of these samples are on parameters the new matrix does not give: tell the person which gates, and call it again with `confirmed: true` only after a yes.
 5. Read `notes` and the grades in the reply.
 
 ## What the reply means

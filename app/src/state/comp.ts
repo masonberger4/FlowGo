@@ -9,10 +9,12 @@ import {
   type CompMethod,
   type CompPreview,
   type CompReport,
+  type CompSetup,
   type ControlMap,
   type ControlSpec,
   type ControlUse,
   errorMessage,
+  type LostGates,
   type MapEntry,
   type MatrixRow,
   type MatrixSpec,
@@ -84,6 +86,15 @@ export interface CompState {
   viewing: StoredMatrix | null;
   /** The stored matrix the preview was applied as, so that it is not stored twice. */
   storedAs: number | null;
+  /** A step that waits for the person's yes, because it takes gates away. */
+  asking: Asking | null;
+}
+
+export interface Asking {
+  lost: LostGates;
+  /** What the step does, for the button that goes on. */
+  action: "Apply" | "Take off" | "Delete";
+  go: () => Promise<void>;
 }
 
 const UNSTAINED_WORDS = ["unstain", "cells only", "blank", "no stain", "unlabel"];
@@ -212,6 +223,7 @@ const START: CompState = {
   saved: [],
   viewing: null,
   storedAs: null,
+  asking: null,
 };
 
 export class CompStore {
@@ -299,7 +311,7 @@ export class CompStore {
     // A proposal that is on its way would fill the list again.
     this.proposing++;
     if (this.state.working === "propose") this.set({ working: null });
-    this.set({ controls: [], preview: null, stale: false, channels: null, storedAs: null, source: "", notes: [] });
+    this.set({ controls: [], preview: null, stale: false, channels: null, storedAs: null, source: "", notes: [], asking: null });
   };
 
   private change(sample: number, patch: Partial<ControlDraft>): void {
@@ -395,10 +407,12 @@ export class CompStore {
     // What is missing is said beside the lists and the button.
     if (this.state.working !== null || notReady(this.state.controls) !== null) return;
     const { controls, channels, methodPicked, method, autofluorescence, saved } = this.state;
+    const samples = this.scoped();
     this.set({ working: "unmix" });
     try {
       const reply = await this.main.host.call<UnmixReply>("comp.unmix", {
-        samples: this.scoped(),
+        samples,
+        hold: true,
         controls: specs(controls),
         // Without the detectors the engine picks the method that suits the instrument.
         ...(methodPicked || channels !== null ? { method, name: freshName(method, saved, this.place()) } : {}),
@@ -407,6 +421,7 @@ export class CompStore {
       const { preview, report } = reply;
       await this.main.adopt(report.state);
       const now = this.state;
+      const { held } = report;
       this.set({
         preview,
         method: preview.method,
@@ -415,6 +430,17 @@ export class CompStore {
         storedAs: report.matrix,
         name: preview.matrix?.name ?? "",
       });
+      if (held !== undefined && preview.matrix !== null) {
+        // Nothing was stored. The matrix is there already, so a yes does not build it again.
+        const matrix = preview.matrix;
+        const setup = {
+          controls: specs(controls),
+          autofluorescence: preview.method === "spectral" && autofluorescence,
+          ...(preview.quality == null ? {} : { quality: preview.quality }),
+        };
+        this.set({ asking: { lost: held, action: "Apply", go: () => this.store({ matrix, samples, setup }) } });
+        return;
+      }
       this.tell(report, `Applied the matrix ${preview.matrix?.name ?? ""} to ${plural(report.assigned.length, "sample", "samples")}.`);
       await this.loadSaved();
     } catch (error) {
@@ -523,18 +549,37 @@ export class CompStore {
     this.main.toast("info", text + left, detail);
   }
 
-  /** Runs one command that changes the workspace, and tells what it did. */
+  /** Goes on with the step that would take gates away. */
+  goOn = async (): Promise<void> => {
+    const { asking } = this.state;
+    if (asking === null) return;
+    this.set({ asking: null });
+    await asking.go();
+  };
+
+  /** Leaves the step undone. Nothing was stored. */
+  leave = (): void => this.set({ asking: null });
+
+  /**
+   * Runs one command that changes the workspace, and tells what it did. One that would take gates away is held
+   * back: `ask` is then what a yes does.
+   */
   private async step(
     working: "apply" | "edit",
     command: string,
     args: Record<string, unknown>,
     told: (report: CompReport) => string,
+    ask: Omit<Asking, "lost"> | null,
   ): Promise<CompReport | null> {
     if (this.state.working !== null) return null;
     this.set({ working });
     try {
-      const report = await this.main.host.call<CompReport>(command, args);
+      const report = await this.main.host.call<CompReport>(command, ask === null ? args : { ...args, hold: true });
       await this.main.adopt(report.state);
+      if (report.held !== undefined && ask !== null) {
+        this.set({ asking: { ...ask, lost: report.held } });
+        return null;
+      }
       if (report.done) this.tell(report, told(report));
       await this.loadSaved();
       return report;
@@ -551,9 +596,7 @@ export class CompStore {
     const { preview, stale, name, method, autofluorescence, controls, storedAs } = this.state;
     if (preview?.matrix == null || stale || storedAs !== null) return;
     const matrix: MatrixSpec = { ...preview.matrix, name: name.trim() === "" ? preview.matrix.name : name.trim() };
-    const report = await this.step(
-      "apply",
-      "comp.apply",
+    await this.store(
       {
         matrix,
         samples: this.targets(),
@@ -564,37 +607,64 @@ export class CompStore {
           ...(preview.quality == null ? {} : { quality: preview.quality }),
         },
       },
+      true,
+    );
+  };
+
+  /** Stores a matrix and gives it to samples. With `ask`, a matrix that takes gates away waits for a yes. */
+  private async store(args: { matrix: MatrixSpec; samples: number[]; setup: CompSetup }, ask = false): Promise<void> {
+    const { name } = args.matrix;
+    const report = await this.step(
+      "apply",
+      "comp.apply",
+      { ...args },
       (done) =>
         done.assigned.length === 0
-          ? `Saved the matrix ${matrix.name}.`
-          : `Applied the matrix ${matrix.name} to ${plural(done.assigned.length, "sample", "samples")}.`,
+          ? `Saved the matrix ${name}.`
+          : `Applied the matrix ${name} to ${plural(done.assigned.length, "sample", "samples")}.`,
+      ask ? { action: "Apply", go: () => this.store(args) } : null,
     );
     if (report?.matrix != null) {
       this.set({ storedAs: report.matrix });
       await this.view(report.matrix);
     }
-  };
+  }
 
   /** Gives a stored matrix to samples, or takes theirs away when `matrix` is null. */
-  assign = async (matrix: number | null, samples: readonly number[]): Promise<void> => {
+  assign = (matrix: number | null, samples: readonly number[]): Promise<void> => this.give(matrix, samples, true);
+
+  private async give(matrix: number | null, samples: readonly number[], ask: boolean): Promise<void> {
     const name = this.state.saved.find((row) => row.id === matrix)?.name ?? "";
-    const report = await this.step("edit", "comp.assign", { matrix, samples }, (done) =>
-      matrix === null
-        ? `Took the matrix off ${plural(done.assigned.length, "sample", "samples")}.`
-        : `Applied the matrix ${name} to ${plural(done.assigned.length, "sample", "samples")}.`,
+    const report = await this.step(
+      "edit",
+      "comp.assign",
+      { matrix, samples },
+      (done) =>
+        matrix === null
+          ? `Took the matrix off ${plural(done.assigned.length, "sample", "samples")}.`
+          : `Applied the matrix ${name} to ${plural(done.assigned.length, "sample", "samples")}.`,
+      ask ? { action: matrix === null ? "Take off" : "Apply", go: () => this.give(matrix, samples, false) } : null,
     );
     if (report !== null && !report.done) {
       this.main.toast("info", matrix === null ? "None of these samples has a matrix." : "These samples have this matrix already.");
     }
     if (this.state.viewing !== null) await this.view(this.state.viewing.id);
-  };
+  }
 
   /** Deletes a stored matrix. Undo brings it back with its samples. */
-  remove = async (id: number): Promise<void> => {
+  remove = (id: number): Promise<void> => this.drop(id, true);
+
+  private async drop(id: number, ask: boolean): Promise<void> {
     const name = this.state.saved.find((row) => row.id === id)?.name ?? "";
-    const report = await this.step("edit", "comp.remove", { id }, () => `Deleted the matrix ${name}. Undo brings it back.`);
+    const report = await this.step(
+      "edit",
+      "comp.remove",
+      { id },
+      () => `Deleted the matrix ${name}. Undo brings it back.`,
+      ask ? { action: "Delete", go: () => this.drop(id, false) } : null,
+    );
     if (report !== null && this.state.viewing?.id === id) this.set({ viewing: null });
-  };
+  }
 
   /** Reads the stored matrices. A matrix being looked at that is gone, after an undo, is let go. */
   loadSaved = async (): Promise<void> => {

@@ -7,5 +7,6 @@
 - A control from a map or the names carries `why`. Choosing another plate or map replaces those and keeps the ones picked by hand; keeping the list as a map marks its wells as the map's, so the next plate's wells take their place.
 - The samples are all, the selection, a plate or a group (`plateSources` of the heat map). Some instruments give every plate one name, so groups matter. A map over more than one plate is refused with a note, and no control is taken.
 - Choices (FlowGo's own): a matrix built for a plate or group carries its name; deleting a map asks first, since undo does not cover it; grades are shown for stored matrices too.
+- A matrix that would take away parameters gates use is held and asked about first (`LostGates.tsx`, `CompState.asking`; gate-journal.md).
 - Not built: per-cell autofluorescence fit in the screen; editing coefficients.
 - The preview shows one line per stain with its grade (`.comp-stain-quality`) and the engine's notes as banners. Grades, pooling and comp.unmix: unmix-plate.md.

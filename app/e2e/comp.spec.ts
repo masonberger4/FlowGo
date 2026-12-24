@@ -95,6 +95,13 @@ function answerPrompt(page: Page, text: string): void {
   page.once("dialog", (dialog) => void dialog.accept(text));
 }
 
+async function engine<T>(page: Page, command: string, args: Record<string, unknown> = {}): Promise<T> {
+  const response = await page.request.post("/api/call", { headers: { "x-flowgo-dev": "1" }, data: { command, args } });
+  const reply = (await response.json()) as { ok: boolean; value?: T; error?: { message?: string } };
+  if (!reply.ok) throw new Error(`${command}: ${reply.error?.message ?? "the engine refused"}`);
+  return reply.value as T;
+}
+
 const undo = (page: Page) => page.getByRole("button", { name: "Undo" });
 const savedRows = (page: Page) => page.locator(".comp-saved-row");
 const matrixRows = (page: Page) => page.locator(".comp-matrix tbody tr");
@@ -288,6 +295,68 @@ test("builds and applies in one click with the controls the names give", async (
   // It was one step.
   await undo(page).click();
   await expect(savedRows(page)).toHaveCount(0);
+});
+
+test("asks before a matrix takes away a parameter that gates use", async ({ page }) => {
+  await newWorkspace(page, join(scratch, "Lost gates.flowgo"), data, 5);
+  await openScreen(page);
+  const oneStep = page.getByRole("button", { name: "Build and apply" });
+  const box = page.getByRole("alertdialog");
+  const applied = page.locator(".toast", { hasText: "Applied the matrix" });
+  await oneStep.click();
+  await expect(savedRows(page)).toHaveCount(1);
+
+  // Gates on what the matrix gives, in two samples, made behind the page's back.
+  const samples = await engine<{ id: number }[]>(page, "samples.list");
+  for (const { id } of samples.slice(0, 2)) {
+    const names = (await engine<{ name: string }[]>(page, "scales.list", { sample: id })).map((row) => row.name);
+    const add = async (name: string, parent: number | null, parameter: string) => {
+      const gate = { type: "range", x: names.indexOf(parameter), range: { min: 0 } };
+      return (await engine<{ ids: number[] }>(page, "gates.add", { sample: id, name, parent, gate })).ids[0] ?? null;
+    };
+    const live = await add("Live", null, "Comp-B2-A");
+    await add("Inner", live, "FSC-A");
+  }
+  await page.reload();
+  await openScreen(page);
+  await oneStep.click();
+  // The same controls give the same parameters, so nothing is asked.
+  await expect(savedRows(page)).toHaveCount(2);
+  await expect(box).toHaveCount(0);
+
+  // Without the PE control there is no Comp-B2-A. The box names the gate, and Cancel stores nothing.
+  await page.locator(".comp-control", { hasText: "PE.fcs" }).getByRole("button", { name: /out of the controls/ }).click();
+  await oneStep.click();
+  await expect(box).toContainText("A gate would show no events");
+  await expect(box).toContainText("Live on Comp-B2-A, 2 samples");
+  await expect(box).toContainText("1 population that depends on it would be empty too");
+  await expect(box.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await box.getByRole("button", { name: "Cancel" }).click();
+  await expect(box).toHaveCount(0);
+  await expect(savedRows(page)).toHaveCount(2);
+  await expect(page.getByRole("heading", { name: "Compensation matrix, not saved yet" })).toBeVisible();
+
+  // The built matrix asks again from its own button, and Esc closes only the box.
+  await page.getByRole("button", { name: "Apply matrix" }).click();
+  await expect(box).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(box).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Compensation and unmixing" })).toBeVisible();
+
+  // A yes goes through, as one step of undo.
+  await oneStep.click();
+  await box.getByRole("button", { name: "Apply anyway" }).click();
+  await expect(applied.last()).toBeVisible();
+  await expect(savedRows(page)).toHaveCount(3);
+  await undo(page).click();
+  await expect(savedRows(page)).toHaveCount(2);
+
+  // Deleting the matrix the samples use asks too.
+  await savedRows(page).nth(1).click();
+  await page.locator(".comp-actions").getByRole("button", { name: "Delete" }).click();
+  await expect(box).toContainText("Live on Comp-B2-A, 2 samples");
+  await box.getByRole("button", { name: "Delete anyway" }).click();
+  await expect(savedRows(page)).toHaveCount(1);
 });
 
 test("unmixes the next plate with a control map of the first", async ({ page }) => {

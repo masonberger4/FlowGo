@@ -564,6 +564,15 @@ export interface LeftOut {
   reason: string;
 }
 
+/** The gates a change of matrix would take away (crates/flowgo-app/src/lost_gates.rs). */
+export interface LostGates {
+  gates: { gate: string; parameters: string[]; samples: number }[];
+  /** The populations that would go with those gates. */
+  inside: string[];
+  samples: number;
+  text: string;
+}
+
 /** The reply of `comp.apply`, `comp.assign` and `comp.remove`. */
 export interface CompReport {
   done: boolean;
@@ -571,6 +580,8 @@ export interface CompReport {
   matrix: number | null;
   assigned: number[];
   left_out: LeftOut[];
+  /** The gates that would have been lost, when the step was to hold for them. Nothing was stored then. */
+  held?: LostGates;
   state: WorkspaceState;
 }
 

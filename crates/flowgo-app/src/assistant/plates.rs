@@ -8,8 +8,9 @@
 
 use serde_json::{Map, Value, json};
 
+use super::tools::HELD;
 use crate::comp::{
-    ApplyArgs, AssignArgs, ChannelArgs, ControlSpec, LeftOut, Method, Preview, RunArgs, Setup,
+    ApplyArgs, AssignArgs, ChannelArgs, CompReport, ControlSpec, LeftOut, Method, Preview, RunArgs, Setup,
 };
 use crate::controlmap::{ProposeArgs, Proposed, UnmixArgs};
 use crate::{AppError, SampleRow, Session};
@@ -476,6 +477,14 @@ fn left_out(samples: &[LeftOut]) -> Value {
     })
 }
 
+/// Holds a step back that would take gates away, naming them.
+fn held(report: &CompReport) -> Result<(), AppError> {
+    match &report.held {
+        Some(gates) => Err(AppError::new(HELD, gates.text.clone())),
+        None => Ok(()),
+    }
+}
+
 /// `compensation_channels`.
 pub fn channels(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
     let samples: Vec<u64> = pick(session, &mut arguments)?.iter().map(|row| row.id).collect();
@@ -496,7 +505,7 @@ pub fn preview(session: &Session, mut arguments: Map<String, Value>) -> Result<V
 /// The matrix never passes through the model: an assistant that sent back
 /// some two thousand values could change one, and the engine is the only
 /// one that should decide them.
-pub fn apply(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
+pub fn apply(session: &Session, mut arguments: Map<String, Value>, yes: bool) -> Result<Value, AppError> {
     let mut run = run_arguments(session, &mut arguments)?;
     let to: Vec<u64> = if picks(&arguments) {
         pick(session, &mut arguments)?.iter().map(|row| row.id).collect()
@@ -519,7 +528,9 @@ pub fn apply(session: &Session, mut arguments: Map<String, Value>) -> Result<Val
             autofluorescence: run.autofluorescence,
             quality: preview.quality.clone(),
         },
+        hold: !yes,
     })?;
+    held(&report)?;
     let mut built = summary(&preview);
     if let Some(map) = built.as_object_mut() {
         // The controls were shown by the preview; the reply keeps to what
@@ -578,7 +589,7 @@ pub fn propose(session: &Session, mut arguments: Map<String, Value>) -> Result<V
 
 /// `unmix_plate`: controls, matrix and the matrix given to the plate, as
 /// one step of undo.
-pub fn unmix(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
+pub fn unmix(session: &Session, mut arguments: Map<String, Value>, yes: bool) -> Result<Value, AppError> {
     let controls: Vec<ControlSpec> = match arguments.remove("controls") {
         Some(Value::Null) | None => Vec::new(),
         Some(value) => serde_json::from_value(value)?,
@@ -614,7 +625,9 @@ pub fn unmix(session: &Session, mut arguments: Map<String, Value>) -> Result<Val
         method,
         autofluorescence,
         name,
+        hold: !yes,
     })?;
+    held(&reply.report)?;
     let mut built = summary(&reply.preview);
     let mut notes = reply.notes.clone();
     if let Some(map) = built.as_object_mut() {
@@ -643,7 +656,7 @@ pub fn unmix(session: &Session, mut arguments: Map<String, Value>) -> Result<Val
 
 /// `assign_compensation`: gives a stored matrix to the picked samples, or
 /// takes theirs away.
-pub fn assign(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
+pub fn assign(session: &Session, mut arguments: Map<String, Value>, yes: bool) -> Result<Value, AppError> {
     let matrix = match arguments.remove("matrix") {
         Some(Value::Null) | None => None,
         Some(value) => Some(
@@ -658,7 +671,12 @@ pub fn assign(session: &Session, mut arguments: Map<String, Value>) -> Result<Va
         ));
     }
     let samples = pick(session, &mut arguments)?.iter().map(|row| row.id).collect();
-    let report = session.comp_assign(&AssignArgs { matrix, samples })?;
+    let report = session.comp_assign(&AssignArgs {
+        matrix,
+        samples,
+        hold: !yes,
+    })?;
+    held(&report)?;
     Ok(json!({
         "done": report.done,
         "label": report.label,
