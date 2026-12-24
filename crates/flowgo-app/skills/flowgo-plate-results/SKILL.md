@@ -12,6 +12,10 @@ Use this when the person wants a plate worked from start to finish. FlowGo makes
 - When a tool answers "Held back", ask the person. Call it again with `confirmed: true` only after a yes.
 - When a tool fails, read its message and fix the call once. If it fails again, stop and tell the person what it said.
 
+## Before the first step
+
+Call `workspace_state`. If the plate belongs in another workspace, call `open_workspace` with its path, or `create_workspace` with a new path and then `add_samples` with the folder of the FCS files. Ask the person for a path you do not know. If another workspace is open, FlowGo holds this back until the person says yes to closing it.
+
 ## Steps
 
 1. Call `list_samples` with `limit: 5` and read the names, the plate and `total`. If the plate is not clear, look at more rows and ask the person which one. Pick it the same way in every later call: `plate: "<plate>"`, or `name_contains: "<text>"` when several plates carry the same plate name. Below, PICK stands for that argument.

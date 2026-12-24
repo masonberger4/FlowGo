@@ -26,7 +26,10 @@ const MAX_COLUMNS: usize = 120;
 pub(super) const TABLE_PAGE: usize = 300;
 
 /// The samples a step is for, which the caller must have named.
-fn picked(session: &Session, arguments: &mut Map<String, Value>) -> Result<Vec<SampleRow>, AppError> {
+pub(super) fn picked(
+    session: &Session,
+    arguments: &mut Map<String, Value>,
+) -> Result<Vec<SampleRow>, AppError> {
     if !picks(arguments) {
         return Err(AppError::invalid(
             "Say which samples: samples, plate, group or name_contains.",
@@ -84,6 +87,21 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
     let samples: Vec<u64> = rows.iter().map(|row| row.id).collect();
     arguments.insert("samples".to_owned(), json!(samples));
     let report = session.auto_plate(serde_json::from_value(Value::Object(arguments))?)?;
+    let by_well = wells_tell_apart(&rows);
+    let mut marked = Vec::new();
+    for row in rows
+        .iter()
+        .filter(|row| report.review.iter().any(|entry| entry.sample == row.id))
+    {
+        // The marks in the gate records are the ones of this review, and
+        // name the population. Older ones of the sample are left out.
+        marked.extend(marks(session, row, by_well)?.0.into_iter().filter(|mark| {
+            report.review.iter().any(|entry| {
+                entry.sample == mark.sample && entry.gate == mark.gate && entry.reason == mark.reason
+            })
+        }));
+    }
+    let to_check = grouped(&marked, by_well, 6_000);
     Ok(json!({
         "done": report.report.done,
         "label": report.report.label,
@@ -92,10 +110,7 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
         "steps_placed": placed,
         "notes": notes,
         "used_a_shared_gate": report.shared,
-        "to_check": {
-            "count": report.review.len(),
-            "gates": shortened(report.review.iter().map(|entry| json!(entry)).collect(), 6_000),
-        },
+        "to_check": to_check,
         "live_gate_set_by_width": report.lone,
         "live_gate_set_by_other_samples": report.borrowed,
         "skipped": {
@@ -132,7 +147,7 @@ fn usual(
 }
 
 /// A sample's populations as paths of names, parents before children.
-fn paths(session: &Session, sample: u64) -> Result<Vec<(u64, Vec<String>)>, AppError> {
+pub(super) fn paths(session: &Session, sample: u64) -> Result<Vec<(u64, Vec<String>)>, AppError> {
     let sample = session.sampled(sample)?;
     let mut found: Vec<(u64, Vec<String>)> = Vec::new();
     let mut waiting: Vec<_> = sample.def.iter().flat_map(|def| def.populations()).collect();
@@ -419,6 +434,45 @@ fn by_reason(marked: &[Marked]) -> Vec<Value> {
         .collect()
 }
 
+/// Whether every sample has a well of its own, so that the well names it.
+fn wells_tell_apart(rows: &[SampleRow]) -> bool {
+    let mut wells: Vec<&str> = rows.iter().filter_map(|row| row.well.as_deref()).collect();
+    wells.sort_unstable();
+    wells.dedup();
+    wells.len() == rows.len()
+}
+
+/// The marked automatic gates of a sample that are as FlowGo placed them,
+/// and how many marked ones were changed since.
+fn marks(session: &Session, row: &SampleRow, by_well: bool) -> Result<(Vec<Marked>, usize), AppError> {
+    let place = row.well.as_ref().filter(|_| by_well).unwrap_or(&row.name);
+    let (changed, stand): (Vec<_>, Vec<_>) = session
+        .auto_marks(row.id)?
+        .into_iter()
+        .partition(|mark| mark.changed);
+    let stand = stand
+        .into_iter()
+        .map(|mark| Marked {
+            sample: row.id,
+            name: row.name.clone(),
+            place: place.clone(),
+            population: mark.population,
+            gate: mark.gate,
+            reason: mark.reason,
+        })
+        .collect();
+    Ok((stand, changed.len()))
+}
+
+/// Marked gates as a reply lists them.
+fn grouped(marked: &[Marked], by_well: bool, room: usize) -> Value {
+    json!({
+        "count": marked.len(),
+        "groups": shortened(by_reason(marked), room),
+        "all_lists": ["sample", if by_well { "well" } else { "name" }, "population"],
+    })
+}
+
 /// `check_plate`: what of the picked samples a person should look at.
 pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
     let rows = picked(session, &mut arguments)?;
@@ -466,10 +520,7 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
         matrices.push(reply);
     }
 
-    let mut wells: Vec<&str> = rows.iter().filter_map(|row| row.well.as_deref()).collect();
-    wells.sort_unstable();
-    wells.dedup();
-    let by_well = wells.len() == rows.len();
+    let by_well = wells_tell_apart(&rows);
     let (mut marked, mut moved) = (Vec::new(), 0);
     let (mut ungated, mut few, mut problems) = (Vec::new(), Vec::new(), Vec::new());
     for row in &rows {
@@ -484,24 +535,9 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
             ungated.push(json!(row.id));
             continue;
         }
-        for mark in session.auto_marks(row.id)? {
-            if mark.changed {
-                moved += 1;
-            } else {
-                marked.push(Marked {
-                    sample: row.id,
-                    name: row.name.clone(),
-                    place: row
-                        .well
-                        .clone()
-                        .filter(|_| by_well)
-                        .unwrap_or_else(|| row.name.clone()),
-                    population: mark.population,
-                    gate: mark.gate,
-                    reason: mark.reason,
-                });
-            }
-        }
+        let (stand, changed) = marks(session, row, by_well)?;
+        marked.extend(stand);
+        moved += changed;
         let tree = session.gate_tree(row.id)?;
         if let Some(problem) = tree
             .problem
@@ -540,11 +576,7 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
         "matrices": matrices,
         "without_matrix": list(bare, 1_500),
         "without_gates": list(ungated, 1_500),
-        "gates_to_look_at": {
-            "count": marked.len(),
-            "groups": shortened(by_reason(&marked), 8_000),
-            "all_lists": ["sample", if by_well { "well" } else { "name" }, "population"],
-        },
+        "gates_to_look_at": grouped(&marked, by_well, 8_000),
         "marked_gates_changed_since": moved,
         "few_events": { "fewer_than": FEW_EVENTS, "count": few.len(), "list": shortened(few, 4_000) },
         "problems": list(problems, 3_000),

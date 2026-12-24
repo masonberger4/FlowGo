@@ -1,9 +1,9 @@
 # AI assistant and tool server (MCP) (PR 67, 70, 90, 107)
 
-- User guide: docs/assistant.md. Code: crates/flowgo-app/src/assistant/ (tools.rs: the tool list; plates.rs: the tools for whole plates; steps.rs and skills.rs: assistant-skills.md; qfacs.rs: app-qfacs.md; mcp.rs, server.rs, client.rs). Commands assistant.get, set, activity, chat, tools; settings in <data_dir>/assistant.json.
+- User guide: docs/assistant.md. Code: crates/flowgo-app/src/assistant/ (tools.rs: the tool list; plates.rs: the tools for whole plates; steps.rs and skills.rs: assistant-skills.md; qfacs.rs: app-qfacs.md; workspaces.rs: assistant-workspaces.md; layouts.rs: assistant-skills.md; mcp.rs, server.rs, client.rs). Commands assistant.get, set, activity, chat, tools; settings in <data_dir>/assistant.json.
 - Tool server: MCP Streamable HTTP on the local machine; bearer token required; refuses web pages and other host names; off by default. The Tauri shell and devhost start it with `assistant::server::serve`.
 - Panel modes: agent (default) talks to a local Hermes Agent API server; direct sends the tools to a plain OpenAI-compatible server and runs the tool calls itself, up to 24 rounds per message. Only http:// addresses are allowed.
-- Held until the person says yes (confirmed: true): remove_gates, apply_group_gates, copy_gates without keep, and an export or save that would overwrite a file.
+- Held until the person says yes (confirmed: true): remove_gates, apply_group_gates, copy_gates without keep, an export or save that would overwrite a file, and opening or making a workspace while another is open.
 - Claude Code and Claude Desktop use the same tool server; assistant.get returns the command and the config snippet. Claude Desktop goes through mcp-remote, with the whole header in the env variable FLOWGO_AUTH so Windows keeps it in one piece.
 - `tools_meet_claudes_rules` (crates/flowgo-app/tests/assistant.rs) checks all tool names and object schemas.
 - Not tested against a real Hermes install, the real Claude Desktop app or on Windows. No cloud model in the in-app chat panel, since it would send lab data out.
@@ -17,4 +17,4 @@
 - begin_job and end_job: the edits of an assistant's tools in between are one undo step (workspace-journal.md). An edit by the person in between is a step of its own and splits the job. A job ends by itself after 15 minutes without a tool call.
 - `crates/flowgo-app/tests/assistant_plates.rs` runs a made-up 96-well plate from raw files to an exported table.
 - show_math gives the formula, inputs and steps of one statistic (show-math.md), show_event_math those of one event's compensated or unmixed value, explain_gate the rule behind an automatic gate (auto-gate-record.md). There is none for a table cell.
-- Not built: tools for layouts, heat maps and LEGENDplex; a cancel for a long tool call.
+- Not built: tools for LEGENDplex; a cancel for a long tool call.

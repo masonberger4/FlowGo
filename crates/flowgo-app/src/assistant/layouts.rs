@@ -1,0 +1,546 @@
+//! The tools that make a layout, show it, and give a plate's heat map.
+//!
+//! An agent says what to draw, by the names a person uses. FlowGo sets the
+//! sizes, the places and the colours, so that no model works out points on
+//! a page.
+
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+
+use flowgo_layout::{Item, ItemKind, Layer, PALETTE, Page, PlotItem, TextItem, YMode};
+use serde_json::{Map, Value, json};
+
+use super::plates::{shortened, text_of};
+use super::steps::{paths, picked};
+use crate::layout::{CreateLayout, RenderArgs};
+use crate::plate::{HeatmapArgs, HeatmapStat, well_of_name, well_position};
+use crate::{AppError, SampleRow, Session};
+
+/// The statistics a heat map shows.
+pub(super) const HEAT_STATS: [&str; 15] = [
+    "count",
+    "freq_parent",
+    "freq_grandparent",
+    "freq_total",
+    "mean",
+    "geometric_mean",
+    "median",
+    "percentile",
+    "mode",
+    "sd",
+    "cv",
+    "robust_sd",
+    "robust_cv",
+    "mad",
+    "mad_percent",
+];
+
+/// The most curves of an overlay: more cannot be told apart by colour.
+const MAX_OVERLAY: usize = PALETTE.len();
+/// The most plots of a page.
+const MAX_PLOTS: usize = 96;
+/// The room at the edges of the page, in points.
+const MARGIN: f64 = 24.0;
+/// The room left of a plot for its y axis.
+const LEFT: f64 = 58.0;
+/// The room above a plot for its title.
+const ABOVE: f64 = 24.0;
+/// The room below a plot for its x axis.
+const BELOW: f64 = 42.0;
+/// The room right of a plot.
+const RIGHT: f64 = 10.0;
+/// The height of a title's letters.
+const TITLE: f64 = 8.0;
+/// The longest side of the picture an agent gets, in pixels.
+const PICTURE: f64 = 1_600.0;
+
+/// How the plots stand on the page.
+#[derive(Clone, Copy, PartialEq)]
+enum Arrange {
+    Overlay,
+    Grid,
+    Plate,
+}
+
+/// A path of names as an agent writes it, which may have spaces around the
+/// slashes. Names can hold slashes themselves, so the whole is compared.
+fn same_path(path: &[String], asked: &str) -> bool {
+    path.join("/") == asked || path.join(" / ") == asked
+}
+
+/// The parameter an agent named, by its short name or its label. A label
+/// that both a detector and its unmixed result carry means the result.
+fn parameter(session: &Session, rows: &[SampleRow], asked: &str) -> Result<String, AppError> {
+    for row in rows {
+        let known = session.parameter_rows(row.id)?;
+        let labelled = |wanted: bool| {
+            known.iter().find(|parameter| {
+                parameter.calculated == wanted
+                    && parameter
+                        .label
+                        .as_deref()
+                        .is_some_and(|label| label.trim().eq_ignore_ascii_case(asked))
+            })
+        };
+        if let Some(found) = known
+            .iter()
+            .find(|parameter| parameter.name == asked)
+            .or_else(|| labelled(true))
+            .or_else(|| labelled(false))
+            .or_else(|| {
+                known
+                    .iter()
+                    .find(|parameter| parameter.name.eq_ignore_ascii_case(asked))
+            })
+        {
+            return Ok(found.name.clone());
+        }
+    }
+    // Instruments name the side scatter in many ways, so the parameters that
+    // begin alike are named.
+    let start: String = asked.to_lowercase().chars().take(3).collect();
+    let alike: Vec<String> = session
+        .parameter_rows(rows[0].id)?
+        .into_iter()
+        .filter(|parameter| {
+            parameter.name.to_lowercase().contains(&start)
+                || parameter
+                    .label
+                    .as_ref()
+                    .is_some_and(|label| label.to_lowercase().contains(&start))
+        })
+        .map(|parameter| parameter.name)
+        .take(12)
+        .collect();
+    Err(AppError::not_found(format!(
+        "None of these samples has a parameter named or labelled {asked}. {}",
+        if alike.is_empty() {
+            "sample_parameters lists them.".to_owned()
+        } else {
+            format!(
+                "There are {}. sample_parameters lists them all.",
+                alike.join(", ")
+            )
+        }
+    )))
+}
+
+/// The samples that have a population, with its id in each, and those that
+/// lack it, for the reply.
+type Found = (Vec<(SampleRow, Option<u64>)>, Vec<Value>);
+
+/// Finds the population `asked` in every sample. Without one, every sample
+/// shows all events.
+fn with_population(session: &Session, rows: Vec<SampleRow>, asked: Option<&str>) -> Result<Found, AppError> {
+    let Some(asked) = asked else {
+        return Ok((rows.into_iter().map(|row| (row, None)).collect(), Vec::new()));
+    };
+    let (mut with, mut without) = (Vec::new(), Vec::new());
+    for row in rows {
+        match paths(session, row.id)?
+            .into_iter()
+            .find(|(_, path)| same_path(path, asked))
+        {
+            Some((id, _)) => with.push((row, Some(id))),
+            None => without.push(json!({ "sample": row.id, "name": row.name })),
+        }
+    }
+    if with.is_empty() {
+        return Err(AppError::not_found(format!(
+            "None of these samples has a population {asked}. plate_gates shows their populations: give the whole path, such as Cells/Single Cells."
+        )));
+    }
+    Ok((with, without))
+}
+
+/// Where a sample's well is on its plate: from the file's own keyword, or
+/// else from the start of the file name, as on the heat map screen.
+fn place(row: &SampleRow) -> Option<(u32, u32)> {
+    row.well
+        .as_deref()
+        .and_then(well_position)
+        .or_else(|| well_of_name(&row.name).and_then(well_position))
+}
+
+/// The row and column of each plot on the page, counted from 0.
+fn places(rows: &[(SampleRow, Option<u64>)], columns: Option<u32>) -> Result<Vec<(u32, u32)>, AppError> {
+    if let Some(columns) = columns {
+        return Ok((0..rows.len() as u32)
+            .map(|at| (at / columns, at % columns))
+            .collect());
+    }
+    let mut taken: BTreeMap<(u32, u32), &str> = BTreeMap::new();
+    let mut places = Vec::with_capacity(rows.len());
+    for (row, _) in rows {
+        let at = place(row).ok_or_else(|| {
+            AppError::invalid(format!(
+                "{} names no well, so it has no place on a plate. Use arrange: grid.",
+                row.name
+            ))
+        })?;
+        if let Some(other) = taken.insert(at, &row.name) {
+            return Err(AppError::invalid(format!(
+                "{other} and {} have the same well. Pick the samples of one plate, or use arrange: grid.",
+                row.name
+            )));
+        }
+        places.push(at);
+    }
+    // The empty rows and columns before the first well take no room.
+    let top = places.iter().map(|at| at.0).min().unwrap_or(0);
+    let left = places.iter().map(|at| at.1).min().unwrap_or(0);
+    Ok(places.iter().map(|at| (at.0 - top, at.1 - left)).collect())
+}
+
+/// The plots in a row, and the side of a plot, for a page that is easy to
+/// read: a few large ones on a Letter page, or many on a wider one.
+fn usual_columns(plots: usize) -> u32 {
+    match plots {
+        0 | 1 => 1,
+        2..=4 => 2,
+        5..=9 => 3,
+        10..=30 => 5,
+        _ => 12,
+    }
+}
+
+fn side(columns: u32) -> f64 {
+    match columns {
+        1 => 360.0,
+        2 => 200.0,
+        _ => 116.0,
+    }
+}
+
+/// A sample's name as the title of a plot `width` points wide. One that is
+/// too long is cut, with the well in front, since the well is often in the
+/// part that is lost.
+fn title(name: &str, well: Option<&str>, width: f64) -> String {
+    let room = (width / (TITLE * 0.55)) as usize;
+    if name.chars().count() <= room {
+        return name.to_owned();
+    }
+    let text = match well {
+        Some(well) => format!("{well}  {name}"),
+        None => name.to_owned(),
+    };
+    text.chars().take(room.saturating_sub(1)).chain(['…']).collect()
+}
+
+/// `make_layout`.
+pub fn make(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
+    let rows = picked(session, &mut arguments)?;
+    let x = text_of(&arguments, "x")
+        .ok_or_else(|| AppError::invalid("Say which parameter is on the x axis: its name or label."))?;
+    let x_param = parameter(session, &rows, x)?;
+    let y_param = text_of(&arguments, "y")
+        .map(|y| parameter(session, &rows, y))
+        .transpose()?;
+    let population = text_of(&arguments, "population");
+    let (rows, without) = with_population(session, rows, population)?;
+    let arrange = match text_of(&arguments, "arrange") {
+        Some("overlay") => Arrange::Overlay,
+        Some("grid") => Arrange::Grid,
+        Some("plate") => Arrange::Plate,
+        None if y_param.is_none() && rows.len() <= MAX_OVERLAY => Arrange::Overlay,
+        None => Arrange::Grid,
+        Some(_) => return Err(AppError::invalid("arrange is overlay, grid or plate.")),
+    };
+    let y_mode = match text_of(&arguments, "count_axis") {
+        Some("count") => YMode::Count,
+        None | Some("percent_of_max") => YMode::Modal,
+        Some(_) => return Err(AppError::invalid("count_axis is percent_of_max or count.")),
+    };
+    if arrange == Arrange::Overlay && y_param.is_some() {
+        return Err(AppError::invalid(
+            "An overlay is of histograms: leave y out, or use arrange: grid.",
+        ));
+    }
+    let most = if arrange == Arrange::Overlay {
+        MAX_OVERLAY
+    } else {
+        MAX_PLOTS
+    };
+    if rows.len() > most {
+        return Err(AppError::invalid(format!(
+            "{} samples are too many: {most} at most. {}",
+            rows.len(),
+            if arrange == Arrange::Overlay {
+                "Pick fewer, or use arrange: grid or plate."
+            } else {
+                "Pick one plate, or make several layouts."
+            }
+        )));
+    }
+
+    let layer = |(row, population): &(SampleRow, Option<u64>), at: usize| Layer {
+        sample: row.id,
+        population: *population,
+        color: PALETTE[at % PALETTE.len()].to_owned(),
+        label: None,
+        control: false,
+    };
+    let plot = |x: f64, y: f64, side: f64, layers: Vec<Layer>| PlotItem {
+        x,
+        y,
+        width: side,
+        height: side,
+        x_param: x_param.clone(),
+        y_param: y_param.clone(),
+        y_mode,
+        legend: arrange == Arrange::Overlay,
+        layers,
+    };
+    let mut page = Page::default();
+    let mut kinds = Vec::new();
+    if arrange == Arrange::Overlay {
+        let layers = rows.iter().enumerate().map(|(at, row)| layer(row, at)).collect();
+        kinds.push(ItemKind::Plot(plot(
+            MARGIN + LEFT,
+            MARGIN + ABOVE,
+            side(1),
+            layers,
+        )));
+    } else {
+        let columns = match arrange {
+            Arrange::Plate => None,
+            _ => Some(match arguments.get("columns").and_then(Value::as_u64) {
+                Some(columns) => columns.clamp(1, 24) as u32,
+                None => usual_columns(rows.len()),
+            }),
+        };
+        let places = places(&rows, columns)?;
+        let across = 1 + places.iter().map(|at| at.1).max().unwrap_or(0);
+        let down = 1 + places.iter().map(|at| at.0).max().unwrap_or(0);
+        let side = side(across);
+        let (wide, tall) = (LEFT + side + RIGHT, ABOVE + side + BELOW);
+        page.width = page.width.max(2.0 * MARGIN + f64::from(across) * wide);
+        page.height = page.height.max(2.0 * MARGIN + f64::from(down) * tall);
+        for (row, (down, across)) in rows.iter().zip(places) {
+            let left = MARGIN + f64::from(across) * wide + LEFT;
+            let top = MARGIN + f64::from(down) * tall + ABOVE;
+            // A text's words stand inside its box, 8 points from its edge.
+            kinds.push(ItemKind::Text(TextItem {
+                x: left - flowgo_layout::TEXT_BOX_PADDING,
+                y: top - ABOVE,
+                text: title(&row.0.name, row.0.well.as_deref(), side + RIGHT),
+                size: TITLE,
+                width: None,
+                height: None,
+                color: None,
+                border: None,
+            }));
+            kinds.push(ItemKind::Plot(plot(left, top, side, vec![layer(row, 0)])));
+        }
+    }
+    let items = kinds
+        .into_iter()
+        .zip(1..)
+        .map(|(kind, id)| Item { id, kind })
+        .collect();
+    let name = text_of(&arguments, "name").map(str::to_owned);
+    let (wide, tall) = (page.width, page.height);
+    let report = session.create_filled_layout(CreateLayout { name }, page, items)?;
+    let made = report.ids.first().copied();
+    Ok(json!({
+        "layout": made,
+        "name": report.layouts.iter().find(|row| Some(row.id) == made).map(|row| row.layout.name.clone()),
+        "x": x_param,
+        "y": y_param,
+        "samples": rows.len(),
+        "plots": if arrange == Arrange::Overlay { 1 } else { rows.len() },
+        "page_points": [wide.round(), tall.round()],
+        "without_the_population": { "count": without.len(), "samples": shortened(without, 3_000) },
+        "note": "The person sees it under Layouts. Look at it with show_layout.",
+    }))
+}
+
+/// `list_layouts`: what is on each page, without its items: a plate's layout
+/// has two hundred.
+pub fn list(session: &Session) -> Result<Value, AppError> {
+    let rows = session.layouts()?;
+    let count = rows.len();
+    let list = rows
+        .iter()
+        .map(|row| {
+            let mut plots: BTreeMap<String, usize> = BTreeMap::new();
+            for item in &row.layout.items {
+                if let ItemKind::Plot(plot) = &item.kind {
+                    let shown = match &plot.y_param {
+                        Some(y) => format!("{} against {y}", plot.x_param),
+                        None => plot.x_param.clone(),
+                    };
+                    *plots.entry(shown).or_default() += 1;
+                }
+            }
+            json!({
+                "id": row.id,
+                "name": row.layout.name,
+                "page_points": [row.layout.page.width.round(), row.layout.page.height.round()],
+                "plots": plots.into_iter().take(12).collect::<BTreeMap<_, _>>(),
+            })
+        })
+        .collect();
+    Ok(json!({ "count": count, "layouts": shortened(list, 18_000) }))
+}
+
+/// `show_layout`: the page's picture and what could not be drawn.
+pub fn show(session: &Session, arguments: &Map<String, Value>) -> Result<(Value, Vec<u8>), AppError> {
+    let id = arguments
+        .get("id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| AppError::invalid("id must be a layout's id from list_layouts."))?;
+    let row = session
+        .layouts()?
+        .into_iter()
+        .find(|row| row.id == id)
+        .ok_or_else(|| AppError::not_found(format!("The workspace has no layout {id}.")))?;
+    let longest = row.layout.page.width.max(row.layout.page.height);
+    let frame = session.render_layout(&RenderArgs {
+        id,
+        scale: Some((PICTURE / longest).clamp(0.25, 1.5)),
+        sample: None,
+    })?;
+    let warnings: Vec<Value> = frame.header["warnings"].as_array().cloned().unwrap_or_default();
+    Ok((
+        json!({
+            "layout": id,
+            "name": row.layout.name,
+            "width": frame.header["width"],
+            "height": frame.header["height"],
+            "warnings": { "count": warnings.len(), "list": shortened(warnings, 4_000) },
+        }),
+        frame.data,
+    ))
+}
+
+/// A number short enough for a table: five significant digits.
+fn short(value: f64) -> f64 {
+    format!("{value:.4e}").parse().unwrap_or(value)
+}
+
+/// `heat_map`: one number per well, laid out as the plate is.
+pub fn heat_map(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
+    let rows = picked(session, &mut arguments)?;
+    let stat = text_of(&arguments, "stat").unwrap_or_default();
+    if !HEAT_STATS.contains(&stat) {
+        return Err(AppError::invalid(format!(
+            "stat is one of {}.",
+            HEAT_STATS.join(", ")
+        )));
+    }
+    let name = text_of(&arguments, "parameter")
+        .map(|asked| parameter(session, &rows, asked))
+        .transpose()?;
+    let mut path = Vec::new();
+    if let Some(asked) = text_of(&arguments, "population") {
+        for row in &rows {
+            if let Some((_, found)) = paths(session, row.id)?
+                .into_iter()
+                .find(|(_, path)| same_path(path, asked))
+            {
+                path = found;
+                break;
+            }
+        }
+        if path.is_empty() {
+            return Err(AppError::not_found(format!(
+                "None of these samples has a population {asked}. plate_gates shows their populations: give the whole path, such as Cells/Single Cells."
+            )));
+        }
+    }
+    let population = if path.is_empty() {
+        "All events".to_owned()
+    } else {
+        path.join("/")
+    };
+    let reply = session.plate_heatmap(&HeatmapArgs {
+        samples: rows.iter().map(|row| row.id).collect(),
+        of: HeatmapStat {
+            path,
+            stat: stat.to_owned(),
+            parameter: name.clone(),
+            percentile: arguments.get("percentile").and_then(Value::as_f64),
+        },
+    })?;
+
+    let mut wells: BTreeMap<(u32, u32), Option<f64>> = BTreeMap::new();
+    let (mut nowhere, mut twice, mut problems) = (Vec::new(), Vec::new(), Vec::new());
+    for cell in &reply.cells {
+        if let Some(problem) = &cell.problem {
+            problems.push(json!({ "sample": cell.sample, "name": cell.name, "problem": problem }));
+        }
+        let (Some(row), Some(column)) = (cell.row, cell.column) else {
+            nowhere.push(json!({ "sample": cell.sample, "name": cell.name, "value": cell.value.map(short) }));
+            continue;
+        };
+        match wells.entry((row, column)) {
+            Entry::Vacant(free) => {
+                free.insert(cell.value);
+            }
+            Entry::Occupied(_) => {
+                twice.push(json!({ "sample": cell.sample, "name": cell.name, "well": cell.well }));
+            }
+        }
+    }
+    let down = wells.keys().map(|at| at.0 + 1).max().unwrap_or(0);
+    let across = wells.keys().map(|at| at.1 + 1).max().unwrap_or(0);
+    let table: Vec<Value> = (0..down)
+        .map(|row| {
+            let letter = char::from(b'A' + row as u8).to_string();
+            std::iter::once(json!(letter))
+                .chain(
+                    (0..across).map(|column| json!(wells.get(&(row, column)).copied().flatten().map(short))),
+                )
+                .collect()
+        })
+        .collect();
+    let at = |value: Option<f64>| {
+        value.map(|value| {
+            let cell = reply.cells.iter().find(|cell| cell.value == Some(value));
+            json!({ "value": short(value), "well": cell.and_then(|cell| cell.well.clone()), "sample": cell.map(|cell| cell.sample) })
+        })
+    };
+    let mut answer = json!({
+        "population": population,
+        "stat": stat,
+        "parameter": name,
+        "columns": std::iter::once(json!("row")).chain((1..=across).map(|column| json!(column))).collect::<Vec<_>>(),
+        "rows": table,
+        "lowest": at(reply.low),
+        "highest": at(reply.high),
+        "problems": { "count": problems.len(), "list": shortened(problems, 3_000) },
+        "note": "The person can see it in color under Analyze, Heat map.",
+    });
+    if !nowhere.is_empty() {
+        answer["without_a_well"] = shortened(nowhere, 3_000);
+    }
+    if !twice.is_empty() {
+        answer["left_out_same_well"] = json!({
+            "why": "Another picked sample has this well already. Pick the samples of one plate.",
+            "count": twice.len(),
+            "list": shortened(twice, 3_000),
+        });
+    }
+    Ok(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{short, title, usual_columns};
+
+    #[test]
+    fn numbers_and_titles_are_short() {
+        assert_eq!(short(12_345.678), 12_346.0);
+        assert_eq!(short(0.001_234_567), 0.001_234_6);
+        assert_eq!(short(0.0), 0.0);
+        assert_eq!(title("A01.fcs", Some("A01"), 100.0), "A01.fcs");
+        assert_eq!(title(&"é".repeat(100), None, 44.0), format!("{}…", "é".repeat(9)));
+        assert_eq!(title("a long name", Some("A01"), 44.0), "A01  a lo…");
+    }
+
+    #[test]
+    fn a_plate_gets_twelve_columns() {
+        assert_eq!([1, 4, 9, 24, 96].map(usual_columns), [1, 2, 3, 5, 12]);
+    }
+}

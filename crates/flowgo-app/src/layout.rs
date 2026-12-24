@@ -39,7 +39,7 @@ use flowgo_layout::pptx::{Deck, PptxError};
 use flowgo_layout::render::{MAX_PIXELS, below_box};
 use flowgo_layout::vector::MAX_POINTS;
 use flowgo_layout::{
-    AxisScene, Body, ItemKind, LayerScene, LayoutRecord, Options, PdfWriter, PlotItem, PlotScene,
+    AxisScene, Body, Item, ItemKind, LayerScene, LayoutRecord, Options, Page, PdfWriter, PlotItem, PlotScene,
     RenderError, Scene, SceneItem, TextScene, TickScene, render_jpeg, render_pdf, render_png, render_svg,
     text_box_size,
 };
@@ -819,6 +819,16 @@ impl Session {
 
     /// Makes an empty layout, as one step of undo.
     pub fn create_layout(&self, arguments: CreateLayout) -> Result<LayoutReport, AppError> {
+        self.create_filled_layout(arguments, Page::default(), Vec::new())
+    }
+
+    /// Makes a layout with these items on its page, as one step of undo.
+    pub(crate) fn create_filled_layout(
+        &self,
+        arguments: CreateLayout,
+        page: Page,
+        items: Vec<Item>,
+    ) -> Result<LayoutReport, AppError> {
         let mut guard = self.lock();
         let open = guard.as_mut().ok_or_else(AppError::no_workspace)?;
         let existing = stored(open)?;
@@ -829,7 +839,11 @@ impl Session {
                 .find(|name| existing.values().all(|layout| layout.name != *name))
                 .unwrap_or_else(|| "Layout".to_owned()),
         };
-        let record = checked(LayoutRecord::new(&name))?;
+        let record = checked(LayoutRecord {
+            page,
+            items,
+            ..LayoutRecord::new(&name)
+        })?;
         let label = format!("Create layout {}", record.name);
         let step = run(open, |file| {
             file.edit("layout.create", &label, |edit| {

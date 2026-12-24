@@ -37,7 +37,10 @@ mod text;
 pub mod vector;
 
 pub use jpeg::render_jpeg;
-pub use model::{Item, ItemKind, Layer, LayoutRecord, ModelError, Page, PlotItem, TextItem, YMode};
+pub use model::{
+    Item, ItemKind, Layer, LayoutRecord, ModelError, PALETTE, Page, PlotItem, TEXT_BOX_PADDING, TextItem,
+    YMode,
+};
 pub use render::{Options, RenderError, Rendered, render_png, text_box_size};
 pub use scene::{
     AxisScene, Body, LayerScene, OutlineScene, PlotScene, Scene, SceneItem, TextScene, TickScene,

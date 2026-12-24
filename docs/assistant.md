@@ -16,6 +16,16 @@ All of it is then one entry on the Undo list, and one Undo takes it back. It
 can also build a compensation or unmixing matrix from control wells, see a
 whole plate's gates at once, and look at a plot to check a result.
 
+It can open a workspace, or make a new one, also from a FlowJo `.wsp` file.
+If another workspace is open, the agent must ask you first. Nothing is lost:
+FlowGo saves every edit as you make it, so the workspace that was open is as
+you left it, with its Undo list, and you can open it again. FlowGo says so
+on screen when the workspace changes.
+
+It can also make layouts: histograms of a few samples laid over each other,
+one plot per sample in a grid, or a whole plate with each plot at the place
+of its well. And it can read a plate's heat map, one number per well.
+
 To unmix a plate in one step, tell the agent which wells are the controls
 and what each is for. Several wells may carry the same stain: FlowGo grades
 each one, uses the good ones that agree, and says plainly when a control is
@@ -34,6 +44,7 @@ model can do them too:
 - **Gate a plate**: cells, single cells and live cells.
 - **Build a results table**.
 - **Check a plate**: what a person should look at, with the reasons.
+- **Make layouts and heat maps**: a page of plots, or one number per well.
 - **Run qFACS**: antigens per cell from PE beads, from your setup workbook to the
   results workbook. You draw the four bead gates yourself.
 
@@ -137,7 +148,8 @@ work best.
 
 The engine side is `crates/flowgo-app/src/assistant`: `tools.rs` (the tool
 list), `plates.rs` (the tools for whole plates), `steps.rs` (the tools that do one
-whole step of a plate), `qfacs.rs` (the qFACS tools), `skills.rs` (serves `crates/flowgo-app/skills`), `mcp.rs` (MCP's JSON-RPC
+whole step of a plate), `qfacs.rs` (the qFACS tools), `workspaces.rs` (opening and making
+workspaces), `layouts.rs` (layouts and the heat map), `skills.rs` (serves `crates/flowgo-app/skills`), `mcp.rs` (MCP's JSON-RPC
 messages), `server.rs` (MCP over HTTP: POST `/mcp`, JSON replies, bearer
 token, refuses web-page origins and other host names), `client.rs` (the
 panel's HTTP client) and `mod.rs` (settings in `assistant.json`, the activity

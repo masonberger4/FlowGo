@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -116,6 +116,48 @@ test("the assistant's steps happen in the workspace, from the panel and from an 
   const after = await engine<{ revision: number; undo: string }>(page, "workspace.state");
   expect(after.revision).toBeGreaterThan(before.revision);
   await expect(page.getByRole("button", { name: "Undo" })).toHaveAttribute("title", `Undo: ${after.undo} (Ctrl+Z)`);
+
+
+  // The agent makes a workspace of its own once the person said yes. A save
+  // dialog that is open meanwhile still belongs to the workspace on screen.
+  const agent = async (name: string, args: Record<string, unknown>) => {
+    const answer = await page.request.post(`http://127.0.0.1:${port}/mcp`, {
+      headers: { Authorization: `Bearer ${view.settings.token}` },
+      data: { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } },
+    });
+    return ((await answer.json()) as { result: { isError: boolean; content: { text: string }[] } }).result;
+  };
+  const second = join(folder, "Second.flowgo");
+  const held = await agent("create_workspace", { path: second });
+  expect(held.content[0]?.text).toContain("Agent test is open");
+  await expect(page).toHaveTitle("Agent test - FlowGo");
+  const wsp = join(folder, "late.wsp");
+  const asked = page.waitForEvent("dialog");
+  const saving = page.evaluate(() => {
+    const menu = [...document.querySelectorAll<HTMLButtonElement>("header button")].find((button) =>
+      button.textContent?.includes("Agent test"),
+    );
+    menu?.click();
+    setTimeout(() => {
+      [...document.querySelectorAll<HTMLElement>("[role=menuitem]")]
+        .find((item) => item.textContent?.includes("Save for FlowJo"))
+        ?.click();
+    }, 100);
+  });
+  await saving;
+  const dialog = await asked;
+  expect((await agent("create_workspace", { path: second, confirmed: true })).isError).toBe(false);
+  await dialog.accept(wsp);
+  await expect(page.getByText("Another workspace was opened in the meantime")).toBeVisible();
+  expect(existsSync(wsp)).toBe(false);
+  await expect(page).toHaveTitle("Second - FlowGo");
+
+  // And the window follows by itself when nothing is under way.
+  expect((await agent("open_workspace", { path: workspace, confirmed: true })).isError).toBe(false);
+  await expect(page).toHaveTitle("Agent test - FlowGo");
+  await expect(page.getByText("Agent test is open now.")).toBeVisible();
+  await expect(panel.locator(".assistant-step", { hasText: "Opened a workspace" })).toBeVisible();
+  await expect(page.getByText("A01-cells.fcs").first()).toBeVisible();
 
   await engine(page, "assistant.set", { server_enabled: false });
 });

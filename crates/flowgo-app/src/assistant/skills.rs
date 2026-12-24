@@ -33,12 +33,13 @@ macro_rules! skill {
 }
 
 /// Every skill, the whole job first.
-pub const ALL: [Skill; 6] = [
+pub const ALL: [Skill; 7] = [
     skill!("flowgo-plate-results"),
     skill!("flowgo-unmix-plate"),
     skill!("flowgo-gate-plate"),
     skill!("flowgo-results-table"),
     skill!("flowgo-check-plate"),
+    skill!("flowgo-layouts"),
     skill!("flowgo-qfacs"),
 ];
 

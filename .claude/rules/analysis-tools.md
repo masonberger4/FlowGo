@@ -27,6 +27,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `show-math.md`: the math behind a derived value and the qFACS and LEGENDplex numbers
 - `app-assistant.md`: the AI assistant
 - `assistant-skills.md`: its skills and the tools that do a whole plate step
+- `assistant-workspaces.md`: an assistant that opens or makes a workspace, and `$workspace`
 - `app-derived-params.md`: derived parameters
 - `app-keywords.md`: keyword editing
 - `app-event-export.md`: FCS and CSV export

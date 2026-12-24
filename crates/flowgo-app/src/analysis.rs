@@ -583,6 +583,7 @@ impl Session {
     pub(crate) fn sampled(&self, sample: u64) -> Result<Sampled, AppError> {
         let guard = self.lock();
         let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+        open.check_meant()?;
         Sampled::of(open, sample)
     }
 

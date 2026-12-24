@@ -554,6 +554,15 @@ fn the_whole_plate_skill_needs_no_choice_of_axes_or_columns() {
             { "kind": "live", "x": dye["name"], "y": "SSC-A" },
         ])
     );
+    // The marked gates come grouped, as check_plate groups them.
+    let to_check = &gated["to_check"];
+    let in_groups: u64 = to_check["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| group["count"].as_u64().unwrap())
+        .sum();
+    assert_eq!(to_check["count"], in_groups, "{to_check}");
     let table = p.tool("results_table", with(json!({ "name": "Plate_001 results" })));
     assert_eq!(
         table["populations"],
@@ -571,7 +580,7 @@ fn the_whole_plate_skill_needs_no_choice_of_axes_or_columns() {
     assert!(checked["matrices"][0]["grade"].is_string());
     assert_eq!(checked["without_matrix"]["count"], 0);
     assert_eq!(checked["without_gates"]["count"], 0);
-    assert_eq!(checked["gates_to_look_at"]["count"], gated["to_check"]["count"]);
+    assert_eq!(checked["gates_to_look_at"], gated["to_check"]);
     let groups = checked["gates_to_look_at"]["groups"].as_array().unwrap();
     let in_groups: u64 = groups.iter().map(|group| group["count"].as_u64().unwrap()).sum();
     assert_eq!(checked["gates_to_look_at"]["count"], in_groups);
@@ -613,4 +622,152 @@ fn the_whole_plate_skill_needs_no_choice_of_axes_or_columns() {
     }
     p.tool("undo", json!({}));
     assert_eq!(p.labels(), before);
+}
+
+#[test]
+fn a_plate_becomes_layouts_and_a_heat_map() {
+    let p = plate("layouts");
+    let pick = json!({ "plate": "Plate_001" });
+    let with = |more: Value| {
+        let mut all = pick.clone();
+        all.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        all
+    };
+    p.tool("auto_gate_samples", pick.clone());
+    // One sample loses its gates, so it has nothing to show below Cells.
+    let first = ids(&p.tool("list_samples", json!({ "limit": 3 })));
+    let tree = p.tool("gating_tree", json!({ "sample": first[2] }));
+    let cells = tree["populations"][0]["id"].clone();
+    p.tool(
+        "remove_gates",
+        json!({ "sample": first[2], "ids": [cells], "confirmed": true }),
+    );
+    let before = p.labels();
+
+    // The whole plate, a plot at each well's place, in one step of undo.
+    let made = p.tool(
+        "make_layout",
+        with(json!({ "name": "Whole plate", "population": "Cells", "x": "FSC-A", "y": "SSC-A", "arrange": "plate" })),
+    );
+    assert_eq!(made["plots"], 95, "{made}");
+    assert_eq!(made["without_the_population"]["count"], 1);
+    assert_eq!(p.labels().len(), before.len() + 1);
+    // The list stays short, however many plots a page has.
+    let listed = p.tool("list_layouts", json!({}));
+    assert_eq!(
+        listed["layouts"][0]["plots"],
+        json!({ "FSC-A against SSC-A": 95 }),
+        "{listed}"
+    );
+    let Ok(flowgo_app::Reply::Json(stored)) = flowgo_app::dispatch(&p.session, "layouts.list", json!({}))
+    else {
+        panic!("no layouts");
+    };
+    let plots = |layout: &Value| -> Vec<Value> {
+        layout["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["kind"] == "plot")
+            .cloned()
+            .collect()
+    };
+    let drawn = plots(&stored[0]);
+    // A01 and A02 share a row, A01 and B01 a column, and nothing overlaps
+    // or leaves the page.
+    let (a01, a02, b01) = (&drawn[0], &drawn[1], &drawn[11]);
+    assert_eq!(a01["y"], a02["y"]);
+    assert_eq!(a01["x"], b01["x"]);
+    assert!(a02["x"].as_f64().unwrap() > a01["x"].as_f64().unwrap() + a01["width"].as_f64().unwrap());
+    for plot in &drawn {
+        for (at, side, page) in [("x", "width", "width"), ("y", "height", "height")] {
+            let end = plot[at].as_f64().unwrap() + plot[side].as_f64().unwrap();
+            assert!(end < stored[0]["page"][page].as_f64().unwrap(), "{plot}");
+        }
+        assert_eq!(plot["layers"].as_array().unwrap().len(), 1);
+    }
+    let picture = call_tool(&p.session, "mcp", "show_layout", json!({ "id": made["layout"] }));
+    let header: Value = serde_json::from_str(&picture.text).unwrap();
+    assert_eq!(header["warnings"]["count"], 0, "{header}");
+    let png = picture.image.unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
+    if let Ok(folder) = std::env::var("FLOWGO_TEST_PICTURES") {
+        fs::write(Path::new(&folder).join("plate.png"), &png).unwrap();
+    }
+
+    // An overlay of a few, by default for histograms.
+    let over = p.tool(
+        "make_layout",
+        json!({ "samples": first, "x": "B1-A", "population": "Cells" }),
+    );
+    assert_eq!(
+        (&over["plots"], &over["samples"]),
+        (&json!(1), &json!(2)),
+        "{over}"
+    );
+    let picture = call_tool(&p.session, "mcp", "show_layout", json!({ "id": over["layout"] }));
+    if let Ok(folder) = std::env::var("FLOWGO_TEST_PICTURES") {
+        fs::write(Path::new(&folder).join("overlay.png"), picture.image.unwrap()).unwrap();
+    }
+    let grid = p.tool(
+        "make_layout",
+        with(json!({ "x": "B1-A", "columns": 10, "count_axis": "count" })),
+    );
+    assert_eq!(grid["plots"], 96);
+    let out = p.dir.join("overlay.pdf");
+    p.tool("export_layout", json!({ "id": over["layout"], "path": out }));
+    assert!(out.is_file());
+
+    // What cannot be made says why, and stores nothing.
+    let steps = p.labels();
+    for (arguments, why) in [
+        (json!({ "x": "FSC-A" }), "which samples"),
+        (with(json!({})), "x axis"),
+        (with(json!({ "x": "nothing" })), "nothing"),
+        (with(json!({ "x": "SSC (Violet)-A" })), "There are SSC-A"),
+        (with(json!({ "x": "FSC-A", "population": "Live" })), "whole path"),
+        (with(json!({ "x": "FSC-A", "arrange": "overlay" })), "too many"),
+        (
+            with(json!({ "x": "FSC-A", "y": "SSC-A", "arrange": "overlay" })),
+            "leave y out",
+        ),
+        (
+            json!({ "name_contains": "_A01_", "x": "FSC-A", "arrange": "plate" }),
+            "same well",
+        ),
+    ] {
+        let said = p.refused("make_layout", arguments);
+        assert!(said.contains(why), "{said}");
+    }
+    assert_eq!(p.labels(), steps);
+
+    // The heat map has the plate's shape and the numbers of the gating tree.
+    let heat = p.tool(
+        "heat_map",
+        with(json!({ "population": "Cells", "stat": "count" })),
+    );
+    assert_eq!(heat["rows"].as_array().unwrap().len(), 8, "{heat}");
+    assert_eq!(heat["columns"].as_array().unwrap().len(), 13);
+    let tree = p.tool("gating_tree", json!({ "sample": first[1] }));
+    assert_eq!(heat["rows"][0][0], "A");
+    assert_eq!(
+        heat["rows"][0][2].as_f64(),
+        tree["populations"][0]["count"].as_f64()
+    );
+    assert_eq!(heat["rows"][0][3], Value::Null);
+    assert_eq!(heat["problems"]["count"], 1);
+    assert!(heat["lowest"]["value"].as_f64() <= heat["highest"]["value"].as_f64());
+    let both = p.tool(
+        "heat_map",
+        json!({ "name_contains": "_A01_", "stat": "median", "parameter": "b1-a" }),
+    );
+    assert_eq!(both["parameter"], "B1-A");
+    assert_eq!(both["left_out_same_well"]["count"], 1);
+    assert!(p.refused("heat_map", with(json!({ "stat": "median" }))).len() > 10);
+    assert!(
+        p.refused("heat_map", with(json!({ "stat": "freq_of" })))
+            .contains("stat is one of")
+    );
 }
