@@ -14,6 +14,7 @@ use super::plates::{shortened, text_of};
 use super::steps::{paths, picked};
 use crate::layout::{CreateLayout, RenderArgs};
 use crate::plate::{HeatmapArgs, HeatmapStat, well_of_name, well_position};
+use crate::plate_picture::PlateExportArgs;
 use crate::{AppError, SampleRow, Session};
 
 /// The statistics a heat map shows.
@@ -422,21 +423,21 @@ fn short(value: f64) -> f64 {
     format!("{value:.4e}").parse().unwrap_or(value)
 }
 
-/// `heat_map`: one number per well, laid out as the plate is.
-pub fn heat_map(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
-    let rows = picked(session, &mut arguments)?;
-    let stat = text_of(&arguments, "stat").unwrap_or_default();
+/// What the heat map an agent asks for shows, with its names looked up.
+fn heat_args(session: &Session, arguments: &mut Map<String, Value>) -> Result<HeatmapArgs, AppError> {
+    let rows = picked(session, arguments)?;
+    let stat = text_of(arguments, "stat").unwrap_or_default();
     if !HEAT_STATS.contains(&stat) {
         return Err(AppError::invalid(format!(
             "stat is one of {}.",
             HEAT_STATS.join(", ")
         )));
     }
-    let name = text_of(&arguments, "parameter")
+    let name = text_of(arguments, "parameter")
         .map(|asked| parameter(session, &rows, asked))
         .transpose()?;
     let mut path = Vec::new();
-    if let Some(asked) = text_of(&arguments, "population") {
+    if let Some(asked) = text_of(arguments, "population") {
         for row in &rows {
             if let Some((_, found)) = paths(session, row.id)?
                 .into_iter()
@@ -452,20 +453,46 @@ pub fn heat_map(session: &Session, mut arguments: Map<String, Value>) -> Result<
             )));
         }
     }
-    let population = if path.is_empty() {
-        "All events".to_owned()
-    } else {
-        path.join("/")
-    };
-    let reply = session.plate_heatmap(&HeatmapArgs {
+    Ok(HeatmapArgs {
         samples: rows.iter().map(|row| row.id).collect(),
         of: HeatmapStat {
             path,
             stat: stat.to_owned(),
-            parameter: name.clone(),
+            parameter: name,
             percentile: arguments.get("percentile").and_then(Value::as_f64),
         },
+    })
+}
+
+/// `export_heat_map`: the same map as a picture file.
+pub fn export_heat_map(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
+    let plate = text_of(&arguments, "plate").map(str::to_owned);
+    let map = heat_args(session, &mut arguments)?;
+    let report = session.export_plate(&PlateExportArgs {
+        map,
+        file: text_of(&arguments, "path")
+            .ok_or_else(|| AppError::invalid("path is the picture file to write."))?
+            .into(),
+        dpi: arguments.get("dpi").and_then(Value::as_f64),
+        colors: text_of(&arguments, "colors").map(str::to_owned),
+        reversed: arguments
+            .get("reversed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        title: text_of(&arguments, "title").map(str::to_owned).or(plate),
     })?;
+    Ok(json!(report))
+}
+
+/// `heat_map`: one number per well, laid out as the plate is.
+pub fn heat_map(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
+    let asked = heat_args(session, &mut arguments)?;
+    let population = if asked.of.path.is_empty() {
+        "All events".to_owned()
+    } else {
+        asked.of.path.join("/")
+    };
+    let reply = session.plate_heatmap(&asked)?;
 
     let mut wells: BTreeMap<(u32, u32), Option<f64>> = BTreeMap::new();
     let (mut nowhere, mut twice, mut problems) = (Vec::new(), Vec::new(), Vec::new());
@@ -506,14 +533,14 @@ pub fn heat_map(session: &Session, mut arguments: Map<String, Value>) -> Result<
     };
     let mut answer = json!({
         "population": population,
-        "stat": stat,
-        "parameter": name,
+        "stat": asked.of.stat,
+        "parameter": asked.of.parameter,
         "columns": std::iter::once(json!("row")).chain((1..=across).map(|column| json!(column))).collect::<Vec<_>>(),
         "rows": table,
         "lowest": at(reply.low),
         "highest": at(reply.high),
         "problems": { "count": problems.len(), "list": shortened(problems, 3_000) },
-        "note": "The person can see it in color under Analyze, Heat map.",
+        "note": "The person can see it in color under Analyze, Heat map. export_heat_map writes it to a picture file.",
     });
     if !nowhere.is_empty() {
         answer["without_a_well"] = shortened(nowhere, 3_000);

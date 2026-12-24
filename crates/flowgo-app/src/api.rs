@@ -87,6 +87,7 @@
 //! | `platforms.proliferation` | [`ProliferationArgs`](crate::proliferation::ProliferationArgs) | [`ProliferationResult`](crate::proliferation::ProliferationResult) |
 //! | `platforms.kinetics` | [`KineticsArgs`](crate::kinetics::KineticsArgs) | [`KineticsResult`](crate::kinetics::KineticsResult) |
 //! | `plate.heatmap` | [`HeatmapArgs`](crate::plate::HeatmapArgs) | [`HeatmapReply`](crate::plate::HeatmapReply) |
+//! | `plate.export` | [`PlateExportArgs`](crate::plate_picture::PlateExportArgs) | [`ExportReport`](crate::layout::ExportReport) |
 //! | `images.list` | [`ImageListArgs`](crate::images::ImageListArgs) | [`ImageList`](crate::images::ImageList) |
 //! | `images.read` | [`ImageReadArgs`](crate::images::ImageReadArgs) | [`Frame`] of one cell's channels |
 //! | `images.check` | [`ImageCheckArgs`](crate::image_measure::ImageCheckArgs) | [`ImageCheck`](crate::image_measure::ImageCheck) |
@@ -322,6 +323,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "platforms.cellcycle" => json(session.cell_cycle(&args(arguments)?)?),
         "platforms.proliferation" => json(session.proliferation(&args(arguments)?)?),
         "platforms.kinetics" => json(session.kinetics(&args(arguments)?)?),
+        "plate.export" => json(session.export_plate(&args(arguments)?)?),
         "plate.heatmap" => json(session.plate_heatmap(&args(arguments)?)?),
         "events.export" => json(session.export_events(&args(arguments)?)?),
         "images.list" => json(session.image_list(&args(arguments)?)?),

@@ -135,6 +135,54 @@ pub struct TextScene {
     pub border: Option<[u8; 3]>,
 }
 
+/// The outline of a [`ShapeScene`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// The box itself.
+    Rectangle,
+    /// The ellipse that fills the box.
+    Ellipse,
+}
+
+/// A plain shape, ready to draw.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShapeScene {
+    /// The left edge of the box, in points.
+    pub x: f64,
+    /// The top edge of the box.
+    pub y: f64,
+    /// The width of the box.
+    pub width: f64,
+    /// The height of the box.
+    pub height: f64,
+    /// The outline.
+    pub shape: Shape,
+    /// The colour inside, when it has one.
+    pub fill: Option<[u8; 3]>,
+    /// The colour and the width of its line, when it has one.
+    pub line: Option<([u8; 3], f64)>,
+}
+
+/// One line of words without a box, placed by its baseline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LabelScene {
+    /// The point the words are placed by, in points.
+    pub x: f64,
+    /// The baseline.
+    pub y: f64,
+    /// The words.
+    pub text: String,
+    /// The height of the letters, in points.
+    pub size: f64,
+    /// 0 when the words start at `x`, 0.5 when they are centred on it and 1
+    /// when they end at it.
+    pub anchor: f64,
+    /// The colour of the letters.
+    pub color: [u8; 3],
+    /// The most width the words may take. Longer ones are cut short.
+    pub room: f64,
+}
+
 /// One thing to draw.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SceneItem {
@@ -142,6 +190,10 @@ pub enum SceneItem {
     Plot(PlotScene),
     /// A text.
     Text(TextScene),
+    /// A plain shape.
+    Shape(ShapeScene),
+    /// One line of words without a box.
+    Label(LabelScene),
 }
 
 /// A page, ready to draw.

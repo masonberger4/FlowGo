@@ -24,8 +24,11 @@
   white-space: nowrap;
 }
 
-.heat-space {
-  flex: 1;
+/* Kept together at the right, also when they take a line of their own. */
+.heat-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .heat-choice {

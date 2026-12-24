@@ -173,6 +173,67 @@ fn a_heat_map_places_each_sample_and_matches_the_statistics_panel() {
     );
     assert!(lacking["low"].is_null());
 
+    // The map as a picture: a circle for every well, in the colours of the
+    // scale's ends where the values are.
+    let save = |file: &str, more: Value| {
+        let mut all = json!({ "samples": ids, "path": ["Half", "Inner"], "stat": "median",
+            "parameter": name, "title": "Plate <1>" });
+        all.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        all["file"] = json!(dir.join(file));
+        dispatch(&s, "plate.export", all)
+    };
+    let saved = |file: &str, more: Value| match save(file, more) {
+        Ok(Reply::Json(report)) => report,
+        other => panic!("{other:?}"),
+    };
+    let report = saved("map.svg", json!({}));
+    assert_eq!(report["format"], "svg");
+    assert_eq!(
+        report["warnings"],
+        json!(["1 sample names no well and is not shown."])
+    );
+    let svg = fs::read_to_string(dir.join("map.svg")).unwrap();
+    // Both ends of the scale, and B3 and H12, which have one value here and
+    // so the colour of the middle.
+    assert!(svg.contains("#cfe8ec") && svg.contains("#0b3f55"));
+    let fill = |start: &str| {
+        let line = svg.lines().find(|line| line.contains(start)).unwrap();
+        line.split("fill=\"").nth(1).unwrap()[..7].to_owned()
+    };
+    assert_eq!(fill("<path d=\"M171.5 165 C"), fill("<path d=\"M567.5 429 C"));
+    assert_ne!(fill("<path d=\"M171.5 165 C"), "#cdd0d2");
+    for (file, start) in [
+        ("map.png", &b"\x89PNG"[..]),
+        ("map.jpg", b"\xff\xd8"),
+        ("map.pdf", b"%PDF"),
+        ("map.pptx", b"PK"),
+    ] {
+        let report = saved(file, json!({ "dpi": 72, "colors": "blue-red", "reversed": true }));
+        assert!(fs::read(dir.join(file)).unwrap().starts_with(start), "{file}");
+        assert_eq!(report["path"], json!(dir.join(file)));
+    }
+    let refused = |file: &str, more: Value| save(file, more).unwrap_err().message;
+    assert!(refused("a.png", json!({ "colors": "pink" })).contains("teal"));
+    assert!(refused("a.gif", json!({})).contains(".gif"));
+    assert!(refused("a.png", json!({ "path": ["Nothing"] })).contains("no population named Nothing"));
+    assert!(refused("a.png", json!({ "samples": [blank], "path": [] })).contains("names a well"));
+    assert!(!dir.join("a.png").exists());
+    // A well past H12 makes the page a plate of 384.
+    let more = call(
+        &s,
+        "samples.add",
+        json!({ "paths": [variant(&dir, "P24.fcs", 8, None)] }),
+    );
+    let both = json!([first, more["added"][0]]);
+    let report = saved(
+        "large.png",
+        json!({ "samples": both, "path": [], "stat": "median", "dpi": 72 }),
+    );
+    assert_eq!(report["warnings"], json!([]));
+    assert_eq!((&report["width"], &report["height"]), (&json!(642), &json!(543)));
+
     // A statistic that makes no sense is an error for the whole map.
     for arguments in [
         json!({ "samples": ids, "stat": "nonsense" }),

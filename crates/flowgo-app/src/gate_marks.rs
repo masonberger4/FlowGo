@@ -24,7 +24,7 @@ const INK: [u8; 3] = [0, 0, 0];
 
 /// `value` with `decimals` decimals, a tie rounded up as JavaScript's
 /// `toFixed` does and Rust does not.
-fn fixed(value: f64, decimals: usize) -> String {
+pub(crate) fn fixed(value: f64, decimals: usize) -> String {
     // A double has an end: 1,100 decimals hold any of them exactly.
     let exact = format!("{value:.1100}");
     let tie = exact.split_once('.').is_some_and(|(_, part)| {

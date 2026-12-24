@@ -844,6 +844,40 @@ fn a_plate_becomes_layouts_and_a_heat_map() {
     assert_eq!(both["parameter"], "B1-A");
     assert_eq!(both["left_out_same_well"]["count"], 1);
     assert!(p.refused("heat_map", with(json!({ "stat": "median" }))).len() > 10);
+    // The same map as a picture; a file that is there is not replaced unasked.
+    let steps = p.labels();
+    let bare = p.dir.join("heat");
+    let export = |more: Value| {
+        let mut all = with(json!({ "population": "Cells", "stat": "count", "path": bare }));
+        all.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        all
+    };
+    let saved = p.tool("export_heat_map", export(json!({})));
+    let file = p.dir.join("heat.png");
+    assert_eq!(saved["path"], json!(file));
+    assert_eq!(saved["warnings"], json!(["1 well has no value."]));
+    assert_eq!(&fs::read(&file).unwrap()[1..4], b"PNG");
+    if let Ok(folder) = std::env::var("FLOWGO_TEST_PICTURES") {
+        fs::copy(&file, Path::new(&folder).join("heat.png")).unwrap();
+    }
+    assert!(
+        p.refused("export_heat_map", export(json!({})))
+            .contains("would be replaced")
+    );
+    p.tool(
+        "export_heat_map",
+        export(json!({ "confirmed": true, "colors": "viridis", "reversed": true })),
+    );
+    assert!(
+        p.refused(
+            "export_heat_map",
+            export(json!({ "confirmed": true, "colors": "pink" }))
+        )
+        .contains("viridis")
+    );
+    assert_eq!(p.labels(), steps);
     assert!(
         p.refused("heat_map", with(json!({ "stat": "freq_of" })))
             .contains("stat is one of")

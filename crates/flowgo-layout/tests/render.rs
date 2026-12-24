@@ -4,8 +4,8 @@
 
 use flowgo_layout::render::{count_axis, smoothed};
 use flowgo_layout::{
-    AxisScene, Body, LayerScene, Options, PdfWriter, PlotScene, Scene, SceneItem, TextScene, TickScene,
-    YMode, render_jpeg, render_pdf, render_png, render_svg, text_box_size,
+    AxisScene, Body, LabelScene, LayerScene, Options, PdfWriter, PlotScene, Scene, SceneItem, Shape,
+    ShapeScene, TextScene, TickScene, YMode, render_jpeg, render_pdf, render_png, render_svg, text_box_size,
 };
 
 fn bump(centre: f64, spread: f64, events: f64) -> Vec<u32> {
@@ -543,4 +543,61 @@ fn a_gate_is_drawn_with_its_name_clear_of_its_events() {
         two([0.11, 0.5], [0.89, 0.89], true),
     );
     assert!(both > one * 3 / 2, "{one} then {both}");
+}
+
+#[test]
+fn shapes_and_labels_are_drawn_where_they_are_placed() {
+    let shape = |x: f64, shape: Shape| {
+        SceneItem::Shape(ShapeScene {
+            x,
+            y: 20.0,
+            width: 40.0,
+            height: 40.0,
+            shape,
+            fill: Some([200, 0, 0]),
+            line: None,
+        })
+    };
+    let label = |text: &str, room: f64| {
+        SceneItem::Label(LabelScene {
+            x: 100.0,
+            y: 90.0,
+            text: text.to_owned(),
+            size: 10.0,
+            anchor: 0.5,
+            color: [0, 0, 0],
+            room,
+        })
+    };
+    let page = |items: Vec<SceneItem>| Scene {
+        width: 200.0,
+        height: 100.0,
+        items,
+    };
+    let shapes = page(vec![shape(20.0, Shape::Rectangle), shape(100.0, Shape::Ellipse)]);
+    let (file, _) = draw(&shapes, 72.0, 1 << 20);
+    let (_, pixels) = decode(&file);
+    let at = |x: usize, y: usize| <[u8; 3]>::try_from(&pixels[(y * 200 + x) * 3..][..3]).unwrap();
+    let (red, white) = ([200, 0, 0], [255, 255, 255]);
+    // A rectangle has its corners and an ellipse does not.
+    assert_eq!([at(40, 40), at(21, 21), at(19, 40)], [red, red, white]);
+    assert_eq!([at(120, 40), at(101, 21), at(141, 40)], [red, white, white]);
+    // In narrow bands the page is the same.
+    let (banded, done) = draw(&shapes, 72.0, 200 * 4 * 16);
+    assert!(done.bands > 1);
+    let far = decode(&banded)
+        .1
+        .iter()
+        .zip(&pixels)
+        .filter(|(a, b)| a.abs_diff(**b) > 16)
+        .count();
+    assert_eq!(far, 0);
+
+    // A label is centred on its point, and cut to the room it has.
+    let wide = page(vec![label("A heading of many words", 190.0)]);
+    let ink = |scene: &Scene, area| inked_rows(scene, area).0.len();
+    assert!(ink(&wide, [50, 70, 99, 99]) > 0 && ink(&wide, [101, 70, 150, 99]) > 0);
+    let cut = page(vec![label("A heading of many words", 40.0)]);
+    assert!(ink(&cut, [80, 70, 120, 99]) > 0);
+    assert_eq!(ink(&cut, [0, 0, 79, 100]) + ink(&cut, [121, 0, 200, 100]), 0);
 }

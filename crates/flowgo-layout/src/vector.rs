@@ -15,8 +15,8 @@ use std::io::Write;
 
 use tiny_skia::{Path, PathSegment};
 
-use crate::render::{Painter, RenderError, density_image, draw_plot, draw_text};
-use crate::scene::{LayerScene, PlotScene, Scene, SceneItem};
+use crate::render::{Painter, RenderError, density_image, draw_item};
+use crate::scene::{LayerScene, PlotScene, Scene};
 use crate::text::Font;
 
 /// The longest side of a page in a vector file, in points: 200 inches,
@@ -48,10 +48,7 @@ fn checked_size(scene: &Scene) -> Result<(f32, f32), RenderError> {
 
 fn draw_items<P: Painter>(painter: &mut P, scene: &Scene) {
     for item in &scene.items {
-        match item {
-            SceneItem::Plot(plot) => draw_plot(painter, plot),
-            SceneItem::Text(text) => draw_text(painter, text),
-        }
+        draw_item(painter, item);
     }
 }
 

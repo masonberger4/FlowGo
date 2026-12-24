@@ -11,7 +11,10 @@ use std::io::Write;
 use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 use crate::model::{TEXT_ASCENT, TEXT_BORDER, TEXT_BOX_PADDING, TEXT_LINE_HEIGHT, YMode};
-use crate::scene::{AxisScene, Body, LayerScene, OutlineScene, PlotScene, Scene, SceneItem, TextScene};
+use crate::scene::{
+    AxisScene, Body, LabelScene, LayerScene, OutlineScene, PlotScene, Scene, SceneItem, Shape, ShapeScene,
+    TextScene,
+};
 use crate::text::Font;
 
 /// The longest side of an image, in pixels.
@@ -682,7 +685,7 @@ fn place_label<P: Painter + ?Sized>(
     (short, place)
 }
 
-pub(crate) fn draw_plot<P: Painter + ?Sized>(band: &mut P, plot: &PlotScene) {
+fn draw_plot<P: Painter + ?Sized>(band: &mut P, plot: &PlotScene) {
     let (x, y, width, height) = (
         plot.x as f32,
         plot.y as f32,
@@ -834,7 +837,7 @@ pub fn text_box_size(text: &str, size: f64, width: Option<f64>, height: Option<f
     ]
 }
 
-pub(crate) fn draw_text<P: Painter + ?Sized>(band: &mut P, item: &TextScene) {
+fn draw_text<P: Painter + ?Sized>(band: &mut P, item: &TextScene) {
     let size = item.size as f32;
     let (x, y) = (item.x as f32, item.y as f32);
     let [width, height] =
@@ -869,6 +872,59 @@ pub(crate) fn draw_text<P: Painter + ?Sized>(band: &mut P, item: &TextScene) {
             false,
             item.color,
         );
+    }
+}
+
+fn draw_shape<P: Painter + ?Sized>(band: &mut P, item: &ShapeScene) {
+    let half = item.line.map_or(0.0, |(_, width)| width / 2.0);
+    if band.misses((item.y - half) as f32, (item.y + item.height + half) as f32) {
+        return;
+    }
+    let Some(place) = Rect::from_xywh(
+        item.x as f32,
+        item.y as f32,
+        item.width as f32,
+        item.height as f32,
+    ) else {
+        return;
+    };
+    let path = match item.shape {
+        Shape::Rectangle => Some(PathBuilder::from_rect(place)),
+        Shape::Ellipse => PathBuilder::from_oval(place),
+    };
+    let Some(path) = path else { return };
+    if let Some(color) = item.fill {
+        band.fill(&path, color, 255);
+    }
+    if let Some((color, width)) = item.line {
+        band.stroke(&path, width as f32, color);
+    }
+}
+
+fn draw_label<P: Painter + ?Sized>(band: &mut P, item: &LabelScene) {
+    let (y, size) = (item.y as f32, item.size as f32);
+    if band.misses(y - size * 1.2, y + size * 0.5) {
+        return;
+    }
+    let words = fitted(band, &item.text, size, item.room as f32);
+    text(
+        band,
+        &words,
+        item.x as f32,
+        y,
+        size,
+        item.anchor as f32,
+        false,
+        item.color,
+    );
+}
+
+pub(crate) fn draw_item<P: Painter + ?Sized>(band: &mut P, item: &SceneItem) {
+    match item {
+        SceneItem::Plot(plot) => draw_plot(band, plot),
+        SceneItem::Text(text) => draw_text(band, text),
+        SceneItem::Shape(shape) => draw_shape(band, shape),
+        SceneItem::Label(label) => draw_label(band, label),
     }
 }
 
@@ -950,10 +1006,7 @@ pub(crate) fn draw_rgb_bands(
             bottom: (first_row + rows + SPARE_ROWS) as f32 / scale,
         };
         for item in &scene.items {
-            match item {
-                SceneItem::Plot(plot) => draw_plot(&mut band, plot),
-                SceneItem::Text(text) => draw_text(&mut band, text),
-            }
+            draw_item(&mut band, item);
         }
         // The page is white and opaque, so the colours are stored as drawn.
         let skip = SPARE_ROWS as usize * row_bytes;

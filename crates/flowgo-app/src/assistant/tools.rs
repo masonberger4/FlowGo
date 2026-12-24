@@ -12,6 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use serde_json::{Map, Value, json};
 
 use super::{layouts, plates, qfacs, skills, steps, workspaces};
+use crate::plate_picture::SCHEME_KEYS;
 use crate::{AppError, Reply, Session, dispatch};
 
 /// The longest tool reply sent to a model, in characters.
@@ -987,6 +988,31 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "export_heat_map",
+            command: "plate.export",
+            description: "Writes a plate's heat map, the one heat_map gives as numbers, to .png, .jpg, .svg, .pdf or .pptx: the wells in color with their numbers, and the color scale. The reply's warnings say which samples are not shown. Replacing a file that exists needs the person's OK.",
+            edits: true,
+            confirm: Confirm::IfFileExists,
+            schema: object(
+                picking(
+                    json!({
+                        "path": text("The file to write."),
+                        "population": text("The population's path as plate_gates names it, such as Cells/Single Cells; leave out for all events."),
+                        "stat": { "type": "string", "enum": layouts::HEAT_STATS, "description": "The statistic." },
+                        "parameter": text("The parameter's name or label from sample_parameters, for a statistic of a parameter."),
+                        "percentile": { "type": "number", "description": "0 to 100, for percentile." },
+                        "title": text("The line above the plate; the plate's name when left out."),
+                        "colors": { "type": "string", "enum": SCHEME_KEYS, "description": "teal (default) and the other single colors, heat (yellow to red), viridis, magma, or blue-red (two colors around a neutral middle)." },
+                        "reversed": { "type": "boolean", "description": "Swaps the colors of the smallest and largest values." },
+                        "dpi": { "type": "number", "description": "Dots per inch of .png, .jpg and .pptx; 300 when left out." },
+                        "confirmed": confirmed()
+                    }),
+                    "The samples of one plate.",
+                ),
+                &["stat", "path"],
+            ),
+        },
+        Tool {
             name: "save_flowjo_workspace",
             command: "flowjo.save",
             description: "Saves the workspace as a FlowJo .wsp file. Replacing a file that exists needs the person's OK.",
@@ -1097,6 +1123,7 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
             header
         }),
         "heat_map" => layouts::heat_map(session, arguments),
+        "export_heat_map" => layouts::export_heat_map(session, arguments),
         "auto_gate_samples" => steps::auto_gate(session, arguments),
         "results_table" => steps::results_table(session, arguments),
         "check_plate" => steps::check_plate(session, arguments),
@@ -1208,6 +1235,7 @@ fn needs_ok(session: &Session, tool: &Tool, arguments: &Map<String, Value>) -> O
             // The extension the command itself adds to a bare name.
             let usual = match tool.name {
                 "save_flowjo_workspace" => Some("wsp"),
+                "export_layout" | "export_heat_map" => Some("png"),
                 "qfacs_blank_workbook" | "export_qfacs" => Some("xlsx"),
                 _ => None,
             };
