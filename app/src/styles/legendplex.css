@@ -82,6 +82,17 @@
   stroke-dasharray: 5 3;
 }
 
+.legendplex-math {
+  cursor: pointer;
+}
+
+.legendplex-math:hover,
+.legendplex-math:focus-visible {
+  outline: none;
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+
 .legendplex-excluded line {
   stroke: var(--accent);
   stroke-width: 2;

@@ -47,7 +47,8 @@ pub fn bead_stat(reporter: &[f64]) -> BeadStat {
     }
 }
 
-const SD_LIMIT: f64 = 3.5;
+/// How many robust sd from its center a bead gate reaches.
+pub const SD_LIMIT: f64 = 3.5;
 const BINS: usize = 64;
 
 fn log(v: f64) -> f64 {

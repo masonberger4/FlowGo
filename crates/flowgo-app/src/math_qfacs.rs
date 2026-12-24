@@ -14,7 +14,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::AppError;
-use crate::math::{Math, MathInput, MathRow, MathTable, Open, arg, input, num, step};
+use crate::math::{
+    CHANGED_SINCE, Math, MathInput, MathTable, Open, arg, input, names, num, opens, plus, row, step, total,
+};
 use crate::qfacs::{LastRun, find_population};
 use crate::session::Session;
 
@@ -115,38 +117,6 @@ fn open_fit(row: &FitRow, model: Model, number: &str) -> Open {
     command(json!({
         "of": "fit", "cell_line": row.cell_line, "reagent": row.reagent, "model": model, "number": number,
     }))
-}
-
-fn opens(name: impl Into<String>, value: f64, open: Option<Open>) -> MathInput {
-    MathInput {
-        open,
-        ..input(name, num(value))
-    }
-}
-
-fn row(cells: Vec<String>, open: Option<Open>) -> MathRow {
-    MathRow { cells, open }
-}
-
-/// A row at the end of a table: its name, then sums under the last columns.
-fn total(name: &str, columns: usize, sums: &[f64]) -> Vec<String> {
-    let mut cells = vec![String::new(); columns - sums.len()];
-    cells[0] = name.to_owned();
-    cells.extend(sums.iter().map(|sum| num(*sum)));
-    cells
-}
-
-fn names(columns: &[&str]) -> Vec<String> {
-    columns.iter().map(|name| (*name).to_owned()).collect()
-}
-
-/// A number added to or taken from another, written with its sign.
-fn plus(value: f64) -> String {
-    if value < 0.0 {
-        format!("− {}", num(-value))
-    } else {
-        format!("+ {}", num(value))
-    }
 }
 
 /// A well in a table: its plate is named only where there are several.
@@ -1027,7 +997,7 @@ impl Session {
         };
         let revision = self.lock().as_ref().map(|open| open.file.revision());
         if revision != Some(run.revision) {
-            math.notes.insert(0, "The workspace has changed since this run. The math is of the numbers as they were; run the analysis again to bring them up to date.".into());
+            math.notes.insert(0, CHANGED_SINCE.into());
         }
         Ok(math)
     }
@@ -1057,7 +1027,6 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use flowgo_analysis::Formula;
     use flowgo_qfacs::{Measurements, Setup, analyze};
 
     use super::*;
@@ -1096,82 +1065,14 @@ mod tests {
         }
     }
 
-    /// A calculation redone from its text alone, or nothing when it is in words.
-    fn redone(text: &str) -> Option<f64> {
-        let mut text = text.to_owned();
-        for (sign, plain) in [
-            ("×", "*"),
-            ("÷", "/"),
-            ("−", "-"),
-            ("²", "^2"),
-            ("log10(", "log("),
-        ] {
-            text = text.replace(sign, plain);
-        }
-        let formula = Formula::parse(&format!("{text} + 0 * [x]")).ok()?;
-        Some(formula.bind(&["x".to_owned()]).unwrap().work(&[0.0]).value)
-    }
-
     /// The steps can be redone, the last gives `value`, and everything that
     /// opens gives the number it stands behind. Counts the steps redone.
     fn check(setup: &Setup, results: &Results, math: &Math, value: Option<f64>) -> usize {
-        let what = format!("{} of {}", math.title, math.place);
-        assert_eq!(math.result, value.map(num), "{what}");
-        let mut count = 0;
-        for step in &math.steps {
-            let result: f64 = step.result.as_ref().unwrap().parse().unwrap();
-            if let Some(again) = redone(&step.math) {
-                assert!(
-                    (again - result).abs() <= 1e-9 * result.abs().max(1.0),
-                    "{what}: {} gives {again}, not {result}",
-                    step.math
-                );
-                count += 1;
-            }
-        }
-        if value.is_some() {
-            let last = math.steps.last().unwrap().result.as_ref().unwrap();
-            let shown = value.map(|v| num(sig3(v)));
-            assert!(
-                Some(last) == math.result.as_ref() || Some(last) == shown.as_ref(),
-                "{what}"
-            );
-        }
-        for input in &math.inputs {
-            if let Some(open) = &input.open {
-                let arguments = serde_json::from_value(open.args.clone()).unwrap();
-                let opened = super::tests::math(setup, results, &arguments);
-                assert_eq!(opened.result, input.value, "{what}: {}", input.name);
-            }
-        }
-        for table in &math.tables {
-            for row in &table.rows {
-                assert_eq!(row.cells.len(), table.columns.len(), "{what}");
-                if let Some(open) = &row.open {
-                    let arguments = serde_json::from_value(open.args.clone()).unwrap();
-                    let opened = super::tests::math(setup, results, &arguments).result.unwrap();
-                    assert!(row.cells.contains(&opened), "{what}: {:?}", row.cells);
-                }
-            }
-            for total in &table.totals {
-                assert_eq!(total.len(), table.columns.len(), "{what}");
-                for (at, sum) in total
-                    .iter()
-                    .enumerate()
-                    .skip(1)
-                    .filter(|(_, sum)| !sum.is_empty())
-                {
-                    let sum: f64 = sum.parse().unwrap();
-                    let cells = table.rows.iter().map(|row| row.cells[at].parse::<f64>().unwrap());
-                    let again: f64 = cells.sum();
-                    assert!(
-                        (again - sum).abs() <= 1e-9 * sum.abs().max(1.0),
-                        "{what}: {again} {sum}"
-                    );
-                }
-            }
-        }
-        count
+        let open = |open: &Open| {
+            let arguments = serde_json::from_value(open.args.clone()).unwrap();
+            Some(super::tests::math(setup, results, &arguments))
+        };
+        crate::math::testing::check(math, value, value.map(sig3), &open)
     }
 
     /// Checks every number of a run. Gives how many steps were redone.

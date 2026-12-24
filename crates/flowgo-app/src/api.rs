@@ -66,6 +66,7 @@
 //! | `math.table` | [`TableMathArgs`](crate::math::TableMathArgs) | [`Math`](crate::math::Math): the math behind one cell of a table |
 //! | `math.event` | [`EventMathArgs`](crate::math::EventMathArgs) | [`Math`](crate::math::Math): the math behind one event's compensated, unmixed or derived value |
 //! | `math.qfacs` | [`QfacsMathArgs`](crate::math_qfacs::QfacsMathArgs) | [`Math`](crate::math::Math): the math behind one number of the last qFACS run |
+//! | `math.legendplex` | [`LegendplexMathArgs`](crate::math_legendplex::LegendplexMathArgs) | [`Math`](crate::math::Math): the math behind one number of the last LEGENDplex run |
 //! | `embed.run` | [`RunArgs`](crate::embed::RunArgs) | [`RunReport`](crate::embed::RunReport) |
 //! | `embed.list` | [`ListArgs`](crate::embed::ListArgs) | list of [`EmbedRow`](crate::embed::EmbedRow) |
 //! | `embed.remove` | [`EmbedArgs`](crate::embed::EmbedArgs) | [`GateReport`](crate::GateReport) |
@@ -247,6 +248,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "math.table" => json(session.table_math(&args(arguments)?)?),
         "math.event" => json(session.event_math(&args(arguments)?)?),
         "math.qfacs" => json(session.qfacs_math(&args(arguments)?)?),
+        "math.legendplex" => json(session.legendplex_math(&args(arguments)?)?),
         "embed.run" => json(session.run_embedding(args(arguments)?)?),
         "embed.list" => json(session.embeddings(&args(arguments)?)?),
         "embed.remove" => json(session.remove_embedding(&args(arguments)?)?),

@@ -160,6 +160,48 @@ test("the LEGENDplex screen finds the concentrations the plate was made with", a
     }
   }
 
+  // Numbers open to their math: a sample, its well, the curve, a standard's beads, and the limits.
+  const math = page.getByRole("dialog", { name: "The math" });
+  const heading = (name: string | RegExp) => expect(math.getByRole("heading", { name, exact: typeof name === "string" })).toBeVisible();
+  const picture = async (name: string) => {
+    if (process.env.FLOWGO_SCREENSHOTS) await page.screenshot({ path: join(process.env.FLOWGO_SCREENSHOTS, `${name}.png`) });
+  };
+  await grid.locator(".legendplex-value").first().getByRole("button").click();
+  await heading("IL-6, pg/mL");
+  await math.getByRole("table", { name: "The sample's wells" }).getByRole("button", { name: "C1", exact: true }).click();
+  await heading("IL-6 in the undiluted sample, pg/mL");
+  await expect(math.locator(".math-steps li").last()).toContainText("× 2");
+  await picture("legendplex-math-well");
+  await math.locator(".math-inputs").getByRole("button").nth(1).click();
+  await heading("a of the IL-6 curve: the MFI at no concentration");
+  const fitted = math.getByRole("table", { name: "The standards and the curve" });
+  await expect(fitted.locator("tbody tr")).toHaveCount(14);
+  await picture("legendplex-math-curve");
+  await fitted.getByRole("button", { name: "A1", exact: true }).click();
+  await heading("MFI of IL-6: median of PE-A");
+  await expect(math.getByRole("table", { name: "Which events count as A4" }).locator("tbody tr")).toHaveCount(3);
+  await picture("legendplex-math-mfi");
+  await page.keyboard.press("Escape");
+  await expect(math).toBeHidden();
+  await expect(grid).toBeVisible();
+  const caption = results.locator(".legendplex-figure").first().locator("figcaption").getByRole("button");
+  for (const [at, name] of [
+    "Standard curve of IL-6",
+    "R² of the IL-6 curve",
+    "4PL or 5PL for IL-6: the p of the F-test",
+    "Limit of detection of IL-6, pg/mL",
+    "Limit of quantification of IL-6, pg/mL",
+  ].entries()) {
+    await caption.nth(at).click();
+    await heading(name);
+    if (at === 3) await picture("legendplex-math-lod");
+    await page.keyboard.press("Escape");
+  }
+  await results.getByRole("button", { name: "See the math of C5 for IL-6" }).click();
+  await heading("Recovery of standard C5 of IL-6, %");
+  await page.keyboard.press("Escape");
+  await expect(math).toBeHidden();
+
   // A QC limit is one step of undo, and the run follows it.
   const minBeads = page.getByLabel("Min beads");
   await minBeads.fill("1000");

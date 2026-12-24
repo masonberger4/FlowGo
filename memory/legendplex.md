@@ -9,3 +9,12 @@
 - crates/flowgo-app/src/legendplex.rs: legendplex.get, set, run, export, kits, files, events. Setup under kind "legendplex.setup": source (auto or gates), channels (defaults FSC-A, SSC-A, APC-A, PE-A), parent population, a gate per analyte, sample ids. A well is matched by $WELLID or the file-name well, by position, so A1 and A01 match.
 - Exclusions per well or analyte, a curve model per analyte, replicate layouts (AABBCC, ABCABC), "Order standards by reporter MFI", and a gating review section (edited gates by well, Stamp to every well; automatic bead source only). Interface: app/src/ui/legendplex/, state/legendplex.ts.
 - Tested only on made-up plates; concentrations within 10% of the known curve from both bead sources.
+
+## The math behind the numbers (`math.legendplex`, crates/flowgo-app/src/math_legendplex.rs)
+- Opens from the concentrations, the curve's caption (4PL or 5PL, R², F-test p, LOD, LOQ), the points on a curve and the Every well table. The pattern is in show-math.md.
+- It is the math of the last run (`Session::last_legendplex`), and says so when the workspace has changed since. An export does not replace that run.
+- The curve is found by search, so its math is the points, what is left over, and what is left over with each number 1% lower or higher.
+- The analysis refits the analyte for its math; the fit has no random part, so it gives the same curve.
+- A median finds the well's beads again. If they are no longer those of the run (another parent gate, for example), the window says so and leaves out the middle values. With "My gates" it is the gate's own `math.stat`.
+- A sample with no mean shows "< LOD × dilution" only when a well is below the LOD, "> curve" when one is above the curve, and otherwise a dash, as the workbook does.
+- Not on a number of the screen: the CV of a standard's MFI (workbook only) and the bead gates' centers and spreads.

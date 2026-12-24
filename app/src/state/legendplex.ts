@@ -174,7 +174,8 @@ export interface Curve {
   c: number;
   d: number;
   g: number;
-  r2: number;
+  /** Null when every standard has the same MFI. */
+  r2: number | null;
   n: number;
   f_test_p: number | null;
 }
