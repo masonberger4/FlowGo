@@ -106,7 +106,8 @@ test("numbers open to their math", async ({ page }) => {
   // The number of a well on the heat map.
   await page.getByRole("button", { name: "Analyze", exact: true }).click();
   await page.getByRole("menuitem", { name: "Heat map", exact: true }).click();
-  await page.getByRole("gridcell", { name: /^A1:/ }).click();
+  // Its number, since every well is an empty one until the plate is computed.
+  await page.getByRole("gridcell", { name: /^A1: \d/ }).click();
   await page.getByLabel("Population").selectOption({ label: "Cells" });
   await page.getByLabel("Statistic").selectOption({ label: "Median" });
   await expect(page.getByRole("grid")).toHaveAttribute("aria-busy", "false");

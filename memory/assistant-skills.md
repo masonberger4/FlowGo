@@ -18,4 +18,4 @@
 - A preview of a whole plate with many columns (13 columns, 96 long names: 17,000 characters) nears the 24,000 where a reply is cut in the middle. preview_table has no pages yet; export_table has no limit.
 - No local model has run a skill yet, and Hermes has not loaded the files. The test runs the calls of flowgo-plate-results on a made-up plate; on one private 96-well A8 plate the same 12 calls took 9 s and gave the same file twice (release build, 4-core cloud container).
 - Unmixed values that a cytometer wrote into the file count as plain detectors here.
-- No skill for qFACS or LEGENDplex: they have no tools yet. Nor for layouts and heat maps.
+- No skill for LEGENDplex: it has no tools yet. Nor for layouts and heat maps. qFACS: app-qfacs.md.

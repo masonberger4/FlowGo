@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use flowgo_app::assistant::call_tool;
 use flowgo_app::{Reply, Session, SessionConfig, dispatch};
 use serde_json::{Value, json};
 
@@ -261,6 +262,10 @@ fn a_run_measures_wells_and_beads_through_the_gates() {
         .is_err()
     );
 
+    an_agent_gets_the_same_numbers(&s, &run, &dir, beads);
+    // The agent's runs leave the screen's run, and its math, alone.
+    assert_eq!(call(&s, "math.qfacs", of_well.clone())["result"], math["result"]);
+
     let out = dir.join("results");
     let export = call(&s, "qfacs.export", json!({ "path": out }));
     assert!(export["path"].as_str().unwrap().ends_with("results.xlsx"));
@@ -275,4 +280,129 @@ fn a_run_measures_wells_and_beads_through_the_gates() {
     assert!(after["notes"][0].as_str().unwrap().contains("has changed since"));
     call(&s, "workspace.close", json!({}));
     assert!(dispatch(&s, "math.qfacs", of_well).is_err());
+}
+
+/// The calls of the skill flowgo-qfacs on the plate above, whose screen run is `run`. The
+/// workspace is left as it was.
+fn an_agent_gets_the_same_numbers(s: &Session, run: &Value, dir: &Path, beads: u64) {
+    let ask = |name: &str, arguments: Value| {
+        let outcome = call_tool(s, "mcp", name, arguments);
+        assert!(!outcome.error, "{name}: {}", outcome.text);
+        serde_json::from_str::<Value>(&outcome.text).unwrap()
+    };
+    let refused = |name: &str, arguments: Value| {
+        let outcome = call_tool(s, "mcp", name, arguments);
+        assert!(outcome.error, "{name}: {}", outcome.text);
+        outcome.text
+    };
+    assert!(refused("qfacs_results", json!({})).contains("run_qfacs"));
+
+    let ready = ask("check_qfacs", json!({}));
+    assert_eq!(ready["ready"], json!(true), "{ready}");
+    assert_eq!(ready["beads"][0]["sample"], json!(beads));
+    assert_eq!(ready["plates"][0]["wells_in_layout"], json!(4));
+    assert_eq!(ready["plates"][0]["wells_found"], json!(4));
+    assert_eq!(ready["plates"][0]["samples_not_in_layout"], json!(1));
+
+    // What stands in the way is said, with the names there are, and put right.
+    let wrong = ask(
+        "choose_qfacs_samples",
+        json!({ "live_gate": "Alive", "pe_parameter": "nothing", "beads": [{ "gates": ["1", "2", "3", "4"] }] }),
+    );
+    assert_eq!(wrong["ready"], json!(false));
+    let said = wrong["to_fix"].to_string();
+    assert!(said.contains("have no single population Alive"), "{said}");
+    assert!(said.contains("have no parameter nothing"), "{said}");
+    assert!(said.contains("no sample has all four bead gates"), "{said}");
+    assert_eq!(wrong["bead_samples_there_may_be"][0]["sample"], json!(beads));
+    assert!(
+        wrong["bead_samples_there_may_be"][0]["populations"]
+            .to_string()
+            .contains("Med Low")
+    );
+    assert_eq!(wrong["populations_there_are"]["paths"], json!(["Live"]));
+    assert!(
+        !wrong["parameters_there_are"]["parameters"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let none = json!({ "plates": [{ "name_contains": "no such file" }] });
+    assert!(refused("choose_qfacs_samples", none).contains("No sample matches"));
+    let unknown = json!({ "plates": [{ "plate_id": "P9", "name_contains": "one" }] });
+    assert!(refused("choose_qfacs_samples", unknown).contains("P1"));
+    call(s, "history.undo", json!({}));
+    // With two plates in the setup FlowGo no longer takes every sample for the one.
+    let mut two = call(s, "qfacs.get", json!({}))["config"].clone();
+    let plates = two["setup"]["plates"].as_array_mut().unwrap();
+    plates.push(json!({ "plate_id": "P2", "bead_run": "S1" }));
+    call(s, "qfacs.set", json!({ "config": two }));
+    let lost = ask("check_qfacs", json!({}));
+    assert_eq!(lost["ready"], json!(false));
+    let keywords = lost["plate_keywords_there_are"].as_array().unwrap();
+    assert_eq!(
+        keywords
+            .iter()
+            .map(|k| k["samples"].as_u64().unwrap())
+            .sum::<u64>(),
+        6
+    );
+    call(s, "history.undo", json!({}));
+    // A plate picked by name: only the wells whose files match.
+    let one = ask(
+        "choose_qfacs_samples",
+        json!({ "plates": [{ "name_contains": "one" }] }),
+    );
+    assert_eq!(one["plates"][0]["wells_found"], json!(1));
+    assert_eq!(
+        one["plates"][0]["wells_without_sample"],
+        json!(["A02", "A03", "A12"])
+    );
+    call(s, "history.undo", json!({}));
+
+    // The run's numbers are the screen's, to four figures.
+    let near = |short: &Value, full: &Value| match (short.as_f64(), full.as_f64()) {
+        (Some(a), Some(b)) => assert!((a - b).abs() <= 6e-4 * b.abs(), "{a} {b}"),
+        (a, b) => assert_eq!(a, b),
+    };
+    let reply = ask("run_qfacs", json!({}));
+    assert_eq!(reply["calculated"], json!(true));
+    near(&reply["beads"][0]["slope"], &run["results"]["beads"][0]["slope"]);
+    let fits = run["results"]["fits"].as_array().unwrap();
+    assert_eq!(reply["fits"]["total"], json!(fits.len()));
+    near(&reply["fits"]["rows"][0][4], &fits[0]["antigens"]);
+    let page = ask("qfacs_results", json!({ "show": "wells", "limit": 3 }));
+    assert_eq!(page["next_offset"], json!(3));
+    let full = run["results"]["wells"].as_array().unwrap();
+    for (row, well) in page["rows"].as_array().unwrap().iter().zip(full) {
+        assert_eq!(row[1], well["well"]["well"]);
+        near(&row[6], &well["gmfi"]);
+        near(&row[9], &well["abc"]);
+    }
+    let antibody = ask("qfacs_results", json!({ "show": "wells", "reagent": "ab" }));
+    assert_eq!(antibody["total"], json!(3));
+    let math = json!({ "of": "well", "number": "abc", "plate": "P1", "well": "A01" });
+    let shown: f64 = ask("show_qfacs_math", math)["result"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(Some(shown), full[0]["abc"].as_f64());
+    let vague = refused("show_qfacs_math", json!({ "of": "fit", "number": "kd" }));
+    assert!(vague.contains("cell_line"), "{vague}");
+
+    // The workbook, written over only after a yes, also when the name has no extension.
+    assert!(refused("export_qfacs", json!({ "path": dir.join("agent.csv") })).contains(".xlsx"));
+    let to = json!({ "path": dir.join("agent") });
+    let written = ask("export_qfacs", to.clone());
+    assert_eq!(written["same_numbers_as_last_run"], json!(true));
+    assert!(written["path"].as_str().unwrap().ends_with("agent.xlsx"));
+    assert!(refused("export_qfacs", to).contains("Held back"));
+
+    // A workbook takes the place of the setup, and what it lacks is said.
+    let blank = ask("qfacs_blank_workbook", json!({ "path": dir.join("empty.xlsx") }));
+    let empty = ask("import_qfacs_setup", json!({ "path": blank["path"] }));
+    assert_eq!((&empty["done"], &empty["ready"]), (&json!(true), &json!(false)));
+    call(s, "history.undo", json!({}));
+    assert_eq!(ask("check_qfacs", json!({}))["ready"], json!(true));
 }

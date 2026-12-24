@@ -387,6 +387,9 @@ pub struct Session {
     pub(crate) jobs: crate::embed::Jobs,
     /// The open workspace's last qFACS run.
     pub(crate) last_qfacs: Mutex<Option<Arc<crate::qfacs::LastRun>>>,
+    /// The assistant's own last qFACS run, apart from the one on the screen
+    /// so that the screen's numbers keep their math.
+    pub(crate) assistant_qfacs: Mutex<Option<Arc<crate::qfacs::LastRun>>>,
     /// The open workspace's last LEGENDplex run.
     pub(crate) last_legendplex: Mutex<Option<Arc<crate::legendplex::LastRun>>>,
     /// The assistant's settings, activity and tool server state.
@@ -412,6 +415,7 @@ impl Session {
             unmixed_scales: Mutex::new(HashMap::new()),
             jobs: crate::embed::Jobs::default(),
             last_qfacs: Mutex::new(None),
+            assistant_qfacs: Mutex::new(None),
             last_legendplex: Mutex::new(None),
         }
     }
@@ -510,7 +514,9 @@ impl Session {
     /// Drops what was computed for the workspace that was open.
     fn forget_results(&self) {
         self.evaluations.clear();
-        *self.last_qfacs.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        for run in [&self.last_qfacs, &self.assistant_qfacs] {
+            *run.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
         *self
             .last_legendplex
             .lock()

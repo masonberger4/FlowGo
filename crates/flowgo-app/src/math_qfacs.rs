@@ -960,7 +960,11 @@ fn fit_math(results: &Results, row: &FitRow, work: &FitRowWork<'_>, number: FitN
 impl Session {
     /// The math behind one number of the last qFACS run.
     pub fn qfacs_math(&self, arguments: &QfacsMathArgs) -> Result<Math, AppError> {
-        let run = self.last_qfacs()?;
+        self.qfacs_math_of(&*self.last_qfacs()?, arguments)
+    }
+
+    /// The math behind one number of `run`.
+    pub(crate) fn qfacs_math_of(&self, run: &LastRun, arguments: &QfacsMathArgs) -> Result<Math, AppError> {
         let setup = &run.config.setup;
         let results = &run.reply.results;
         let mut math = match arguments {
@@ -971,14 +975,14 @@ impl Session {
                 let source = run.config.beads.iter().find(|b| b.bead_run == *bead_run);
                 let gmfi = [0, 1, 2, 3].map(|k| {
                     let gate = &source?.gates[k];
-                    self.qfacs_gmfi(&run, gate, |u| u.used == "beads" && u.plate == *bead_run)
+                    self.qfacs_gmfi(run, gate, |u| u.used == "beads" && u.plate == *bead_run)
                 });
                 bead_math(curve, *number, results.settings.bead_r2_min, gmfi)
             }
             QfacsMathArgs::Well { plate, well, number } => {
                 let work = well_work(setup, results, plate, well)
                     .ok_or_else(|| AppError::not_found(format!("The run has no well {plate} {well}.")))?;
-                let gmfi = self.qfacs_gmfi(&run, setup.experiment.live_gate.trim(), |u| {
+                let gmfi = self.qfacs_gmfi(run, setup.experiment.live_gate.trim(), |u| {
                     u.used == "used" && u.plate == *plate && u.well.as_deref() == Some(well)
                 });
                 well_math(results, &work, *number, gmfi)

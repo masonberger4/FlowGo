@@ -20,7 +20,9 @@
 - Two interface files whose names differ only in case build on Linux and fail the Windows CI job with TS1261.
 - A setup stored whole (LEGENDplex, qFACS) sends its edits through `EditQueue` and shows each at once; sent side by side, one of two quick edits was lost. Undo waits for the queue (`Store.holdSteps`): pressed while an edit was on its way, it left the undone edit on the screen.
 - Read store state after an await, not before, or a click made meanwhile is undone.
+- An edit that sets state after it has read the samples again can finish after a later undo. The offer of a moved gate came back that way, on an undone change (store.ts `steps`, PR 108).
 - The top bar has no spare width at 1280 px. Put new tools in the Analyze menu.
 - When splitting the browser specs into parallel groups, give shell.spec.ts its own engine or run it first: it expects no workspace to be open.
 - The Analyze button is named "Analyze: Compensation" and so on while a screen is open: match /^Analyze/. The sample list draws only the visible rows, so filter for a well such as H12 before clicking it. The fortessa test file names no stains: use writeSyntheticFcs for a test that needs stained markers.
 - A gate tool's letter key is ignored while the plot is loading (the tools are disabled then), and a plot can load a second time after its tools were first enabled. A browser test that presses the key once failed in CI that way once (tiles.spec.ts, PR 91); press inside `expect(...).toPass()`. The cause of the second load was not traced.
+- The heat map draws 96 empty wells ("A1: no sample") until its numbers are there, so a browser test that clicks a well by `/^A1:/` can hit the empty one and lose the click (math.spec.ts, PR 108: 3 of 40 runs under load). Wait for the number: `/^A1: \d/`.

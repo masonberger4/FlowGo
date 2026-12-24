@@ -27,7 +27,7 @@ use crate::analysis::{Sampled, StatArgs};
 use crate::error::AppError;
 use crate::gating::StatSpec;
 use crate::plate::{well_of_name, well_position};
-use crate::session::{Session, WorkspaceState, run};
+use crate::session::{SampleRow, Session, WorkspaceState, run};
 
 /// The journal kind of the qFACS setup.
 pub const QFACS_KIND: &str = "qfacs.setup";
@@ -309,7 +309,7 @@ pub(crate) fn population_paths(sample: &Sampled, into: &mut BTreeSet<String>) {
 }
 
 /// The well of a sample on a 96-well plate, as A01.
-fn plate_well(sample: &Sampled) -> Option<String> {
+pub(crate) fn plate_well(sample: &Sampled) -> Option<String> {
     let well = sample
         .record
         .well()
@@ -479,7 +479,53 @@ impl Session {
             .ok_or_else(|| AppError::invalid("Run the qFACS analysis first."))
     }
 
-    fn qfacs_measure(&self) -> Result<LastRun, AppError> {
+    /// The stored setup, with an entry for each of its plates and bead runs.
+    pub(crate) fn qfacs_config(&self) -> Result<Option<QfacsConfig>, AppError> {
+        let guard = self.lock();
+        let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+        Ok(stored(open)?.map(QfacsConfig::fitted))
+    }
+
+    /// The bead sample of a bead run: the one chosen, or the first that has all four bead gates.
+    pub(crate) fn qfacs_bead_sample(&self, source: &BeadSource, all: &[SampleRow]) -> Option<u64> {
+        source.sample.or_else(|| {
+            all.iter()
+                .find(|row| {
+                    self.sampled(row.id)
+                        .is_ok_and(|s| source.gates.iter().all(|g| find_population(&s, g).is_ok()))
+                })
+                .map(|row| row.id)
+        })
+    }
+
+    /// The samples of a plate: those chosen, else those whose plate keyword is the plate ID,
+    /// else every sample but the beads when it is the `only` plate.
+    pub(crate) fn qfacs_plate_samples(
+        &self,
+        plate: &PlateSamples,
+        only: bool,
+        all: &[SampleRow],
+        bead_ids: &BTreeSet<u64>,
+    ) -> Vec<u64> {
+        if !plate.samples.is_empty() {
+            return plate.samples.clone();
+        }
+        let cells = || all.iter().map(|row| row.id).filter(|id| !bead_ids.contains(id));
+        let by_keyword: Vec<u64> = cells()
+            .filter(|id| {
+                self.sampled(*id)
+                    .is_ok_and(|s| s.record.plate().is_some_and(|p| p.trim() == plate.plate_id))
+            })
+            .collect();
+        if by_keyword.is_empty() && only {
+            cells().collect()
+        } else {
+            by_keyword
+        }
+    }
+
+    /// Measures and analyzes the stored setup. What it gives is kept by the caller.
+    pub(crate) fn qfacs_measure(&self) -> Result<LastRun, AppError> {
         let (config, revision) = {
             let guard = self.lock();
             let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
@@ -502,17 +548,7 @@ impl Session {
         // Beads first, so their samples are left out of the plates.
         let mut bead_ids = BTreeSet::new();
         for source in &config.beads {
-            let chosen = match source.sample {
-                Some(id) => Some(id),
-                None => all
-                    .iter()
-                    .find(|row| {
-                        self.sampled(row.id)
-                            .is_ok_and(|s| source.gates.iter().all(|g| find_population(&s, g).is_ok()))
-                    })
-                    .map(|row| row.id),
-            };
-            let Some(id) = chosen else {
+            let Some(id) = self.qfacs_bead_sample(source, &all) else {
                 problems.push(format!(
                     "Bead run {}: no sample has the bead gates {}.",
                     source.bead_run,
@@ -551,27 +587,7 @@ impl Session {
                 .filter(|w| w.plate_id == plate.plate_id)
                 .map(|w| w.well.as_str())
                 .collect();
-            let ids: Vec<u64> = if !plate.samples.is_empty() {
-                plate.samples.clone()
-            } else {
-                let by_keyword: Vec<u64> = all
-                    .iter()
-                    .filter(|row| !bead_ids.contains(&row.id))
-                    .filter(|row| {
-                        self.sampled(row.id)
-                            .is_ok_and(|s| s.record.plate().is_some_and(|p| p.trim() == plate.plate_id))
-                    })
-                    .map(|row| row.id)
-                    .collect();
-                if !by_keyword.is_empty() || config.plates.len() > 1 {
-                    by_keyword
-                } else {
-                    all.iter()
-                        .map(|row| row.id)
-                        .filter(|id| !bead_ids.contains(id))
-                        .collect()
-                }
-            };
+            let ids = self.qfacs_plate_samples(plate, config.plates.len() == 1, &all, &bead_ids);
             if ids.is_empty() {
                 problems.push(format!("Plate {}: no samples are chosen for it.", plate.plate_id));
             }
@@ -688,7 +704,12 @@ impl Session {
 
     /// Runs the analysis and writes the results workbook.
     pub fn qfacs_export(&self, arguments: &FileArgs) -> Result<ExportReply, AppError> {
-        let LastRun { config, reply, .. } = self.qfacs_measure()?;
+        self.qfacs_write(&self.qfacs_measure()?, arguments)
+    }
+
+    /// Writes the results workbook of a run.
+    pub(crate) fn qfacs_write(&self, run: &LastRun, arguments: &FileArgs) -> Result<ExportReply, AppError> {
+        let LastRun { config, reply, .. } = run;
         let workspace = self.state()?.name.unwrap_or_default();
         let files = self
             .samples()?
@@ -733,7 +754,7 @@ impl Session {
             path: path.to_string_lossy().into_owned(),
             fits: reply.results.fits.len(),
             wells: reply.results.wells.len(),
-            problems: reply.problems,
+            problems: reply.problems.clone(),
         })
     }
 }
