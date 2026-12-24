@@ -236,7 +236,7 @@ pub(crate) struct Sampled {
     /// of the sample's matrix.
     pub(crate) names: Vec<String>,
     /// The sample's matrix, ready to apply, when it has one that fits it.
-    unmixer: Option<Unmixer>,
+    pub(crate) unmixer: Option<Unmixer>,
     /// The workspace's derived parameters this sample has, in the order
     /// of their names after the results of the matrix.
     formulas: Vec<SampleDerived>,
@@ -1115,6 +1115,7 @@ impl Session {
                         None => self.default_spec(&sample, index),
                     },
                     stored: stored.is_some(),
+                    from_matrix: (sample.file_parameters()..sample.matrix_end()).contains(&index),
                 })
             })
             .collect()

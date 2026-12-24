@@ -90,8 +90,10 @@ mod mask;
 mod matrix;
 pub mod quality;
 mod unmix;
+mod work;
 
 pub use error::CompError;
 pub use mask::EventMask;
 pub use matrix::{Output, SpilloverMatrix};
 pub use unmix::Unmixer;
+pub use work::{DetectorWork, EventWork, GlowRow, GlowWork, StainWork, is_autofluorescence};

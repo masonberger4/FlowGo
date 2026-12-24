@@ -35,6 +35,9 @@ pub struct Math {
     pub formula: String,
     /// The values that went in.
     pub inputs: Vec<MathInput>,
+    /// Values that read better side by side than one at a time, such as
+    /// those of every detector.
+    pub tables: Vec<MathTable>,
     /// The steps, in order. The last one gives the result.
     pub steps: Vec<MathStep>,
     /// The result in full, or nothing when it has no value.
@@ -42,6 +45,46 @@ pub struct Math {
     /// What else a reader needs: what was left out, how it relates to
     /// FlowJo, why there is no value.
     pub notes: Vec<String>,
+    /// The event the number is of, when it is one event's.
+    pub event: Option<MathEvent>,
+}
+
+/// Rows of values behind a number.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MathTable {
+    /// What it shows.
+    pub title: String,
+    /// How to read it.
+    pub about: String,
+    /// The column names. The first column names the rows.
+    pub columns: Vec<String>,
+    /// The rows.
+    pub rows: Vec<MathRow>,
+    /// Rows at the end that sum up the others.
+    pub totals: Vec<Vec<String>>,
+}
+
+/// One row of a [`MathTable`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MathRow {
+    /// The cells, one per column.
+    pub cells: Vec<String>,
+    /// How to see the math of what the row names, when it is derived too.
+    pub open: Option<Open>,
+}
+
+/// The event a number is of, and the way to others. Asking the same
+/// command again with another `event` gives that event's math.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MathEvent {
+    /// The event, counted from 1 in the order of the file.
+    pub number: u64,
+    /// Events in the file.
+    pub of: u64,
+    /// The event of the population before it.
+    pub previous: Option<u64>,
+    /// The event of the population after it.
+    pub next: Option<u64>,
 }
 
 /// One value that went into a number.
@@ -104,8 +147,25 @@ pub struct TableMathArgs {
     pub summary: Option<String>,
 }
 
+/// The arguments of `math.event`: one event's value of a compensated or
+/// unmixed parameter.
+#[derive(Debug, Deserialize)]
+pub struct EventMathArgs {
+    /// The sample.
+    pub sample: u64,
+    /// The population to pick the event from, or nothing for all events.
+    #[serde(default)]
+    pub population: Option<u64>,
+    /// The parameter's position.
+    pub parameter: usize,
+    /// The event, counted from 1 in the order of the file. Without one it
+    /// is the event in the middle: the one at the population's median.
+    #[serde(default)]
+    pub event: Option<u64>,
+}
+
 /// A number in full: the shortest digits that read back as the same number.
-fn num(value: f64) -> String {
+pub(crate) fn num(value: f64) -> String {
     let size = value.abs();
     if value != 0.0 && !(1e-6..1e16).contains(&size) {
         format!("{value:e}")
@@ -115,7 +175,7 @@ fn num(value: f64) -> String {
 }
 
 /// A number inside a calculation, in brackets when it is negative.
-fn arg(value: f64) -> String {
+pub(crate) fn arg(value: f64) -> String {
     if value < 0.0 {
         format!("({})", num(value))
     } else {
@@ -123,7 +183,7 @@ fn arg(value: f64) -> String {
     }
 }
 
-fn input(name: impl Into<String>, value: String) -> MathInput {
+pub(crate) fn input(name: impl Into<String>, value: String) -> MathInput {
     MathInput {
         name: name.into(),
         value: Some(value),
@@ -131,7 +191,7 @@ fn input(name: impl Into<String>, value: String) -> MathInput {
     }
 }
 
-fn step(what: impl Into<String>, math: String, result: f64) -> MathStep {
+pub(crate) fn step(what: impl Into<String>, math: String, result: f64) -> MathStep {
     MathStep {
         what: what.into(),
         math,
@@ -173,20 +233,54 @@ fn statistic_name(statistic: Statistic) -> String {
 const NOT_COMPARED: &str = "This is the textbook definition, computed from every event. It has not been compared with FlowJo's. FlowJo's documentation says it takes most statistics from binned values, so its number can differ slightly.";
 const NO_EVENTS: &str = "The population has no events to compute this from.";
 
+/// What a parameter is called: its label with its name, or its name.
+pub(crate) fn called(sample: &Sampled, position: usize) -> String {
+    let name = &sample.names[position];
+    match sample.described(position).0 {
+        Some(label) if label != name => format!("{label} ({name})"),
+        _ => name.clone(),
+    }
+}
+
+/// The name of a population, or of all the events.
+pub(crate) fn population_name(sample: &Sampled, id: Option<PopulationId>) -> String {
+    id.and_then(|id| sample.def.as_ref()?.population(id))
+        .map_or_else(|| "All events".to_owned(), |stored| stored.name.clone())
+}
+
+/// A population with those above it, and the sample.
+pub(crate) fn place(sample: &Sampled, population: Option<PopulationId>) -> String {
+    let mut path = Vec::new();
+    let mut above = population;
+    while let Some(id) = above {
+        path.push(population_name(sample, Some(id)));
+        above = sample.resolved.tree.get(id).and_then(|p| p.parent);
+    }
+    path.reverse();
+    let path = if path.is_empty() {
+        "All events".to_owned()
+    } else {
+        path.join(" / ")
+    };
+    format!("{path} · {}", sample.record.name)
+}
+
 /// Writes the working of one statistic of one sample.
 struct Writer<'a> {
     sample: &'a Sampled,
     request: &'a StatSpec,
     /// The parameter's name, for a statistic of one.
     parameter: String,
+    /// Events whose own math can be opened: a value and an event that has
+    /// it. Only for a compensated or unmixed parameter.
+    examples: Vec<(f64, u64)>,
     math: Math,
 }
 
 impl Writer<'_> {
     /// The name of a population, or of all the events.
     fn population(&self, id: Option<PopulationId>) -> String {
-        id.and_then(|id| self.sample.def.as_ref()?.population(id))
-            .map_or_else(|| "All events".to_owned(), |stored| stored.name.clone())
+        population_name(self.sample, id)
     }
 
     /// Another statistic of this sample, to open from an input.
@@ -220,6 +314,29 @@ impl Writer<'_> {
     /// How many events a statistic of a parameter was taken over.
     fn events(&mut self, name: &str, events: u64) {
         self.statistic(name, events as f64, "count");
+    }
+
+    /// The value of one event, which opens to its own math when it is
+    /// calculated from the detectors.
+    fn event_value(&mut self, name: String, value: f64) {
+        let open = self
+            .examples
+            .iter()
+            .find(|(of, _)| *of == value)
+            .map(|(_, event)| Open {
+                command: "math.event",
+                args: json!({
+                    "sample": self.sample.id,
+                    "population": self.request.population,
+                    "parameter": self.request.parameter,
+                    "event": event,
+                }),
+            });
+        self.math.inputs.push(MathInput {
+            name,
+            value: Some(num(value)),
+            open,
+        });
     }
 
     fn step(&mut self, what: impl Into<String>, math: String, result: f64) {
@@ -270,6 +387,15 @@ impl Writer<'_> {
                 "{} of the population's events have no number for {} and are left out.",
                 work.left_out, self.parameter
             ));
+        }
+        // A statistic over every event has no one event to open, so the
+        // event in the middle stands for them.
+        let over_all = matches!(
+            work.work,
+            Work::Moments(_) | Work::ChannelMean(_) | Work::LogMean { .. } | Work::Mode { .. }
+        );
+        if let (true, Some((value, _))) = (over_all, self.examples.first().copied()) {
+            self.event_value("One of the events, the one in the middle".into(), value);
         }
         self.math.result = work.value.filter(|value| value.is_finite()).map(num);
     }
@@ -456,10 +582,10 @@ impl Writer<'_> {
     fn ranked(&mut self, thing: &str, at: &Ranked) {
         let below = at.rank.floor();
         let place = below as u64 + 1;
-        self.input(format!("Value of {thing} {place} in order"), num(at.low));
+        self.event_value(format!("Value of {thing} {place} in order"), at.low);
         let whole = at.rank == below;
         if !whole {
-            self.input(format!("Value of {thing} {} in order", place + 1), num(at.high));
+            self.event_value(format!("Value of {thing} {} in order", place + 1), at.high);
         }
         self.step(
             "Place in the order, the first being 0",
@@ -566,17 +692,15 @@ impl Session {
     pub fn statistic_math(&self, arguments: &StatMathArgs) -> Result<Math, AppError> {
         let sample = self.sampled(arguments.sample)?;
         let (request, work) = self.statistic_work(&sample, &arguments.request)?;
-        let parameter = arguments.request.parameter.map(|position| {
-            let name = &sample.names[position];
-            match sample.described(position).0 {
-                Some(label) if label != name => format!("{label} ({name})"),
-                _ => name.clone(),
-            }
-        });
+        let parameter = arguments
+            .request
+            .parameter
+            .map(|position| called(&sample, position));
         let mut writer = Writer {
             sample: &sample,
             request: &arguments.request,
             parameter: parameter.clone().unwrap_or_default(),
+            examples: self.example_events(&sample, &arguments.request, &work)?,
             math: Math::default(),
         };
         let name = statistic_name(request.statistic);
@@ -585,19 +709,7 @@ impl Session {
             (None, Statistic::FreqOf(id)) => format!("{name} {}", writer.population(Some(id))),
             (None, _) => name,
         };
-        let mut path = Vec::new();
-        let mut above = request.population;
-        while let Some(id) = above {
-            path.push(writer.population(Some(id)));
-            above = sample.resolved.tree.get(id).and_then(|p| p.parent);
-        }
-        path.reverse();
-        let path = if path.is_empty() {
-            "All events".to_owned()
-        } else {
-            path.join(" / ")
-        };
-        writer.math.place = format!("{path} · {}", sample.record.name);
+        writer.math.place = place(&sample, request.population);
         writer.write(&work, request.statistic);
         Ok(writer.math)
     }

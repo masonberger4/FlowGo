@@ -1,7 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import "../../styles/math.css";
 import { errorMessage } from "../../engine/types";
-import { mathStore, mathText, type MathReply, useMathState } from "../../state/math";
+import { mathStore, mathText, type MathReply, type MathRequest, useMathState } from "../../state/math";
 import { useStore } from "../../state/store";
 import { CloseIcon, WarningIcon } from "../icons";
 import { useEscape } from "../keys";
@@ -44,7 +44,7 @@ export function MathSheet() {
         if (event.target === event.currentTarget) math.close();
       }}
     >
-      <div className="fj-sheet math-sheet" role="dialog" aria-modal="true" aria-label="The math">
+      <div className={`fj-sheet math-sheet${reply !== null && reply.tables.length > 0 ? " wide" : ""}`} role="dialog" aria-modal="true" aria-label="The math">
         <header className="fj-head math-head">
           <div className="fj-title">
             <span className="fj-kicker">The math</span>
@@ -71,12 +71,15 @@ export function MathSheet() {
             <CloseIcon />
           </button>
         </header>
-        <div className="math-body" aria-busy={reply === null && page.failure === null}>
+        <div className="math-body" aria-busy={page.busy}>
           {page.failure !== null && (
             <p className="inspector-note" role="alert">
               <WarningIcon />
               <span>{page.failure}</span>
             </p>
+          )}
+          {reply !== null && reply.event !== null && (
+            <EventPicker key={reply.event.number} event={reply.event} onPick={math.toEvent} />
           )}
           {reply !== null && <Page math={reply} onOpen={math.follow} />}
         </div>
@@ -85,7 +88,92 @@ export function MathSheet() {
   );
 }
 
-function Page({ math, onOpen }: { math: MathReply; onOpen: (request: NonNullable<MathReply["inputs"][number]["open"]>) => void }) {
+/** Which event the math is of: its number, to type another, and the population's events around it. */
+function EventPicker({ event, onPick }: { event: NonNullable<MathReply["event"]>; onPick: (event: number) => void }) {
+  const [text, setText] = useState(String(event.number));
+  const typed = Number(text);
+  const usable = Number.isInteger(typed) && typed >= 1 && typed <= event.of;
+  const step = (label: string, to: number | null) => (
+    <button type="button" className="button" disabled={to === null} onClick={() => to !== null && onPick(to)}>
+      {label}
+    </button>
+  );
+  return (
+    <form
+      className="math-event"
+      onSubmit={(submitted) => {
+        submitted.preventDefault();
+        if (usable && typed !== event.number) onPick(typed);
+      }}
+    >
+      <label>
+        <span>Event</span>
+        <input
+          inputMode="numeric"
+          value={text}
+          aria-invalid={!usable}
+          title={`Type a number from 1 to ${event.of} and press Enter`}
+          onChange={(change) => setText(change.currentTarget.value)}
+        />
+      </label>
+      <span className="math-event-of">of {event.of.toLocaleString("en-US")}</span>
+      {step("Previous", event.previous)}
+      {step("Next", event.next)}
+    </form>
+  );
+}
+
+function Table({ table, onOpen }: { table: MathReply["tables"][number]; onOpen: (request: MathRequest) => void }) {
+  const cells = (row: readonly string[], open: MathRequest | null) =>
+    row.map((cell, at) =>
+      at > 0 ? (
+        <td key={at}>{cell}</td>
+      ) : (
+        <th key={at} scope="row">
+          {open === null ? (
+            cell
+          ) : (
+            <button type="button" className="math-number" onClick={() => onOpen(open)}>
+              {cell}
+            </button>
+          )}
+        </th>
+      ),
+    );
+  return (
+    <section>
+      <h3>{table.title}</h3>
+      <p className="math-about">{table.about}</p>
+      <div className="math-table">
+        <table aria-label={table.title}>
+          <thead>
+            <tr>
+              {table.columns.map((name) => (
+                <th key={name} scope="col">
+                  {name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {table.rows.map((row, at) => (
+              <tr key={at}>{cells(row.cells, row.open)}</tr>
+            ))}
+          </tbody>
+          {table.totals.length > 0 && (
+            <tfoot>
+              {table.totals.map((total, at) => (
+                <tr key={at}>{cells(total, null)}</tr>
+              ))}
+            </tfoot>
+          )}
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function Page({ math, onOpen }: { math: MathReply; onOpen: (request: MathRequest) => void }) {
   return (
     <>
       <section>
@@ -113,6 +201,9 @@ function Page({ math, onOpen }: { math: MathReply; onOpen: (request: NonNullable
           </dl>
         </section>
       )}
+      {math.tables.map((table) => (
+        <Table key={table.title} table={table} onOpen={onOpen} />
+      ))}
       {math.steps.length > 0 && (
         <section>
           <h3>Steps</h3>

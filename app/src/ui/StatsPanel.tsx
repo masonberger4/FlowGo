@@ -124,6 +124,10 @@ export function StatsPanel() {
   const math = (stat: StatName, parameter?: number): MathRequest | null =>
     fresh ? { command: "math.stat", args: { sample: focus, population: picked, stat, parameter } } : null;
 
+  /** Opens the detectors, the matrix and the solve behind the event in the middle of the population. */
+  const oneEvent = (parameter: number): MathRequest | null =>
+    fresh ? { command: "math.event", args: { sample: focus, population: picked, parameter } } : null;
+
   const copy = () => {
     if (statistics === null || !fresh || sample === null) return;
     const text = statisticsText(sample.name, path, statistics, rows ?? []);
@@ -252,6 +256,11 @@ export function StatsPanel() {
                         );
                       })}
                     </dl>
+                    {parameter.from_matrix && (statistics?.count ?? 0) > 0 && (
+                      <p className="stat-card-event">
+                        <MathNumber request={oneEvent(parameter.index)}>See the math of one event</MathNumber>
+                      </p>
+                    )}
                   </li>
                 );
               })}

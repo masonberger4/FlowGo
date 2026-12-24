@@ -79,3 +79,65 @@ test("numbers open to their math", async ({ page }) => {
   await expect(tables).toBeHidden();
   await engine(page, "workspace.close");
 });
+
+test("an unmixed value opens to one event's detectors, matrix and autofluorescence", async ({ page }) => {
+  await engine(page, "workspace.create", { path: join(process.env.FLOWGO_E2E_DIR ?? "", "Event math.flowgo") });
+  await engine(page, "samples.add", { paths: [fixture] });
+  const sample = (await engine<{ id: number }[]>(page, "samples.list"))[0]?.id;
+  await engine(page, "comp.apply", {
+    matrix: {
+      name: "Panel",
+      spectral: true,
+      detectors: ["FITC-A", "PerCP-Cy5-5-A", "AmCyan-A", "PE-Texas Red-A"],
+      outputs: [
+        { detector: "FITC-A", label: "FITC" },
+        { detector: "PE-Texas Red-A", label: "PE-Texas Red" },
+        { detector: "AmCyan-A", label: "AF 1" },
+      ],
+      values: [1, 0.1, 0.2, 0.3, 0.02, 0.4, 0, 1, 0.6, 0.2, 1, 0.3],
+    },
+    samples: [sample],
+    setup: { controls: [] },
+  });
+  await page.goto("/");
+  await page.evaluate(() => window.localStorage.setItem("flowgo.statistics.parameters", '["FITC-A","Comp-FITC-A"]'));
+  await page.reload();
+  await page.getByRole("option", { name: /fortessa/ }).click();
+
+  const panel = page.getByRole("region", { name: "Statistics" });
+  const card = panel.locator('[data-parameter="Comp-FITC-A"]');
+  await expect(panel.locator('[data-parameter="FITC-A"]').getByRole("button", { name: "See the math of one event" })).toHaveCount(0);
+  await card.getByRole("button", { name: "See the math of one event" }).click();
+  const math = page.getByRole("dialog", { name: "The math" });
+  await expect(math.getByRole("heading", { name: /^FITC \(Comp-FITC-A\) of event \d+$/ })).toBeVisible();
+  await expect(math.getByRole("table", { name: "The detectors of this event" }).getByRole("row")).toHaveCount(5);
+  await expect(math.getByRole("table", { name: "Autofluorescence taken out" }).getByRole("row", { name: /^Taken out/ })).toBeVisible();
+  // The event in the middle has the median's value: 11,585 events, so it is one of them.
+  const median = await card.locator('[data-stat="median"]').getAttribute("title");
+  await expect(math.locator('[data-math="result"]')).toHaveText(median ?? "");
+
+  // Another event, typed and stepped to, and then another row of the matrix in that event.
+  const event = math.getByRole("textbox", { name: "Event" });
+  await event.fill("0");
+  await expect(event).toHaveAttribute("aria-invalid", "true");
+  await event.fill("7");
+  await event.press("Enter");
+  await expect(math.getByRole("heading", { name: "FITC (Comp-FITC-A) of event 7" })).toBeVisible();
+  await math.getByRole("button", { name: "Next" }).click();
+  await expect(math.getByRole("heading", { name: "FITC (Comp-FITC-A) of event 8" })).toBeVisible();
+  await math.getByRole("table", { name: "Autofluorescence taken out" }).getByRole("button", { name: "AF 1" }).click();
+  await expect(math.getByRole("heading", { name: "AF 1 (Comp-AmCyan-A) of event 8" })).toBeVisible();
+  await expect(math.getByRole("table", { name: "Autofluorescence taken out" })).toHaveCount(0);
+  await math.getByRole("button", { name: "Back" }).click();
+  await expect(math.getByRole("heading", { name: "FITC (Comp-FITC-A) of event 8" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // The median itself opens to the event it was read from.
+  await card.locator('[data-stat="median"]').getByRole("button").click();
+  await expect(math.getByRole("heading", { name: "Median of FITC (Comp-FITC-A)" })).toBeVisible();
+  await math.locator(".math-inputs").getByRole("button", { name: median ?? "", exact: true }).click();
+  await expect(math.getByRole("heading", { name: /^FITC \(Comp-FITC-A\) of event/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(math).toBeHidden();
+  await engine(page, "workspace.close");
+});

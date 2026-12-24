@@ -1,12 +1,21 @@
 # Show the math: formula, inputs and steps behind a derived number
 
-Click a number in the statistics panel or the table preview to open its math. Built for every statistic, table cells, formula columns and the Mean and SD rows.
+Click a number in the statistics panel or the table preview to open its math. Built for every statistic, table cells, formula columns, the Mean and SD rows, and one event's compensated or unmixed value.
 
 ## The pattern, for the next kind of number
 1. The engine that computes the number also gives its working, from the same code, never from a second version of the formula: `Evaluation::work` (flowgo-gate/src/work.rs), `formula::explain` and `explain_summary` (flowgo-table).
-2. crates/flowgo-app/src/math.rs writes the working as one `Math` (title, place, formula, inputs, steps, result, notes), and a `math.*` command answers it: `math.stat`, `math.table`.
+2. crates/flowgo-app/src/math.rs writes the working as one `Math` (title, place, formula, inputs, steps, result, notes), and a `math.*` command answers it: `math.stat`, `math.table`, `math.event`. Values that read better side by side go in `tables`.
 3. The interface wraps the number in `MathNumber` (app/src/ui/math) with that command and its arguments. `MathSheet` shows any `Math`; it needs no change. Add the command to `MathRequest` in app/src/state/math.ts.
 4. An input that is derived too carries `open`, the command for its own math. The window goes there and Back.
+
+## One event's compensated or unmixed value (`math.event`)
+- A population's median cannot be redone from its detectors' medians, so the math is that of one event. Without an event it takes the one at the population's median. Events count from 1, in the order of the file.
+- `Unmixer::work` (flowgo-comp/src/work.rs) gives the parts from `Unmixer::apply`; math_event.rs writes them. The detectors are read from the file, as when the cache column is built.
+- Ways in: "See the math of one event" on a parameter in the statistics panel, the event values a median or percentile lies between, and "one in the middle" for a mean, SD, mode or geometric mean.
+- Autofluorescence removal: value = fit without the autofluorescence rows − Σ amount × what one unit of that row is mistaken for. This holds exactly for least squares, weighted too (work.rs has the test).
+- Autofluorescence rows are known by their label only: "AF 1" to "AF 99" or "Autofluorescence". "AF 488" is Alexa Fluor 488. FlowJo's matrix files have no labels, so theirs show as ordinary rows.
+- The tables hold values before single precision and before the YETI/ZE5 rescale; the steps show both.
+- The elimination that solves the matrix is not shown step by step. The window gives the coefficients and how to check them.
 
 ## Rules kept
 - Numbers are text in full (shortest digits that read back the same), so a step redone by hand gives the next number.
@@ -21,6 +30,6 @@ Click a number in the statistics panel or the table preview to open its math. Bu
 - `Work` keeps a copy of the population's values for the length of the call, 8 bytes per event.
 
 ## Not built
-Compensated and unmixed values, autofluorescence removal, derived parameters, qFACS, LEGENDplex, heat maps, the counts in the gating tree and sample list, statistics on layouts and in the platforms, and math in an exported table.
+The per-cell autofluorescence fit (no screen uses it), derived parameters, qFACS, LEGENDplex, heat maps, the counts in the gating tree and sample list, statistics on layouts and in the platforms, and math in an exported table.
 
-Tests: crates/flowgo-app/tests/math.rs (each number against its math, each input against what it opens to), flowgo-gate/src/work.rs (redone from the shown numbers alone), app/e2e/math.spec.ts.
+Tests: crates/flowgo-app/tests/math.rs (each number against its math, each input against what it opens to), flowgo-gate/src/work.rs (redone from the shown numbers alone), flowgo-comp/src/work.rs, app/e2e/math.spec.ts.

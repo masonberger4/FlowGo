@@ -8,7 +8,7 @@ import type { Store } from "./store";
 
 /** The command that shows the math of one number. */
 export interface MathRequest {
-  command: "math.stat" | "math.table";
+  command: "math.stat" | "math.table" | "math.event";
   args: Record<string, unknown>;
 }
 
@@ -19,16 +19,28 @@ export interface MathReply {
   formula: string;
   /** What went in; `open` shows the input's own math when it is derived too. */
   inputs: { name: string; value: string | null; open: MathRequest | null }[];
+  /** Values side by side, such as those of every detector. The first cell names the row. */
+  tables: {
+    title: string;
+    about: string;
+    columns: string[];
+    rows: { cells: string[]; open: MathRequest | null }[];
+    totals: string[][];
+  }[];
   steps: { what: string; math: string; result: string | null }[];
   result: string | null;
   notes: string[];
+  /** The event the number is of. The same command with another `event` gives that one's math. */
+  event: { number: number; of: number; previous: number | null; next: number | null } | null;
 }
 
 /** One number the window has gone to. */
 export interface MathPage {
   request: MathRequest;
+  /** The math, or that of the event before while another event's is worked out. */
   math: MathReply | null;
   failure: string | null;
+  busy: boolean;
 }
 
 export interface MathState {
@@ -42,6 +54,11 @@ export function mathText(math: MathReply): string {
   if (math.inputs.length > 0) {
     lines.push("", "Inputs");
     for (const input of math.inputs) lines.push(`${input.name}\t${input.value ?? "empty"}`);
+  }
+  for (const table of math.tables) {
+    lines.push("", table.title, table.about, table.columns.join("\t"));
+    for (const row of table.rows) lines.push(row.cells.join("\t"));
+    for (const total of table.totals) lines.push(total.join("\t"));
   }
   if (math.steps.length > 0) {
     lines.push("", "Steps");
@@ -70,17 +87,25 @@ export class MathStore {
   }
 
   /** Opens the window on a number. */
-  show = (request: MathRequest): void => this.push([], request);
+  show = (request: MathRequest): void => this.push([], request, null);
 
   /** Goes from the number shown to one of its inputs. */
-  follow = (request: MathRequest): void => this.push(this.state.pages, request);
+  follow = (request: MathRequest): void => this.push(this.state.pages, request, null);
+
+  /** Goes from the event shown to another one, in its place. */
+  toEvent = (event: number): void => {
+    const page = this.state.pages[this.state.pages.length - 1];
+    if (page === undefined) return;
+    const request: MathRequest = { ...page.request, args: { ...page.request.args, event } };
+    this.push(this.state.pages.slice(0, -1), request, page.math);
+  };
 
   back = (): void => this.set(this.state.pages.slice(0, -1));
 
   close = (): void => this.set([]);
 
-  private push(before: readonly MathPage[], request: MathRequest): void {
-    const page: MathPage = { request, math: null, failure: null };
+  private push(before: readonly MathPage[], request: MathRequest, meanwhile: MathReply | null): void {
+    const page: MathPage = { request, math: meanwhile, failure: null, busy: true };
     this.set([...before, page]);
     const fill = (patch: Partial<MathPage>) => {
       // The window may have moved on or closed while the engine worked.
@@ -89,8 +114,8 @@ export class MathStore {
       }
     };
     this.main.host.call<MathReply>(request.command, request.args).then(
-      (math) => fill({ math }),
-      (error: unknown) => fill({ failure: errorMessage(error) }),
+      (math) => fill({ math, busy: false }),
+      (error: unknown) => fill({ failure: errorMessage(error), busy: false }),
     );
   }
 }
