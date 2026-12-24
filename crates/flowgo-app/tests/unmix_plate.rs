@@ -574,3 +574,117 @@ fn unstained_wells_called_a_dye_get_no_row_by_color() {
         "{found}"
     );
 }
+
+/// A plate of wells that all carry the dim dye of [`dim_dye`]: six with the
+/// dye alone, then eight said to carry the stain of the plate, of which only
+/// the first two do so brightly. `dead` is the share of dead cells, which
+/// take up much of the dye, in the wells with the dye alone and in the
+/// others.
+fn dyed_stain(name: &str, dead: (f64, f64)) -> (Plates, Vec<u64>, Vec<u64>) {
+    let plates = plates(name);
+    let folder = plates.dir.join("dyed");
+    fs::create_dir_all(&folder).unwrap();
+    let mut paths = Vec::new();
+    for at in 0..14u64 {
+        let stain = match at {
+            6 | 7 => Some((&GREEN, 15_000.0)),
+            _ => None,
+        };
+        let dead = if at < 6 { dead.0 } else { dead.1 };
+        let mut columns = cells(700 + at, stain);
+        let mut rng = Rng(1_100 + at);
+        let amounts: Vec<f64> = (0..EVENTS)
+            .map(|_| {
+                let amount = 120.0 * (0.9 * rng.normal()).exp();
+                if rng.unit() < dead { 40.0 * amount } else { amount }
+            })
+            .collect();
+        for (column, dye) in columns[3..].iter_mut().zip(DIM_DYE) {
+            for (value, amount) in column.iter_mut().zip(&amounts) {
+                *value += (amount * dye) as f32;
+            }
+        }
+        let path = folder.join(format!("Dyed_{at:02}.fcs"));
+        write_fcs(&path, "Plate_004", &format!("A{:02}", at + 1), &columns);
+        paths.push(path);
+    }
+    plates.tool("add_samples", json!({ "paths": paths }));
+    let ids: Vec<u64> = plates.tool("list_samples", json!({ "plate": "Plate_004" }))["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[0].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 14);
+    let stained = ids[6..].to_vec();
+    (plates, ids[..6].to_vec(), stained)
+}
+
+/// The stain's row comes from the wells that show it, although most wells
+/// given for it show only the dye that all of them carry.
+fn stain_is_told_from_the_dye(name: &str, dead: (f64, f64), by_color: bool) {
+    let (plates, dye, stained) = dyed_stain(name, dead);
+    let mut controls = plates.controls(&plates.first, &[]);
+    let list = controls.as_array_mut().unwrap();
+    for sample in &dye {
+        list.push(json!({ "sample": sample, "use": "stain", "stain": "Viability" }));
+    }
+    for sample in &stained {
+        list.push(json!({ "sample": sample, "use": "stain", "stain": "Green" }));
+    }
+    let found = plates.call(
+        "comp.run",
+        json!({ "controls": controls, "method": "spectral", "autofluorescence": true }),
+    );
+    let stains = found["quality"]["stains"].as_array().unwrap();
+    let row = |stain: &str| {
+        stains
+            .iter()
+            .find(|row| row["stain"] == stain)
+            .unwrap_or_else(|| panic!("no row for {stain}: {found}"))
+    };
+    let green = row("Green");
+    assert_eq!(green["grade"], "good", "{green}");
+    assert_eq!(green["detector"], "B1-A", "{green}");
+    assert_eq!(green["used"], json!([stained[0], stained[1]]), "{green}");
+    assert_eq!(green["shows_only"][0]["stain"], "Viability", "{green}");
+    assert!(
+        green["shows_only"][0]["controls"].as_u64().unwrap() >= 4,
+        "{green}"
+    );
+    assert!(green["similarity"].as_f64().unwrap() < 0.9, "{green}");
+    let viability = row("Viability");
+    assert_eq!(
+        viability["reasons"].to_string().contains("found by its color"),
+        by_color,
+        "{viability}"
+    );
+    assert!(
+        texts(&found["notes"])
+            .iter()
+            .any(|note| note.starts_with("Green: 2 of ") && note.contains("only the light of Viability")),
+        "{found}"
+    );
+    // The row has the stain's own shape.
+    let outputs = found["matrix"]["outputs"].as_array().unwrap();
+    let at = outputs.iter().position(|o| o["label"] == "Green").unwrap();
+    let shape: Vec<f64> = found["matrix"]["values"].as_array().unwrap()[at * DETECTORS..(at + 1) * DETECTORS]
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let alike = dot(&shape, &GREEN) / (dot(&shape, &shape) * dot(&GREEN, &GREEN)).sqrt();
+    assert!(alike > 0.99, "{alike}: {shape:?}");
+}
+
+#[test]
+fn a_stain_is_told_from_a_dye_its_wells_carry_when_the_dye_has_a_row() {
+    // Dead cells in every well: the dye stands out the ordinary way.
+    stain_is_told_from_the_dye("dyed-bright", (0.06, 0.06), false);
+}
+
+#[test]
+fn a_stain_is_told_from_a_dye_its_wells_carry_when_the_dye_is_found_by_color() {
+    // Dead cells in the stained wells only: the dye alone is too dim.
+    stain_is_told_from_the_dye("dyed-dim", (0.0, 0.06), true);
+}
