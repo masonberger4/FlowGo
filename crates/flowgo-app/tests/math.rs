@@ -644,18 +644,17 @@ fn a_table_is_exported_with_its_math() {
         let of = |part: &str| lines.iter().filter(|line| line[2] == *part).count();
         assert!(of("Step") >= of("Result") - 2 && of("Input") > 0);
         assert_eq!(of("Formula"), of("Result"));
-        // Windows does not delete a file that is open.
-        drop((book, other));
-        fs::remove_file(&path).unwrap();
 
+        let refused = folder.join("refused.xlsx");
         for bad in [
             json!({ "id": id, "path": folder.join("t.csv"), "math": true }),
-            json!({ "id": id, "path": path, "math": true, "layout": "tableau" }),
+            json!({ "id": id, "path": refused, "math": true, "layout": "tableau" }),
         ] {
             assert_eq!(dispatch(&s, "tables.export", bad).unwrap_err().code, "invalid");
         }
-        assert!(!path.exists());
+        assert!(!refused.exists());
     }
-    fs::remove_dir_all(&folder).unwrap();
+    // The Windows CI machine can hold a new workbook for a moment.
+    let _ = fs::remove_dir_all(&folder);
     assert_eq!(samples.len(), 2);
 }
