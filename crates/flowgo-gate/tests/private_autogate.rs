@@ -155,6 +155,8 @@ struct Measure {
     overlap: [Vec<f64>; 3],
     /// Live events as a share of all events: automatic minus FlowJo's, in points.
     live_of_all: Vec<f64>,
+    /// Per gate: samples whose gate is marked as worth a look.
+    marked: [usize; 3],
     pooled: usize,
     valley: usize,
     spread: usize,
@@ -201,6 +203,9 @@ impl Measure {
             self.live_of_all
                 .push(100.0 * (auto_parent as f64 - stored_parent as f64) / events as f64);
         }
+        for (at, found) in gates.iter().enumerate() {
+            self.marked[at] += usize::from(found.fit.check.is_some());
+        }
         self.pooled += gates.iter().filter(|g| g.fit.pooled).count();
         match gates[2].fit.placement {
             Placement::Valley => self.valley += 1,
@@ -230,12 +235,13 @@ impl Measure {
         let mut live: Vec<f64> = self.live_of_all.iter().map(|p| p.abs()).collect();
         println!(
             "    live cells as a share of all events off by {:.2} points (median), {:.2} (9 in 10 within); \
-             live split in a valley {}, beside one cluster {}; gates shared for want of events {}",
+             live split in a valley {}, beside one cluster {}; gates shared for want of events {}; gates marked to look at {:?}",
             quantile(&mut live, 0.5),
             quantile(&mut live, 0.9),
             self.valley,
             self.spread,
             self.pooled,
+            self.marked,
         );
         lowest
     }
