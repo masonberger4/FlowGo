@@ -46,6 +46,9 @@
 //! pixel, uncompressed strips. Compression, tiles, color pages and BigTIFF
 //! are reported as [`ImageError::Unsupported`].
 //!
+//! Images that are still in a zip archive are read from it one at a time,
+//! without unpacking the archive: see [`zip`].
+//!
 //! # Example
 //!
 //! ```no_run
@@ -77,6 +80,7 @@
 mod error;
 mod name;
 mod tiff;
+pub mod zip;
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
