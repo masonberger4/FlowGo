@@ -990,3 +990,232 @@ fn unmixed_dyes_get_one_axis_for_the_plate_that_holds_the_cells_around_zero() {
     unmix(p.controls(&p.first, &[0, 2]), "spectral");
     assert_eq!(shown(p.first[0], "Comp-B1-A"), (dye, true));
 }
+
+/// What a workspace says of its unmixed data: for each file its matrix's
+/// name, its parameters with their labels and axes, the count of every
+/// population, and medians of the unmixed dye.
+fn unmixed_facts(p: &Plates) -> Vec<Value> {
+    let matrices = p.call("comp.list", json!({}));
+    let mut facts = Vec::new();
+    for sample in p.call("samples.list", json!({})).as_array().unwrap() {
+        let id = sample["id"].as_u64().unwrap();
+        let scales = p.call("scales.list", json!({ "sample": id }));
+        let axes: Vec<Value> = scales
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| json!([row["name"], row["label"], row["scale"]]))
+            .collect();
+        let tree = p.call("gates.tree", json!({ "sample": id }));
+        let mut populations = Vec::new();
+        for row in tree["populations"].as_array().unwrap() {
+            let dye = scales
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["name"].as_str().unwrap().starts_with("Comp-"));
+            let median = dye.map(|dye| {
+                p.call(
+                    "stats.compute",
+                    json!({ "sample": id, "requests": [
+                        { "population": row["id"], "stat": "median", "parameter": dye["index"] }] }),
+                )["values"][0]
+                    .clone()
+            });
+            populations.push(json!([row["name"], row["count"], median]));
+        }
+        let matrix: Vec<&Value> = matrices
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|matrix| matrix["samples"].as_array().unwrap().contains(&json!(id)))
+            .map(|matrix| &matrix["name"])
+            .collect();
+        facts.push(json!({
+            "file": sample["name"], "matrix": matrix, "axes": axes, "populations": populations,
+            "problem": tree["problem"],
+        }));
+    }
+    facts
+}
+
+/// Reads a `.wsp` file of the two plates into a new workspace.
+fn read_back(p: &Plates, wsp: &Path, name: &str) -> Plates {
+    let dir = p.dir.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let mut back = Plates {
+        session: Session::new(SessionConfig::under(dir.join("app"))),
+        dir,
+        first: Vec::new(),
+        second: Vec::new(),
+    };
+    let target = back.dir.join("w.flowgo");
+    let report = back.call("flowjo.import", json!({ "path": wsp, "target": target }));
+    let mut ids = report["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_u64().unwrap());
+    back.first = ids.by_ref().take(WELLS).collect();
+    back.second = ids.collect();
+    assert_eq!(back.second.len(), WELLS);
+    back
+}
+
+/// Every shape of gate, on the unmixed dye and the unmixed glow of a sample.
+fn gate_unmixed(p: &Plates, sample: u64) {
+    let scales = p.call("scales.list", json!({ "sample": sample }));
+    let at = |label: &str| {
+        let mut rows = scales.as_array().unwrap().iter();
+        rows.position(|row| row["label"] == label || row["name"] == label)
+            .unwrap_or_else(|| panic!("no {label}"))
+    };
+    let (dye, glow, side) = (at("Green"), at("AF 1"), at("SSC-A"));
+    for (name, gate) in [
+        (
+            "Rectangle",
+            json!({ "type": "rectangle", "x": dye, "y": side,
+                    "x_range": { "min": 2.0e3, "max": 1.0e5 }, "y_range": { "min": 1.0e4, "max": 2.0e5 } }),
+        ),
+        (
+            "Polygon",
+            json!({ "type": "polygon", "x": dye, "y": glow,
+                    "vertices": [[-500.0, -300.0], [900.0, -200.0], [30_000.0, 250.0], [2_000.0, 900.0]] }),
+        ),
+        (
+            "Ellipse",
+            json!({ "type": "ellipse", "x": dye, "y": glow,
+                    "foci": [[100.0, 100.0], [160.0, 130.0]], "distance": 150.0 }),
+        ),
+        (
+            "Range",
+            json!({ "type": "range", "x": dye, "range": { "min": -40.0, "max": 700.0 } }),
+        ),
+        (
+            "Quadrant",
+            json!({ "type": "quadrant", "x": dye, "y": glow, "split": [1_000.0, 300.0] }),
+        ),
+        (
+            "Half",
+            json!({ "type": "bisector", "x": dye, "y": side, "split": 1_500.0 }),
+        ),
+    ] {
+        p.call(
+            "gates.add",
+            json!({ "sample": sample, "name": name, "parent": null, "gate": gate }),
+        );
+    }
+}
+
+#[test]
+fn unmixed_data_goes_to_flowjo_and_comes_back() {
+    // With this much gain the unmixed axis is not the detector's.
+    let p = plates_at("flowjo", 8.0);
+    let unmix = |p: &Plates, plate: &str, ids: &[u64]| {
+        let done = p.tool(
+            "unmix_plate",
+            json!({ "plate": plate, "controls": p.controls(ids, &[0, 1, 2]), "name": plate,
+                    "autofluorescence": true, "method": "spectral" }),
+        );
+        assert_eq!(done["assigned"], WELLS, "{done}");
+    };
+    unmix(&p, "Plate_001", &p.first);
+    gate_unmixed(&p, p.first[0]);
+    p.call(
+        "tables.create",
+        json!({ "name": "Dye", "columns": [
+            { "kind": "statistic", "path": ["Range"], "stat": "median", "parameter": "Comp-B1-A" }] }),
+    );
+    let before = unmixed_facts(&p);
+    assert_eq!(before[0]["populations"].as_array().unwrap().len(), 10);
+    for row in before[0]["populations"].as_array().unwrap() {
+        assert!(row[1].as_u64().unwrap() > 0, "{row}");
+    }
+
+    // Written whole, the file gives back the matrix, what its results
+    // measure, the axes and every count and median.
+    let whole = p.dir.join("whole.wsp");
+    let saved = p.call("flowjo.save", json!({ "path": whole }));
+    assert_eq!(saved["based_on"], Value::Null);
+    assert_eq!(saved["notes"], json!([]));
+    let back = read_back(&p, &whole, "back");
+    for (was, is) in before.iter().zip(unmixed_facts(&back)) {
+        assert_eq!(*was, is);
+    }
+
+    // The matrix carries what readers of the format ask of a spectral one,
+    // once in the list and once on every sample, always with one id.
+    let text = fs::read_to_string(&whole).unwrap();
+    let matrices: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("<transforms:spilloverMatrix"))
+        .collect();
+    assert_eq!(matrices.len(), 1 + WELLS);
+    assert!(matrices.iter().all(|matrix| *matrix == matrices[0]));
+    for wanted in [
+        "spectral=\"1\"",
+        "weightOptAlgorithmType=\"OLS\"",
+        "transforms:id=\"",
+    ] {
+        assert!(matrices[0].contains(wanted), "{}", matrices[0]);
+    }
+    // The detectors the results are named after come first in every row.
+    let columns: Vec<&str> = text
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("<transforms:coefficient data-type:parameter=\"")
+        })
+        .filter_map(|line| line.split('"').next())
+        .take(DETECTORS)
+        .collect();
+    assert_eq!(columns, ["B1-A", "B3-A", "B2-A", "B4-A", "B5-A", "B6-A"]);
+    assert!(text.contains("parameterName=\"Comp-B1-A :: Green\""));
+
+    // A second trip that changed nothing gives the same file.
+    let same = p.dir.join("same.wsp");
+    let saved = back.call("flowjo.save", json!({ "path": same }));
+    assert_eq!(saved["changed"], 0);
+    assert_eq!(fs::read(&same).unwrap(), fs::read(&whole).unwrap());
+
+    // The other plate is unmixed after the file came in, so the save starts
+    // from that file, and its samples get a matrix they did not have.
+    unmix(&back, "Plate_002", &back.second);
+    gate_unmixed(&back, back.second[7]);
+    let before = unmixed_facts(&back);
+    assert_eq!(before[WELLS + 7]["matrix"], json!(["Plate_002"]));
+    let edited = p.dir.join("edited.wsp");
+    let saved = back.call("flowjo.save", json!({ "path": edited }));
+    assert!(saved["based_on"].is_string(), "{saved}");
+    assert_eq!(saved["notes"], json!([]));
+    let again = read_back(&p, &edited, "again");
+    for (was, is) in before.iter().zip(unmixed_facts(&again)) {
+        assert_eq!(*was, is);
+    }
+
+    // A gate on a parameter the file cannot hold is said, not lost quietly.
+    p.call(
+        "derived.put",
+        json!({ "name": "Ratio", "formula": "[Comp-B1-A] / [SSC-A]", "max": 10 }),
+    );
+    let scales = p.call("scales.list", json!({ "sample": p.first[0] }));
+    let ratio = scales
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|row| row["name"] == "Ratio");
+    p.call(
+        "gates.add",
+        json!({ "sample": p.first[0], "name": "Dense", "parent": null,
+                "gate": { "type": "range", "x": ratio, "range": { "min": 0.1 } } }),
+    );
+    let saved = p.call("flowjo.save", json!({ "path": p.dir.join("ratio.wsp") }));
+    let notes = texts(&saved["notes"]);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("parameter Ratio") && notes[0].ends_with("Dense."),
+        "{}",
+        notes[0]
+    );
+}

@@ -12,7 +12,8 @@ pub struct Output {
     /// unmixing it is the stain's brightest detector, and only a label.
     pub detector: String,
     /// What the result measures, such as the fluorochrome ("PE") or
-    /// "Autofluorescence". FlowGo's own; FlowJo matrix files do not carry it.
+    /// "Autofluorescence". FlowGo's own: matrix files carry it in an
+    /// attribute FlowJo does not write.
     pub label: Option<String>,
     /// FlowJo's `userProvidedCompInfix` attribute, kept as it was read so
     /// that it can be written back.

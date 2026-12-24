@@ -117,6 +117,18 @@ fn a_plate_shares_axes_fitted_to_its_events() {
     let other = add(&session, &other);
     assert!(row(&session, other, 0)["scale"]["max"].as_f64().unwrap() > 1.9e8);
 
+    // A file for FlowJo says the axis the plot shows, not the declared range.
+    let wsp = dir.join("plate.wsp");
+    call(&session, "flowjo.save", json!({ "path": wsp }));
+    let back = Session::new(SessionConfig::under(dir.join("back")));
+    let report = call(
+        &back,
+        "flowjo.import",
+        json!({ "path": wsp, "target": dir.join("back.flowgo") }),
+    );
+    let read = report["added"][0].as_u64().unwrap();
+    assert_eq!(row(&back, read, 0)["scale"], first["scale"]);
+
     // The first gate stores the axis it was drawn on.
     call(
         &session,

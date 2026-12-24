@@ -123,14 +123,25 @@ fn same_value(a: &ColumnRecord, b: &ColumnRecord) -> bool {
     a.value == b.value
 }
 
-/// The stain label of a parameter, from the first sample that has it.
+/// The stain label of a parameter, from a matrix it is a labelled result
+/// of, or else from the first sample that has it.
 fn label_of(workspace: &Workspace, parameter: &str) -> Option<String> {
-    workspace.samples.iter().find_map(|sample| {
-        sample
-            .parameters
+    let measured = workspace.matrices.iter().find_map(|matrix| {
+        let at = matrix
+            .matrix
+            .output_names()
             .iter()
-            .find(|name| &*name.name == parameter)
-            .map(|name| name.label.to_string())
+            .position(|name| name == parameter)?;
+        matrix.matrix.outputs().get(at)?.label.clone()
+    });
+    measured.or_else(|| {
+        workspace.samples.iter().find_map(|sample| {
+            sample
+                .parameters
+                .iter()
+                .find(|name| &*name.name == parameter)
+                .map(|name| name.label.to_string())
+        })
     })
 }
 
