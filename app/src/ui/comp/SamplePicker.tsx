@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SampleRow } from "../../engine/types";
 import { CloseIcon, SearchIcon } from "../icons";
-import { filterSamples } from "../samples";
+import { filterSamples, labelLine, labelLines } from "../samples";
 import { useEscape } from "../keys";
 
 /** The most rows the list draws. A longer workspace is narrowed by typing. */
@@ -69,10 +69,11 @@ export function SamplePicker({
             </p>
           ) : (
             rows.slice(0, SHOWN).map((sample) => (
-              <label key={sample.id} className="comp-pick-row">
+              <label key={sample.id} className={`comp-pick-row${sample.labels === undefined ? "" : " labelled"}`}>
                 <input type="checkbox" checked={picked.has(sample.id)} onChange={() => toggle(sample.id)} />
-                <span className="clip" title={sample.path}>
+                <span className="clip" title={[sample.path, ...labelLines(sample)].join("\n")}>
                   {sample.name}
+                  {sample.labels !== undefined && <span className="sample-labels">{labelLine(sample)}</span>}
                 </span>
                 <span className="comp-pick-well">{sample.well ?? ""}</span>
                 <span className="comp-pick-events tabular">{sample.events.toLocaleString("en-US")}</span>

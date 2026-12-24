@@ -167,7 +167,7 @@ impl GroupRecord {
         !self.excluded.contains(&id) && (self.included.contains(&id) || (self.live && self.fits(sample)))
     }
 
-    fn members(&self, samples: &BTreeMap<u64, SampleRecord>) -> Vec<u64> {
+    pub(crate) fn members(&self, samples: &BTreeMap<u64, SampleRecord>) -> Vec<u64> {
         samples
             .iter()
             .filter(|(id, sample)| self.holds(**id, sample))

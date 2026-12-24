@@ -76,6 +76,16 @@ impl XlsxFile {
         })
     }
 
+    /// Sets the widths of the table's columns, in characters. Call it before
+    /// the first row.
+    pub fn set_widths(&mut self, widths: &[f64]) -> Result<(), TableError> {
+        let sheet = self.workbook.worksheet_from_index(0)?;
+        for (column, width) in (0_u16..).zip(widths) {
+            sheet.set_column_width(column, *width)?;
+        }
+        Ok(())
+    }
+
     /// Adds a sheet after the table's: a header that stays in view and can
     /// filter the rows, and a width per column, in characters.
     /// [`write_sheet_row`](XlsxFile::write_sheet_row) fills it. Rows past

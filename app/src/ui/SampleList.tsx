@@ -1,6 +1,8 @@
+import "../styles/platemap.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { groupStore, useGroupState } from "../state/groups";
 import { keywordsStore } from "../state/keywords";
+import { plateMapStore } from "../state/platemap";
 import { mathStore } from "../state/math";
 import { farText, useShares } from "../state/shares";
 import { useAppState, useStore } from "../state/store";
@@ -8,10 +10,12 @@ import { applyTargets, formatCount, formatPercent } from "./gateTree";
 import { type GroupsForm, GroupsPanel } from "./groups/GroupsPanel";
 import { SearchIcon, WarningIcon } from "./icons";
 import { type PopupItem, PopupMenu } from "./PopupMenu";
-import { filterSamples, type Sort, type SortKey, sortSamples, visibleRange } from "./samples";
+import { filterSamples, labelLine, labelLines, type Sort, type SortKey, sortSamples, visibleRange } from "./samples";
 import { plainKey } from "./keys";
 
-const ROW_HEIGHT = 30;
+const PLAIN_ROW = 30;
+/** With a second line for what the samples hold. */
+const LABELLED_ROW = 44;
 
 interface Column {
   key: SortKey;
@@ -71,6 +75,9 @@ export function SampleList() {
     const listed = members === null ? samples : samples.filter((sample) => members.has(sample.id));
     return sortSamples(filterSamples(listed, filter), sorted, shares);
   }, [samples, members, filter, sorted, shares]);
+  // Every row has the second line once a sample here holds something, so that rows stay equally high.
+  const labelled = useMemo(() => rows.some((row) => row.labels !== undefined), [rows]);
+  const ROW_HEIGHT = labelled ? LABELLED_ROW : PLAIN_ROW;
   const order = useMemo(() => rows.map((row) => row.id), [rows]);
 
   useLayoutEffect(() => {
@@ -85,7 +92,7 @@ export function SampleList() {
   useEffect(() => {
     const element = scroller.current;
     if (element !== null && element.scrollTop > rows.length * ROW_HEIGHT) element.scrollTop = 0;
-  }, [rows.length]);
+  }, [rows.length, ROW_HEIGHT]);
 
   const { first, last } = visibleRange(scrollTop, viewport, ROW_HEIGHT, rows.length);
 
@@ -173,6 +180,7 @@ export function SampleList() {
         ],
       },
       { label: "Keywords…", disabled: busy !== null, run: () => keywordsStore(store).show() },
+      { label: many === null ? "Plate map…" : `Plate map for ${many}…`, disabled: busy !== null, run: () => plateMapStore(store).show() },
       ...(picked === null || share == null || share.count === null
         ? []
         : [
@@ -223,7 +231,7 @@ export function SampleList() {
         <SearchIcon />
         <input
           type="search"
-          placeholder="Filter by name, well or plate"
+          placeholder={labelled ? "Filter by name, well, plate or contents" : "Filter by name, well or plate"}
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
         />
@@ -277,9 +285,9 @@ export function SampleList() {
                 key={row.id}
                 role="option"
                 aria-selected={selected.has(row.id)}
-                className={`sample-row${picked === null ? "" : " shares"}${selected.has(row.id) ? " selected" : ""}${focus === row.id ? " focus" : ""}`}
+                className={`sample-row${labelled ? " labelled" : ""}${picked === null ? "" : " shares"}${selected.has(row.id) ? " selected" : ""}${focus === row.id ? " focus" : ""}`}
                 style={{ top: (first + offset) * ROW_HEIGHT, height: ROW_HEIGHT }}
-                title={row.missing ? `The file is no longer at ${row.path}` : row.path}
+                title={[row.missing ? `The file is no longer at ${row.path}` : row.path, ...labelLines(row)].join("\n")}
                 onClick={(event) =>
                   store.select(row.id, event.shiftKey ? "range" : event.ctrlKey || event.metaKey ? "toggle" : "one", order)
                 }
@@ -312,6 +320,7 @@ export function SampleList() {
                     <span className="col-count tabular">{formatCount(shares.get(row.id)?.count)}</span>
                   </>
                 )}
+                {labelled && <span className="sample-labels">{labelLine(row)}</span>}
               </div>
             ))}
           </div>

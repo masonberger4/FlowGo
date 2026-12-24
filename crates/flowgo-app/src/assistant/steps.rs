@@ -269,7 +269,15 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
         rename: None,
         hidden: false,
     };
-    let mut columns = Vec::new();
+    let held = crate::platemap::label_names(rows.iter().flat_map(|row| row.labels.keys()));
+    let mut columns: Vec<ColumnRecord> = held
+        .iter()
+        .map(|name| ColumnRecord {
+            value: ColumnSpec::Keyword { name: name.clone() },
+            rename: None,
+            hidden: false,
+        })
+        .collect();
     for path in &populations {
         columns.push(column(path, "count", None));
         columns.push(column(path, "freq_parent", None));
@@ -293,6 +301,7 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
         "label": report.label,
         "table": report.ids.first(),
         "columns": made,
+        "plate_map": held,
         "populations": populations.iter().map(|path| path.join("/")).collect::<Vec<_>>(),
         "stat": stat,
         "stains": stains

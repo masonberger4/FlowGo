@@ -118,6 +118,20 @@ pub struct SampleRow {
     pub parameters: usize,
     /// Whether the FCS file is no longer where the workspace recorded it.
     pub missing: bool,
+    /// What the sample holds, by name, such as its cell line and stain: see
+    /// [`SampleRecord::labels`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub labels: BTreeMap<String, String>,
+}
+
+impl SampleRow {
+    /// What the sample holds under a name, in any case.
+    pub fn label(&self, name: &str) -> Option<&str> {
+        self.labels
+            .iter()
+            .find(|(key, _)| key.to_lowercase() == name.to_lowercase())
+            .map(|(_, value)| value.as_str())
+    }
 }
 
 /// A file that was not added, and why.
@@ -658,6 +672,7 @@ impl Session {
                 panel: sample.panel.clone(),
                 parameters: open.panels.get(&sample.panel).map_or(0, |p| p.parameters.len()),
                 missing: !Path::new(&sample.path).is_file(),
+                labels: sample.labels(),
             })
             .collect())
     }

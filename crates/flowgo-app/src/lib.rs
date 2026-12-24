@@ -83,6 +83,8 @@ pub mod picture;
 pub mod plate;
 pub mod plate_far;
 pub mod plate_picture;
+pub mod platemap;
+pub mod platemap_read;
 pub mod plot;
 pub mod proliferation;
 pub mod qfacs;

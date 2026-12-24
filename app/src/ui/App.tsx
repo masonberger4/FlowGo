@@ -15,6 +15,7 @@ import { CompScreen } from "./comp/CompScreen";
 import { LegendplexScreen } from "./legendplex/LegendplexScreen";
 import { QfacsScreen } from "./qfacs/QfacsScreen";
 import { DerivedParameters } from "./derived/DerivedParameters";
+import { PlateMap } from "./keywords/PlateMap";
 import { KeywordEditor } from "./keywords/KeywordEditor";
 import { Versions } from "./Versions";
 import { MathSheet } from "./math/MathSheet";
@@ -116,6 +117,7 @@ export function App() {
       {workspace.open && <Embed />}
       {workspace.open && <DerivedParameters />}
       {workspace.open && <KeywordEditor />}
+      {workspace.open && <PlateMap />}
       {workspace.open && <Versions />}
       {workspace.open && <TableEditor />}
       {workspace.open && <MathSheet />}

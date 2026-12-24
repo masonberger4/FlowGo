@@ -25,6 +25,7 @@ import {
 } from "./plate";
 import { HEAT_SCHEMES, heatRamp, heatScheme } from "./schemes";
 import { useEscape } from "../keys";
+import { labelLines } from "../samples";
 
 /** The separator of a population's path inside an option's value. */
 const SEPARATOR = "\u001f";
@@ -63,6 +64,7 @@ export function HeatmapScreen() {
   const low = reply?.low ?? null;
   const high = reply?.high ?? null;
   const picked = reply?.cells.find((cell) => cell.sample === state.picked) ?? null;
+  const holds = useMemo(() => new Map(samples.map((sample) => [sample.id, labelLines(sample)])), [samples]);
   const small = grid.columns > 12;
 
   const open = (cell: HeatCell) => {
@@ -214,7 +216,7 @@ export function HeatmapScreen() {
                     className={`heat-well${colour === null ? " blank" : colour.darkText ? " dark-text" : " light-text"}${cell.sample === state.picked ? " picked" : ""}`}
                     style={colour === null ? undefined : { background: colour.fill }}
                     aria-label={`${well.label}: ${text}`}
-                    title={`${well.label}  ${cell.name}${more}\n${what}: ${text}${cell.problem ? `\n${cell.problem}` : ""}`}
+                    title={`${[`${well.label}  ${cell.name}${more}`, ...(holds.get(cell.sample) ?? [])].join("\n")}\n${what}: ${text}${cell.problem ? `\n${cell.problem}` : ""}`}
                     onClick={() => heat.pick(cell.sample)}
                     onDoubleClick={() => open(cell)}
                   >
@@ -271,6 +273,7 @@ export function HeatmapScreen() {
                 <p className="clip" title={picked.name}>
                   {picked.name}
                 </p>
+                {holds.get(picked.sample)?.map((line) => <p key={line}>{line}</p>)}
                 <p className="heat-number" title={picked.value === null ? undefined : "Click to see the math"}>
                   <MathNumber request={math(picked)}>{formatHeat(picked.value, stat.percent)}</MathNumber>
                 </p>

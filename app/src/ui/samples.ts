@@ -60,11 +60,21 @@ export function sortSamples(
   return [...samples].sort((a, b) => direction * compare(a, b) || a.id - b.id);
 }
 
+/** What a sample holds, on one line: "HeLa · 10 · PE". Empty without a plate map. */
+export function labelLine(sample: Pick<SampleRow, "labels">): string {
+  return Object.values(sample.labels ?? {}).join(" · ");
+}
+
+/** The same with the names, a line for each: "Cell line: HeLa". */
+export function labelLines(sample: Pick<SampleRow, "labels">): string[] {
+  return Object.entries(sample.labels ?? {}).map(([name, value]) => `${name}: ${value}`);
+}
+
 export function filterSamples(samples: readonly SampleRow[], text: string): readonly SampleRow[] {
   const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return samples;
   return samples.filter((sample) => {
-    const haystack = `${sample.name} ${sample.well ?? ""} ${sample.plate ?? ""}`.toLowerCase();
+    const haystack = `${sample.name} ${sample.well ?? ""} ${sample.plate ?? ""} ${labelLine(sample)}`.toLowerCase();
     return words.every((word) => haystack.includes(word));
   });
 }

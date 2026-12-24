@@ -1,0 +1,158 @@
+/* The plate map dialog (src/ui/keywords/PlateMap.tsx), and what the
+   samples hold where samples are listed. */
+
+.fj-sheet.platemap-sheet {
+  width: min(1100px, 100%);
+  height: min(720px, 100%);
+}
+
+.platemap-body {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 320px minmax(0, 1fr);
+  min-height: 0;
+}
+
+.platemap-input,
+.platemap-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  padding: 14px;
+}
+
+.platemap-input {
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+
+.platemap-input label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.platemap-input label.platemap-tick {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.platemap-paste {
+  flex: 1;
+  min-height: 140px;
+}
+
+.platemap-paste textarea {
+  box-sizing: border-box;
+  flex: 1;
+  width: 100%;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  resize: none;
+}
+
+.platemap-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.platemap-file .button {
+  flex: none;
+  color: var(--text);
+}
+
+.platemap-summary {
+  margin: 0;
+  font-weight: 600;
+}
+
+.platemap-columns {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  max-height: 96px;
+  overflow-y: auto;
+}
+
+.platemap-column {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.platemap-column input:not([type="checkbox"]) {
+  width: 120px;
+  padding: 3px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.platemap-rows {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.platemap-name {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.platemap-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.platemap-foot > span {
+  flex: 1;
+}
+
+/* A second line under each sample's name. */
+
+.sample-row.labelled {
+  grid-template-rows: 1fr 1fr;
+  row-gap: 0;
+  padding-top: 3px;
+  padding-bottom: 3px;
+  box-sizing: border-box;
+}
+
+.sample-labels {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  overflow: hidden;
+  color: var(--text-soft);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.comp-pick-row.labelled {
+  height: 42px;
+}
+
+.comp-pick-row .sample-labels {
+  display: block;
+}

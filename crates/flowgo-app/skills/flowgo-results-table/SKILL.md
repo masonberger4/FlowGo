@@ -9,7 +9,7 @@ Use this for counts, percentages and stain medians, one row per sample. The samp
 ## Steps
 
 1. Pick the samples: `plate: "<plate>"`, `group: <id>` or `name_contains: "<text>"`. Below, PICK stands for that argument.
-2. Call `results_table` with PICK and a `name`. It has the count and percent of parent of every population, and the median of every stain in the innermost populations. Use `stat: "geometric_mean"` if the person asks for gMFI or a geometric mean.
+2. Call `results_table` with PICK and a `name`. It has what a plate map says each sample holds, the count and percent of parent of every population, and the median of every stain in the innermost populations. Use `stat: "geometric_mean"` if the person asks for gMFI or a geometric mean.
 3. Read `notes`. Pass on any that say stain columns are missing or are detector values.
 4. Call `preview_table` with `id: <table>` and PICK. Without PICK the rows are every sample of the workspace. The reply is one page: when `next_offset` is a number and you need the other rows, call it again with that number as `offset`. `summary_of_all_rows` holds the Mean and SD of the whole table, not of the page.
 5. To save it, ask for the path unless the person gave one, and call `export_table` with `id: <table>`, the same PICK and `path`, a full path ending in `.xlsx` or `.csv`. Add `math: true` for a second sheet with the formula and inputs of every number (`.xlsx` only), or `layout: "tableau"` for a table Tableau reads.

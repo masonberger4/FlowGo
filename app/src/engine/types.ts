@@ -29,6 +29,8 @@ export interface SampleRow {
   parameters: number;
   /** The FCS file is no longer where the workspace recorded it. */
   missing: boolean;
+  /** What the sample holds, by name, from a plate map or a set keyword. Left out when there is nothing. */
+  labels?: Record<string, string>;
 }
 
 export interface Skipped {

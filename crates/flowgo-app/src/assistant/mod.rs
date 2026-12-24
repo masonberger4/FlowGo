@@ -20,6 +20,7 @@ pub mod change_layout;
 pub mod client;
 pub mod layouts;
 pub mod mcp;
+pub mod platemap;
 pub mod plates;
 pub mod qfacs;
 pub mod server;

@@ -119,6 +119,20 @@ impl SampleRecord {
         all
     }
 
+    /// What the workspace says the sample holds: the keywords set in it, by
+    /// name, but for the ones that instruments write, such as `$FIL`. A
+    /// plate map gives a plate's samples theirs ([`crate::platemap`]).
+    pub fn labels(&self) -> BTreeMap<String, String> {
+        self.edited
+            .iter()
+            .filter(|(name, _)| {
+                let name = name.to_uppercase();
+                !name.starts_with('$') && !KEPT_KEYWORDS.contains(&name.as_str())
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect()
+    }
+
     /// The well the sample was recorded from, when the file names one.
     pub fn well(&self) -> Option<&str> {
         self.keyword(&["$WELLID", "WELL ID"])

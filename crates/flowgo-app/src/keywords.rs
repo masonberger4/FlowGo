@@ -29,7 +29,7 @@ const MAX_NAME_CHARS: usize = 100;
 /// The longest value the workspace keeps for an edited keyword, in characters.
 const MAX_VALUE_CHARS: usize = 4_000;
 /// The most edited keywords one sample can carry.
-const MAX_EDITS: usize = 500;
+pub(crate) const MAX_EDITS: usize = 500;
 /// The longest value [`Session::sample_keywords`] gives, in bytes. A8 files
 /// carry spillover and setup keywords of many kilobytes.
 const SHOWN_VALUE_BYTES: usize = 2_000;
@@ -136,7 +136,7 @@ fn clip(value: &str) -> (String, bool) {
     (value[..end].to_owned(), true)
 }
 
-fn checked_name(name: &str) -> Result<String, AppError> {
+pub(crate) fn checked_name(name: &str) -> Result<String, AppError> {
     let name = name.trim();
     if name.is_empty() {
         return Err(AppError::invalid("A keyword needs a name."));
@@ -159,7 +159,7 @@ fn checked_name(name: &str) -> Result<String, AppError> {
     Ok(name.to_owned())
 }
 
-fn checked_value(value: &str) -> Result<String, AppError> {
+pub(crate) fn checked_value(value: &str) -> Result<String, AppError> {
     if value.trim().is_empty() {
         return Err(AppError::invalid(
             "A keyword needs a value. To take an edit back, revert the keyword.",
@@ -200,7 +200,7 @@ fn chosen<'a>(
         .collect()
 }
 
-fn on_what(changed: &[(u64, SampleRecord)]) -> String {
+pub(crate) fn on_what(changed: &[(u64, SampleRecord)]) -> String {
     match changed {
         [(_, one)] => one.name.clone(),
         many => format!("{} samples", many.len()),
@@ -349,7 +349,8 @@ impl Session {
     }
 }
 
-fn store(
+/// Writes changed samples as one step of undo, or nothing when none changed.
+pub(crate) fn store(
     open: &mut crate::session::Open,
     kind: &str,
     label: &str,

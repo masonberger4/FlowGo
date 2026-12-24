@@ -25,7 +25,7 @@ const MAX_PAGE: usize = 500;
 /// its rows are long, so that no reply is ever cut in the middle.
 pub(super) const ROOM: usize = 18_000;
 /// The fields `list_samples` adds on request.
-pub const EXTRA_FIELDS: [&str; 7] = [
+pub const EXTRA_FIELDS: [&str; 8] = [
     "path",
     "bytes",
     "panel",
@@ -33,6 +33,7 @@ pub const EXTRA_FIELDS: [&str; 7] = [
     "date",
     "parameters",
     "missing",
+    "plate_map",
 ];
 
 pub(super) fn text_of<'a>(arguments: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -170,11 +171,19 @@ pub fn list_samples(session: &Session, mut arguments: Map<String, Value>) -> Res
         )));
     }
     let rows = pick(session, &mut arguments)?;
+    // One column for each thing the samples hold, not one for all of them.
+    let labels = if extra.iter().any(|field| field == "plate_map") {
+        crate::platemap::label_names(rows.iter().flat_map(|row| row.labels.keys()))
+    } else {
+        Vec::new()
+    };
+    let extra: Vec<String> = extra.into_iter().filter(|field| field != "plate_map").collect();
     let total = rows.len();
     let events: u64 = rows.iter().map(|row| row.events).sum();
     let (rows, offset) = page(rows, &arguments, LIST_PAGE);
     let mut columns = vec!["id", "name", "well", "plate", "events"];
     columns.extend(extra.iter().map(String::as_str));
+    columns.extend(labels.iter().map(String::as_str));
     let mut rows: Vec<Value> = rows
         .iter()
         .map(|row| {
@@ -196,6 +205,7 @@ pub fn list_samples(session: &Session, mut arguments: Map<String, Value>) -> Res
                     _ => json!(row.missing),
                 });
             }
+            cells.extend(labels.iter().map(|name| json!(row.label(name))));
             Value::Array(cells)
         })
         .collect();
