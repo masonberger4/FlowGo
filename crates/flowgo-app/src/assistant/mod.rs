@@ -19,6 +19,7 @@
 pub mod client;
 pub mod mcp;
 pub mod plates;
+pub mod qfacs;
 pub mod server;
 pub mod skills;
 pub mod steps;

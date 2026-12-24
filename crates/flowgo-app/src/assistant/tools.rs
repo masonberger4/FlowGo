@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde_json::{Map, Value, json};
 
-use super::{plates, skills, steps};
+use super::{plates, qfacs, skills, steps};
 use crate::{AppError, Reply, Session, dispatch};
 
 /// The longest tool reply sent to a model, in characters.
@@ -687,6 +687,123 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "qfacs_blank_workbook",
+            command: "qfacs.template",
+            description: "Writes an empty qFACS setup workbook (.xlsx) for the person to fill in: experiment, bead lot, reagents, cell lines, plates and layout. Replacing a file that exists needs the person's OK.",
+            edits: true,
+            confirm: Confirm::IfFileExists,
+            schema: object(
+                json!({ "path": text("The .xlsx file to write."), "confirmed": confirmed() }),
+                &["path"],
+            ),
+        },
+        Tool {
+            name: "import_qfacs_setup",
+            command: "qfacs.import",
+            description: "Reads a filled-in qFACS setup workbook into the open workspace, in place of the setup it has, and checks it as check_qfacs does. Undo takes it back.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(json!({ "path": text("The .xlsx setup workbook.") }), &["path"]),
+        },
+        Tool {
+            name: "check_qfacs",
+            command: "qfacs.get",
+            description: "Whether the qFACS setup in the workspace can run: ready, what to fix first, what to know, the bead sample and gates it will use, and for each plate which wells have no sample, live gate or PE parameter. It calculates nothing.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "choose_qfacs_samples",
+            command: "qfacs.set",
+            description: "Says which samples, gates and PE parameter the qFACS setup measures, for what check_qfacs found missing or wrong. What you leave out stays as it is. It answers as check_qfacs does.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({
+                    "pe_parameter": text("The PE parameter's short name, as sample_parameters shows it. The beads and the cells are measured on the same one."),
+                    "live_gate": text("The live population of the cells: its name, or its path such as Cells/Single Cells/Live when several have that name."),
+                    "plates": {
+                        "type": "array",
+                        "description": "The samples of plates of the setup.",
+                        "items": object(picking(
+                            json!({ "plate_id": text("The plate's ID in the setup; leave out when it has one plate.") }),
+                            "The plate's samples.",
+                        ), &[])
+                    },
+                    "beads": {
+                        "type": "array",
+                        "description": "The bead sample of bead runs of the setup.",
+                        "items": object(json!({
+                            "bead_run": text("The bead run's ID in the setup; leave out when it has one."),
+                            "sample": id("The bead sample's id."),
+                            "gates": { "type": "array", "items": { "type": "string" }, "minItems": 4, "maxItems": 4, "description": "The names or paths of its four bead gates, from Low to High, when they are not Low, Med Low, Med High and High." }
+                        }), &[])
+                    }
+                }),
+                &[],
+            ),
+        },
+        Tool {
+            name: "run_qfacs",
+            command: "qfacs.run",
+            description: "Runs the qFACS analysis (antigens per cell from Quantibrite PE beads) on the workspace's gates: the bead curves, one fit per cell line, antibody and model with antigens per cell and Kd, and the flagged wells. Numbers are to four figures. It stores nothing in the workspace.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(json!({}), &[]),
+        },
+        Tool {
+            name: "qfacs_results",
+            command: "qfacs.run",
+            description: "Reads the last run_qfacs in pages: its fits, or its wells with events, gMFI, PE per cell and antibodies bound per cell (abc). It does not run again.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                paging(
+                    json!({
+                        "show": { "type": "string", "enum": ["fits", "wells"], "description": "fits when left out." },
+                        "plate": text("Only this plate ID of the setup."),
+                        "cell_line": text("Only this cell line."),
+                        "reagent": text("Only this antibody or isotype."),
+                        "flagged": { "type": "boolean", "description": "Only rows with a flag." }
+                    }),
+                    100,
+                ),
+                &[],
+            ),
+        },
+        Tool {
+            name: "show_qfacs_math",
+            command: "math.qfacs",
+            description: "The math behind one number of the last run_qfacs: formula, inputs and each step. Use it to explain a number; never work the steps out yourself.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({
+                    "of": { "type": "string", "enum": ["fit", "well", "bead"], "description": "What the number belongs to." },
+                    "number": { "type": "string", "enum": ["antigens", "bmax", "kd", "ns", "r2", "ns_vs_iso", "pe", "net_pe", "abc", "specific", "slope", "intercept"], "description": "Of a fit: antigens, bmax, kd, ns, r2 or ns_vs_iso. Of a well: pe, net_pe, abc or specific. Of a bead run: slope, intercept or r2." },
+                    "cell_line": text("The fit's cell line."),
+                    "reagent": text("The fit's antibody."),
+                    "model": { "type": "string", "enum": ["Isotype", "NS"], "description": "The fit's model." },
+                    "plate": text("The well's plate ID."),
+                    "well": text("The well, such as A01."),
+                    "bead_run": text("The bead run's ID.")
+                }),
+                &["of", "number"],
+            ),
+        },
+        Tool {
+            name: "export_qfacs",
+            command: "qfacs.export",
+            description: "Runs the qFACS analysis and writes the results workbook (.xlsx): summary, plots, method, fits, wells and beads, with live formulas. Replacing a file that exists needs the person's OK.",
+            edits: true,
+            confirm: Confirm::IfFileExists,
+            schema: object(
+                json!({ "path": text("The .xlsx file to write."), "confirmed": confirmed() }),
+                &["path"],
+            ),
+        },
+        Tool {
             name: "update_table",
             command: "tables.update",
             description: "Replaces a table with a changed copy: read it with list_tables, change it, send it whole.",
@@ -827,6 +944,14 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
         "auto_gate_samples" => steps::auto_gate(session, arguments),
         "results_table" => steps::results_table(session, arguments),
         "check_plate" => steps::check_plate(session, arguments),
+        "qfacs_blank_workbook" => qfacs::blank(session, &arguments),
+        "import_qfacs_setup" => qfacs::import(session, &arguments),
+        "choose_qfacs_samples" => qfacs::choose(session, &arguments),
+        "check_qfacs" => qfacs::check(session),
+        "run_qfacs" => qfacs::run(session),
+        "qfacs_results" => qfacs::results(session, &arguments),
+        "show_qfacs_math" => qfacs::math(session, arguments),
+        "export_qfacs" => qfacs::export(session, &arguments),
         "read_skill" => skills::read(plates::text_of(&arguments, "name").unwrap_or_default()),
         "preview_table" | "export_table" => {
             // The rows may be picked like the samples of any other step.
@@ -900,8 +1025,14 @@ fn needs_ok(tool: &Tool, arguments: &Map<String, Value>) -> Option<String> {
         Confirm::IfFileExists => {
             let path = arguments.get("path").and_then(Value::as_str)?;
             let mut path = std::path::PathBuf::from(path);
-            if tool.name == "save_flowjo_workspace" && path.extension().is_none() {
-                path.set_extension("wsp");
+            // The extension the command itself adds to a bare name.
+            let usual = match tool.name {
+                "save_flowjo_workspace" => Some("wsp"),
+                "qfacs_blank_workbook" | "export_qfacs" => Some("xlsx"),
+                _ => None,
+            };
+            if let Some(usual) = usual.filter(|_| path.extension().is_none()) {
+                path.set_extension(usual);
             }
             path.exists()
                 .then(|| format!("{} exists and would be replaced.", path.display()))

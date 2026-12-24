@@ -22,7 +22,7 @@ const OVERVIEW_PAGE: usize = 100;
 const MAX_PAGE: usize = 500;
 /// The characters the rows of one reply may take. A page ends early when
 /// its rows are long, so that no reply is ever cut in the middle.
-const ROOM: usize = 18_000;
+pub(super) const ROOM: usize = 18_000;
 /// The fields `list_samples` adds on request.
 pub const EXTRA_FIELDS: [&str; 7] = [
     "path",
@@ -120,14 +120,14 @@ pub fn pick(session: &Session, arguments: &mut Map<String, Value>) -> Result<Vec
 }
 
 /// One page of `rows`, and the row it starts at.
-fn page<T>(rows: Vec<T>, arguments: &Map<String, Value>, usual: usize) -> (Vec<T>, usize) {
+pub(super) fn page<T>(rows: Vec<T>, arguments: &Map<String, Value>, usual: usize) -> (Vec<T>, usize) {
     let offset = number_of(arguments, "offset").unwrap_or(0).min(rows.len());
     let limit = number_of(arguments, "limit").unwrap_or(usual).clamp(1, MAX_PAGE);
     (rows.into_iter().skip(offset).take(limit).collect(), offset)
 }
 
 /// The first of `rows` that fit in `room` characters, at least one.
-fn fitting(rows: &mut Vec<Value>, room: usize) {
+pub(super) fn fitting(rows: &mut Vec<Value>, room: usize) {
     let mut used = 0;
     let fit = rows
         .iter()
