@@ -3,21 +3,38 @@ import { errorMessage } from "../../engine/types";
 import { cellImagesStore, useCellImagesState, type ImageList } from "../../state/cellImages";
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
-import { decodeCell, ownRange, sharedRanges, toRgba, type CellImage, type Range } from "./cellPixels";
+import { cellMeasureStore, useCellMeasureState } from "../../state/cellMeasure";
+import { CellMeasure } from "./CellMeasure";
+import { decodeCell, decodeOutline, ownRange, paintOutline, sharedRanges, toRgba, type CellImage, type Range } from "./cellPixels";
 import { useEscape } from "../keys";
 
 const number = (value: number) => value.toLocaleString("en-US");
 
 /** One channel of one cell, drawn pixel for pixel and scaled by CSS. */
-function ChannelCanvas({ image, at, range, gain, zoom }: { image: CellImage; at: number; range: Range | null; gain: number; zoom: number }) {
+function ChannelCanvas({
+  image,
+  at,
+  range,
+  gain,
+  zoom,
+  outline,
+}: {
+  image: CellImage;
+  at: number;
+  range: Range | null;
+  gain: number;
+  zoom: number;
+  outline: Uint8Array | undefined;
+}) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const context = canvas.current?.getContext("2d");
     const values = image.pixels[at];
     if (!context || values === undefined) return;
     const rgba = toRgba(values, range, gain);
+    if (outline?.length === values.length) paintOutline(rgba, outline, image.width);
     context.putImageData(new ImageData(rgba, image.width, image.height), 0, 0);
-  }, [image, at, range, gain]);
+  }, [image, at, range, gain, outline]);
   return (
     <canvas
       ref={canvas}
@@ -65,6 +82,32 @@ function usePageImages(folder: string | null, list: ImageList | null): Map<strin
   return loaded;
 }
 
+/** The outlines of the page's cells as they would be measured, by file. */
+function usePageOutlines(folder: string | null, list: ImageList | null, channel: string | null, threshold: number | null): Map<string, Uint8Array> {
+  const store = useStore();
+  const [outlines, setOutlines] = useState(new Map<string, Uint8Array>());
+  useEffect(() => {
+    setOutlines(new Map());
+    if (folder === null || list === null || channel === null || threshold === null) return;
+    let stopped = false;
+    void (async () => {
+      for (const { file } of list.events) {
+        if (stopped) return;
+        try {
+          const inside = decodeOutline(await store.host.frame("images.outline", { folder, file, outline: channel, threshold }));
+          if (!stopped) setOutlines((before) => new Map(before).set(file, inside));
+        } catch {
+          // An image that cannot be read says so in its own place.
+        }
+      }
+    })();
+    return () => {
+      stopped = true;
+    };
+  }, [store, folder, list, channel, threshold]);
+  return outlines;
+}
+
 /** The gallery of a population's cell images, over the workbench. */
 export function CellImages() {
   const store = useStore();
@@ -76,6 +119,10 @@ export function CellImages() {
   const [zoom, setZoom] = useState(1);
   const [hidden, setHidden] = useState<Set<number>>(new Set());
   const loaded = usePageImages(state.folder, state.list);
+  const panel = cellMeasureStore(store);
+  const measuring = useCellMeasureState(panel);
+  const check = state.open && measuring.open ? measuring.check : null;
+  const outlines = usePageOutlines(state.folder, state.list, check?.outline ?? null, check === null ? null : (measuring.threshold ?? check.threshold));
 
   // Another workspace has other samples: the gallery starts over.
   useEffect(() => {
@@ -140,6 +187,9 @@ export function CellImages() {
             </button>
             <button type="button" className="button quiet" onClick={() => void cells.choose("zip")}>
               Change zip file…
+            </button>
+            <button type="button" className="button quiet" aria-expanded={measuring.open} disabled={list === null} onClick={panel.toggle}>
+              Measure…
             </button>
             <label>
               Image numbers start at
@@ -210,6 +260,8 @@ export function CellImages() {
           </p>
         )}
 
+        {measuring.open && list !== null && <CellMeasure />}
+
         <div className="cells-grid" aria-busy={state.loading}>
           {state.folder === null ? (
             <div className="cells-choose">
@@ -250,6 +302,7 @@ export function CellImages() {
                           at={at}
                           zoom={zoom}
                           gain={gain}
+                          outline={outlines.get(event.file)}
                           range={contrast === "page" ? (shared[at] ?? null) : ownChannelRange(entry.image, at)}
                         />
                       ))

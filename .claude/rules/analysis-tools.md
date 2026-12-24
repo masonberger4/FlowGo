@@ -21,6 +21,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `platforms.md`: cell cycle, proliferation and kinetics, and the math behind their numbers
 - `plugins.md`: plugins
 - `a8-cell-images.md`: A8 cell images
+- `a8-cell-measures.md`: measurements of cells from those images
 - `legendplex.md`: LEGENDplex
 - `app-qfacs.md`: qFACS
 - `qfacs-bead-gates.md`: the automatic gates on the four bead peaks

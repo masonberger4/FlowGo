@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeCell, sharedRanges, toRgba, type CellImage } from "../src/ui/cells/cellPixels";
+import { decodeCell, decodeOutline, paintOutline, sharedRanges, toRgba, type CellImage } from "../src/ui/cells/cellPixels";
 
 function encode(header: unknown, data: Uint8Array): ArrayBuffer {
   const json = new TextEncoder().encode(JSON.stringify(header));
@@ -17,6 +17,24 @@ const image = (min: number, max: number): CellImage => ({
   height: 2,
   channels: [{ name: "A", min, max }],
   pixels: [new Float32Array([min, max])],
+});
+
+describe("the outline of a cell", () => {
+  it("is drawn on the cell's own rim only", () => {
+    // A 4 by 4 image with a cell of 3 by 3 in its top left corner.
+    const inside = new Uint8Array([1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0]);
+    const rgba = new Uint8ClampedArray(16 * 4);
+    paintOutline(rgba, inside, 4);
+    const painted = [...inside.keys()].filter((at) => rgba[at * 4] === 255);
+    expect(painted).toEqual([0, 1, 2, 4, 6, 8, 9, 10]);
+  });
+
+  it("is refused when it is something else or cut short", () => {
+    const header = { kind: "outline", width: 2, height: 2, size: 1 };
+    expect([...decodeOutline(encode(header, new Uint8Array([0, 1, 0, 0])))]).toEqual([0, 1, 0, 0]);
+    expect(() => decodeOutline(encode(header, new Uint8Array([0])))).toThrow("ends early");
+    expect(() => decodeOutline(encode({ ...header, kind: "cell" }, new Uint8Array(4)))).toThrow("did not send");
+  });
 });
 
 describe("cell images", () => {

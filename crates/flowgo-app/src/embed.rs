@@ -28,6 +28,11 @@
 //! nothing else. Plugins live one per folder in the plugins folder
 //! (`plugins.list` names it).
 //!
+//! Measurements of a sample's cell images are filed the same way, as
+//! `"method": "images"` (`images.measure`, module `image_measure`). They have
+//! no input parameters: their values come from the image files, which are
+//! read again when the cache no longer holds the values.
+//!
 //! One run goes at a time. `embed.status` tells the interface how far it
 //! is, and `embed.cancel` stops it.
 
@@ -46,6 +51,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::{Sampled, gate_report};
 use crate::error::AppError;
 use crate::gating::GateReport;
+use crate::image_measure::ImageMethod;
 use crate::plot::{read_error, selected};
 use crate::session::{Open, Session, run};
 
@@ -117,6 +123,8 @@ pub enum Method {
         #[serde(default)]
         options: BTreeMap<String, String>,
     },
+    /// Measurements of the sample's cell images (`images.measure`).
+    Images(ImageMethod),
 }
 
 fn default_iterations() -> usize {
@@ -152,6 +160,7 @@ impl Method {
             Method::Umap { .. } => "UMAP".into(),
             Method::Flowsom { .. } => "FlowSOM".into(),
             Method::Plugin { plugin, .. } => format!("plugin {plugin}"),
+            Method::Images(_) => "cell image measurement".into(),
         }
     }
 
@@ -161,13 +170,16 @@ impl Method {
             Method::Tsne { .. } => vec![flowgo_dimred::TSNE_X.into(), flowgo_dimred::TSNE_Y.into()],
             Method::Umap { components, .. } => (0..*components).map(flowgo_dimred::umap_name).collect(),
             Method::Flowsom { .. } => vec!["FlowSOM_metacluster".into(), "FlowSOM_node".into()],
-            Method::Plugin { .. } => Vec::new(),
+            Method::Plugin { .. } | Method::Images(_) => Vec::new(),
         }
     }
 
     /// Whether it maps a downsample by default rather than every event.
     fn downsamples(&self) -> bool {
-        !matches!(self, Method::Flowsom { .. } | Method::Plugin { .. })
+        !matches!(
+            self,
+            Method::Flowsom { .. } | Method::Plugin { .. } | Method::Images(_)
+        )
     }
 
     fn check(&self) -> Result<(), AppError> {
@@ -207,6 +219,8 @@ impl Method {
             Method::Plugin { plugin, options } => {
                 !plugin.is_empty() && plugin.len() <= 128 && options.len() <= flowgo_plugin::MAX_OPTIONS
             }
+            // Checked against the images themselves before the run.
+            Method::Images(_) => true,
         };
         if fine {
             Ok(())
@@ -367,14 +381,14 @@ pub(crate) struct Jobs {
 }
 
 impl Jobs {
-    fn set(&self, phase: &str, step: u64, of: u64) {
+    pub(crate) fn set(&self, phase: &str, step: u64, of: u64) {
         let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
         status.phase = phase.to_owned();
         status.step = step;
         status.of = of;
     }
 
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
 }
@@ -614,14 +628,16 @@ fn gather(
     Ok(gathered)
 }
 
-fn cancelled() -> AppError {
+pub(crate) fn cancelled() -> AppError {
     AppError::new("cancelled", "The run was stopped.")
 }
 
 /// What an engine made: per output, a value for each gathered event.
-struct Made {
-    outputs: Vec<Vec<f32>>,
-    summary: String,
+pub(crate) struct Made {
+    pub(crate) outputs: Vec<Vec<f32>>,
+    pub(crate) summary: String,
+    /// Events that went in, when they are not all that were gathered.
+    pub(crate) used: Option<u64>,
 }
 
 /// A plugin ready to run: where it is, where it works, and its inputs'
@@ -649,6 +665,7 @@ fn run_method(
         }
     };
     match method {
+        Method::Images(_) => Err(AppError::internal("Cell images are not measured here.")),
         Method::Tsne {
             iterations,
             perplexity,
@@ -678,6 +695,7 @@ fn run_method(
                     "{n} events, {} iterations, KL divergence {:.3}",
                     map.iterations, map.kl_divergence
                 ),
+                used: None,
             })
         }
         Method::Umap {
@@ -705,6 +723,7 @@ fn run_method(
             Ok(Made {
                 outputs,
                 summary: format!("{n} events, {} epochs", map.epochs),
+                used: None,
             })
         }
         Method::Flowsom {
@@ -738,6 +757,7 @@ fn run_method(
                     result.som.nodes(),
                     result.metaclusters()
                 ),
+                used: None,
             })
         }
         Method::Plugin { options, .. } => {
@@ -770,14 +790,32 @@ fn run_method(
                     },
                     results.elapsed.as_secs_f64()
                 ),
+                used: None,
             })
         }
     }
 }
 
-/// The default axis of an output: its values' range with a margin, or the
-/// cluster numbers with half a step either side.
-fn axis_of(clusters: bool, values: &[f32]) -> (f64, f64) {
+/// What the default axis of an output spans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Axis {
+    /// Every value, with a margin.
+    All,
+    /// The cluster numbers with half a step either side.
+    Clusters,
+    /// All but the outermost thousandth of the values at each end, with a
+    /// margin: one odd image would otherwise squeeze every other cell.
+    Most,
+}
+
+/// The default axis of an output.
+fn axis_of(axis: Axis, values: &[f32]) -> (f64, f64) {
+    if axis == Axis::Most {
+        let mut finite: Vec<f32> = values.iter().copied().filter(|v| v.is_finite()).collect();
+        finite.sort_unstable_by(f32::total_cmp);
+        let cut = finite.len() / 1000;
+        return axis_of(Axis::All, &finite[cut..finite.len() - cut]);
+    }
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for v in values.iter().filter(|v| v.is_finite()) {
         lo = lo.min(f64::from(*v));
@@ -786,7 +824,7 @@ fn axis_of(clusters: bool, values: &[f32]) -> (f64, f64) {
     if !(lo.is_finite() && hi.is_finite()) {
         return (0.0, 1.0);
     }
-    if clusters {
+    if axis == Axis::Clusters {
         return (0.0, hi + 1.0);
     }
     let margin = ((hi - lo) * 0.05).max(1e-3);
@@ -862,14 +900,19 @@ impl Session {
         if gathered.events.is_empty() {
             return Err(AppError::invalid("The population has no events to run on."));
         }
-        let made = run_method(
-            &spec.method,
-            &gathered,
-            embedding.inputs.len(),
-            spec.seed,
-            plugin.as_ref(),
-            &self.jobs,
-        )?;
+        let made = match &spec.method {
+            Method::Images(method) => {
+                crate::image_measure::measure(method, &sample.record.name, &gathered.events, &self.jobs)?
+            }
+            _ => run_method(
+                &spec.method,
+                &gathered,
+                embedding.inputs.len(),
+                spec.seed,
+                plugin.as_ref(),
+                &self.jobs,
+            )?,
+        };
         if made.outputs.len() != embedding.record.outputs.len() {
             return Err(AppError::invalid(format!(
                 "The {} now makes {} parameters where this run made {}. Run it again.",
@@ -927,7 +970,19 @@ impl Session {
         }
         if found.len() != keys.len() {
             let _running = self.start_job(&embedding.record.spec.method.title(), false)?;
-            found = self.compute(cache, sample, embedding)?.0;
+            found = self
+                .compute(cache, sample, embedding)
+                .map_err(|e| match &embedding.record.spec.method {
+                    Method::Images(_) if e.code != "cancelled" => AppError::new(
+                        e.code,
+                        format!(
+                            "The measurements of {}'s cell images have to be made again, and the images could not be read. Put them back where they were, or remove the measurements. {}",
+                            sample.record.name, e.message
+                        ),
+                    ),
+                    _ => e,
+                })?
+                .0;
         }
         for (position, column) in embedding.outputs().zip(found) {
             source.set(position, column, 1.0)?;
@@ -965,6 +1020,9 @@ impl Session {
     /// Runs t-SNE, UMAP or FlowSOM on a population and adds its results to
     /// the sample as new parameters, as one step of undo.
     pub fn run_embedding(&self, arguments: RunArgs) -> Result<RunReport, AppError> {
+        if matches!(arguments.method, Method::Images(_)) {
+            return Err(AppError::invalid("Cell images are measured with images.measure."));
+        }
         arguments.method.check()?;
         let manifest = match &arguments.method {
             Method::Plugin { plugin, options } => {
@@ -997,11 +1055,6 @@ impl Session {
                 inputs.push(*position);
             }
         }
-        if sample.embeddings.len() >= MAX_PER_SAMPLE {
-            return Err(AppError::invalid(format!(
-                "A sample can hold at most {MAX_PER_SAMPLE} runs."
-            )));
-        }
         let events = match arguments.events {
             Some(0) => return Err(AppError::invalid("A run needs at least one event.")),
             Some(n) if arguments.method.downsamples() && n > MAX_MAP_EVENTS => {
@@ -1020,14 +1073,43 @@ impl Session {
             Some(manifest) => manifest.outputs.iter().map(|o| o.name.clone()).collect(),
             None => arguments.method.output_names(),
         };
-        let clusters: Vec<bool> = match &manifest {
+        let axes: Vec<Axis> = match &manifest {
             Some(manifest) => manifest
                 .outputs
                 .iter()
-                .map(|o| o.kind == flowgo_plugin::OutputKind::Cluster)
+                .map(|o| match o.kind {
+                    flowgo_plugin::OutputKind::Cluster => Axis::Clusters,
+                    _ => Axis::All,
+                })
                 .collect(),
-            None => vec![matches!(arguments.method, Method::Flowsom { .. }); base.len()],
+            None if matches!(arguments.method, Method::Flowsom { .. }) => vec![Axis::Clusters; base.len()],
+            None => vec![Axis::All; base.len()],
         };
+        let spec = EmbedSpec {
+            method: arguments.method,
+            population: arguments.population,
+            inputs: inputs.iter().map(|p| sample.names[*p].clone()).collect(),
+            events,
+            seed: arguments.seed.unwrap_or(1),
+        };
+        self.add_run(&sample, spec, inputs, &base, &axes)
+    }
+
+    /// Does a run and adds its results to the sample as parameters named
+    /// `base`, each with its default axis, as one step of undo.
+    pub(crate) fn add_run(
+        &self,
+        sample: &Sampled,
+        spec: EmbedSpec,
+        inputs: Vec<ParameterId>,
+        base: &[String],
+        axes: &[Axis],
+    ) -> Result<RunReport, AppError> {
+        if sample.embeddings.len() >= MAX_PER_SAMPLE {
+            return Err(AppError::invalid(format!(
+                "A sample can hold at most {MAX_PER_SAMPLE} runs."
+            )));
+        }
         let mut suffix = 1;
         let names = loop {
             let names: Vec<String> = base
@@ -1044,13 +1126,6 @@ impl Session {
                 break names;
             }
             suffix += 1;
-        };
-        let spec = EmbedSpec {
-            method: arguments.method,
-            population: arguments.population,
-            inputs: inputs.iter().map(|p| sample.names[*p].clone()).collect(),
-            events,
-            seed: arguments.seed.unwrap_or(1),
         };
         let mut record = EmbeddingRecord {
             v: 1,
@@ -1075,12 +1150,14 @@ impl Session {
         let made = {
             let _running = self.start_job(&record.spec.method.title(), true)?;
             let cache = self.cache()?;
-            self.compute(&cache, &sample, &embedding)?.1
+            self.compute(&cache, sample, &embedding)?.1
         };
-        for ((output, values), clusters) in record.outputs.iter_mut().zip(&made.outputs).zip(&clusters) {
-            (output.min, output.max) = axis_of(*clusters, values);
+        for ((output, values), axis) in record.outputs.iter_mut().zip(&made.outputs).zip(axes) {
+            (output.min, output.max) = axis_of(*axis, values);
         }
-        record.used = made.outputs.first().map_or(0, |v| v.len() as u64);
+        record.used = made
+            .used
+            .unwrap_or_else(|| made.outputs.first().map_or(0, |v| v.len() as u64));
         record.summary = made.summary;
 
         let bytes = serde_json::to_vec(&record)?;

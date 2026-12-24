@@ -77,7 +77,7 @@ export interface EmbedOutput {
 export interface EmbedRow {
   id: number;
   sample: number;
-  spec: { method: EmbedMethod; plugin?: string; population: number | null; inputs: string[]; events: number | null; seed: number };
+  spec: { method: EmbedMethod | "images"; plugin?: string; population: number | null; inputs: string[]; events: number | null; seed: number };
   outputs: EmbedOutput[];
   used: number;
   summary: string;
@@ -201,6 +201,7 @@ export function chosenPlugin(state: EmbedState): PluginRow | null {
 
 /** What a run is called: its tool, or its plugin's name. */
 export function runTitle(state: EmbedState, run: EmbedRow): string {
+  if (run.spec.method === "images") return "Cell images";
   if (run.spec.method !== "plugin") return METHOD_TITLES[run.spec.method];
   return state.plugins?.plugins.find((plugin) => plugin.id === run.spec.plugin)?.name ?? run.spec.plugin ?? "Plugin";
 }
