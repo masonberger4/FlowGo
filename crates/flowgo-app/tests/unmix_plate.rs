@@ -462,3 +462,115 @@ fn a_plate_is_unmixed_in_one_step_and_its_map_serves_the_next_plate() {
         .contains("no control map named")
     );
 }
+
+/// A dye every cell takes up a little of, where the cells glow themselves.
+const DIM_DYE: [f64; DETECTORS] = [0.25, 0.7, 1.0, 0.45, 0.35, 0.05];
+
+/// The workspace of [`plates`] with a third plate of six wells, in which
+/// every cell carries some of a dim dye, or nothing when not `dyed`.
+fn dim_dye(name: &str, dyed: bool) -> (Plates, Vec<u64>) {
+    let plates = plates(name);
+    let folder = plates.dir.join("dye");
+    fs::create_dir_all(&folder).unwrap();
+    let mut paths = Vec::new();
+    for at in 0..6u64 {
+        let mut columns = cells(500 + at, None);
+        let mut rng = Rng(900 + at);
+        let amounts: Vec<f64> = (0..EVENTS)
+            .map(|_| {
+                let amount = 120.0 * (0.9 * rng.normal()).exp();
+                if dyed { amount } else { 0.0 }
+            })
+            .collect();
+        for (column, dye) in columns[3..].iter_mut().zip(DIM_DYE) {
+            for (value, amount) in column.iter_mut().zip(&amounts) {
+                *value += (amount * dye) as f32;
+            }
+        }
+        let path = folder.join(format!("Dye_{at}.fcs"));
+        write_fcs(&path, "Plate_003", &format!("A{:02}", at + 1), &columns);
+        paths.push(path);
+    }
+    plates.tool("add_samples", json!({ "paths": paths }));
+    let ids = plates.tool("list_samples", json!({ "plate": "Plate_003" }))["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[0].as_u64().unwrap())
+        .collect();
+    (plates, ids)
+}
+
+fn with_dye(plates: &Plates, dye: &[u64]) -> Value {
+    let mut controls = plates.controls(&plates.first, &[0, 1, 2]);
+    for sample in dye {
+        controls
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "sample": sample, "use": "stain", "stain": "Viability" }));
+    }
+    controls
+}
+
+#[test]
+fn a_dim_dye_every_cell_carries_gets_a_row_of_its_own() {
+    let (plates, dye) = dim_dye("dim-dye", true);
+    let run = |controls: Value, autofluorescence: bool| {
+        plates.call(
+            "comp.run",
+            json!({ "controls": controls, "method": "spectral", "autofluorescence": autofluorescence }),
+        )
+    };
+    let found = run(with_dye(&plates, &dye), true);
+    let stains = found["quality"]["stains"].as_array().unwrap();
+    let row = stains
+        .iter()
+        .find(|row| row["stain"] == "Viability")
+        .unwrap_or_else(|| panic!("{found}"));
+    assert_eq!(row["grade"], "weak", "{row}");
+    assert!(row["used"].as_array().unwrap().len() >= 4, "{row}");
+    assert!(row["agreement"].as_f64().unwrap() >= 0.97, "{row}");
+    assert!(
+        texts(&found["notes"])
+            .iter()
+            .any(|note| note.contains("by its color")),
+        "{found}"
+    );
+    // The row has the dye's own shape.
+    let outputs = found["matrix"]["outputs"].as_array().unwrap();
+    let at = outputs.iter().position(|o| o["label"] == "Viability").unwrap();
+    let shape: Vec<f64> = found["matrix"]["values"].as_array().unwrap()[at * DETECTORS..(at + 1) * DETECTORS]
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    let alike = dot(&shape, &DIM_DYE) / (dot(&shape, &shape) * dot(&DIM_DYE, &DIM_DYE)).sqrt();
+    assert!(alike > 0.97, "{alike}: {shape:?}");
+
+    // Without autofluorescence there is nothing to tell the dye from, and
+    // the reply says what to do.
+    let without = run(with_dye(&plates, &dye), false);
+    assert!(
+        texts(&without["notes"])
+            .iter()
+            .any(|note| note.contains("Viability has no signature")),
+        "{without}"
+    );
+}
+
+#[test]
+fn unstained_wells_called_a_dye_get_no_row_by_color() {
+    let (plates, wells) = dim_dye("no-dye", false);
+    let found = plates.call(
+        "comp.run",
+        json!({ "controls": with_dye(&plates, &wells), "method": "spectral", "autofluorescence": true }),
+    );
+    let stains = found["quality"]["stains"].as_array().unwrap();
+    assert!(stains.iter().all(|row| row["stain"] != "Viability"), "{found}");
+    assert!(
+        texts(&found["notes"])
+            .iter()
+            .any(|note| note.starts_with("Viability could not be found by its color either")),
+        "{found}"
+    );
+}

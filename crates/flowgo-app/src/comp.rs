@@ -26,6 +26,7 @@ use flowgo_analysis::{
 use flowgo_cache::SourceId;
 use flowgo_comp::auto::{self, Analysis, AutoOptions, Channels, Control, Detector, Outcome, Role};
 use flowgo_comp::autofluor::{AfModel, AfOptions, UnstainedEvents};
+use flowgo_comp::carried::CarriedOptions;
 use flowgo_comp::controls::BuildOptions;
 use flowgo_comp::quality::{self, Grade, PoolOptions, Pooled};
 use flowgo_comp::{CompError, Output, SpilloverMatrix};
@@ -609,6 +610,23 @@ fn control_rows(picked: &[Picked], analysis: &Analysis, pooled: &Pooled) -> Vec<
                 Outcome::Failed(problem) => row.problem = Some(sentence(&problem.to_string())),
             }
             if let Some(found) = pooled.control(at) {
+                if found.reasons.contains(&quality::Reason::Carried) {
+                    // Too dim to stand out in a detector, so the analysis
+                    // refused it; the look by color found it.
+                    let stain = &pooled.stains[found.stain];
+                    row.outcome = "stain";
+                    row.problem = None;
+                    row.stain = Some(stain.label.clone());
+                    row.detector = Some(stain.primary);
+                    row.positive = Some(found.stained);
+                    row.negative = None;
+                    row.separation = found.index.is_finite().then_some(found.index);
+                    row.signal = found
+                        .used
+                        .then(|| peak_scaled(stain.positive.iter().zip(&stain.negative).map(|(p, n)| p - n)))
+                        .flatten();
+                    row.notices = vec![sentence(&quality::Reason::Carried.to_string())];
+                }
                 row.grade = Some(found.grade.to_string());
                 row.used = Some(found.used);
                 row.agreement = found.agreement.is_finite().then_some(found.agreement);
@@ -994,8 +1012,7 @@ impl Session {
 
         let analysis =
             auto::analyze(&detectors, &controls, &AutoOptions::default()).map_err(|e| comp_error(&e))?;
-        let pooled = quality::pool(&analysis, &PoolOptions::default());
-        let rows = control_rows(&picked, &analysis, &pooled);
+        let mut pooled = quality::pool(&analysis, &PoolOptions::default());
         let mut notes = Vec::new();
 
         let mut model = None;
@@ -1032,6 +1049,12 @@ impl Session {
                             events: events.len() as u64,
                             explained: found.explained(),
                         });
+                        let missing = pooled
+                            .add_carried(&analysis, &controls, &events, &found, &CarriedOptions::default())
+                            .map_err(|e| comp_error(&e))?;
+                        notes.extend(missing.iter().map(|(stain, why)| {
+                            format!("{stain} could not be found by its color either: {why}.")
+                        }));
                         model = Some(found);
                     }
                     Err(e) => notes.push(format!("Autofluorescence was not removed: {}", reason(&e))),
@@ -1044,6 +1067,15 @@ impl Session {
             );
         }
 
+        if model.is_none() && arguments.method == Method::Spectral {
+            notes.extend(pooled.too_dim(&analysis, &controls).iter().map(|stain| {
+                format!(
+                    "{stain} has no signature to rely on: its controls are hardly brighter than the unstained one. FlowGo can look for it by its color when an unstained control is given and autofluorescence is removed."
+                )
+            }));
+        }
+        let rows = control_rows(&picked, &analysis, &pooled);
+
         let name = text(arguments.name.as_ref()).unwrap_or_else(|| {
             match arguments.method {
                 Method::Compensation => "Compensation",
@@ -1051,7 +1083,7 @@ impl Session {
             }
             .to_owned()
         });
-        let built = if analysis.stained().next().is_none() {
+        let built = if pooled.stains.is_empty() {
             Err(
                 "None of the controls carries a stain that could be used, so there is no matrix to build."
                     .to_owned(),

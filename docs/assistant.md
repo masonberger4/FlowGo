@@ -20,7 +20,9 @@ To unmix a plate in one step, tell the agent which wells are the controls
 and what each is for. Several wells may carry the same stain: FlowGo grades
 each one, uses the good ones that agree, and says plainly when a control is
 weak or poor. Ask it to keep the wells as a control map, and the next plate
-with the same layout needs only the map's name.
+with the same layout needs only the map's name. If your samples carry a
+live/dead dye, name the wells that have only that dye as well, so that its
+light is kept out of the other stains.
 
 The agent never gets events. Its tools hand out counts, statistics, names,
 ids and pictures of plots, so a local model's context stays small.

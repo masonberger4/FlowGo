@@ -78,6 +78,7 @@
 
 pub mod auto;
 pub mod autofluor;
+pub mod carried;
 pub mod controls;
 mod derive;
 mod error;
