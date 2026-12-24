@@ -229,6 +229,8 @@ mod tests {
         assert_eq!(column(&mut book, "Math"), ["Row", "1", "2"]);
         assert_eq!(column(&mut book, "Math 2"), ["Row", "3", "4"]);
         assert_eq!(column(&mut book, "Math 3"), ["Row", "5"]);
+        // Windows does not delete a file that is open.
+        drop(book);
         std::fs::remove_file(&path).unwrap();
     }
 }

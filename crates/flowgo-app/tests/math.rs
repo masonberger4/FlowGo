@@ -644,6 +644,8 @@ fn a_table_is_exported_with_its_math() {
         let of = |part: &str| lines.iter().filter(|line| line[2] == *part).count();
         assert!(of("Step") >= of("Result") - 2 && of("Input") > 0);
         assert_eq!(of("Formula"), of("Result"));
+        // Windows does not delete a file that is open.
+        drop((book, other));
         fs::remove_file(&path).unwrap();
 
         for bad in [
