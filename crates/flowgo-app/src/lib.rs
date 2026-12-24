@@ -49,6 +49,7 @@ pub mod auto_record;
 mod binned;
 pub mod cellcycle;
 pub mod comp;
+pub mod conditions;
 pub mod controlmap;
 pub mod derived;
 pub mod embed;

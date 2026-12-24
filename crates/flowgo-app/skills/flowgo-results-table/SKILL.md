@@ -4,7 +4,7 @@ description: Make and export a table of counts, percents, medians.
 ---
 # Build a results table
 
-Use this for counts, percentages and stain medians, one row per sample. The samples must be gated first.
+Use this for counts, percentages and stain medians, one row per sample or one per condition. The samples must be gated first.
 
 ## Steps
 
@@ -13,6 +13,15 @@ Use this for counts, percentages and stain medians, one row per sample. The samp
 3. Read `notes`. Pass on any that say stain columns are missing or are detector values.
 4. Call `preview_table` with `id: <table>` and PICK. Without PICK the rows are every sample of the workspace. The reply is one page: when `next_offset` is a number and you need the other rows, call it again with that number as `offset`. `summary_of_all_rows` holds the Mean and SD of the whole table, not of the page.
 5. To save it, ask for the path unless the person gave one, and call `export_table` with `id: <table>`, the same PICK and `path`, a full path ending in `.xlsx` or `.csv`. Add `math: true` for a second sheet with the formula and inputs of every number (`.xlsx` only), or `layout: "tableau"` for a table Tableau reads.
+
+## One row per condition
+
+When the person wants replicates averaged, or stains set against a control, and a plate map is set (`list_samples` with `fields: ["plate_map"]` shows it):
+
+1. Ask which value marks the control, such as the isotype, and whether some stains have another one. Do not guess it from the names.
+2. Call `results_table` with PICK, a `name`, `by: ["Cell line", "Stain"]`, `control_column: "Stain"` and `control: "<value>"`. `controls: {"<stain>": "<its control>"}` gives a stain its own, null none. `compare_as: "difference"` subtracts instead of dividing. Leave the control out for mean, SD and n only.
+3. Read it with `preview_table` and pass on its `problems`: they say which conditions have no control, and where a ratio is left empty because the control is not above zero.
+4. The mean, SD and n are of wells. With `n` 1 there is no SD. A ratio does not say whether a difference is significant.
 
 ## Other columns
 

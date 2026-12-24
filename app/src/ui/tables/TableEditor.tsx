@@ -12,11 +12,14 @@ import {
   type TableRow,
   type TablesState,
 } from "../../state/tables";
+import { heldColumns } from "../../state/conditions";
+import { plateMapStore } from "../../state/platemap";
 import { useAppState, useStore } from "../../state/store";
 import type { MathRequest } from "../../state/math";
 import { CloseIcon } from "../icons";
 import { useEscape } from "../keys";
 import { MathNumber } from "../math/MathNumber";
+import { ConditionsForm } from "./ConditionsForm";
 
 interface Draft {
   kind: "statistic" | "keyword" | "formula";
@@ -34,6 +37,9 @@ interface Draft {
 }
 
 const BLANK: Draft = { kind: "statistic", path: "", stat: "count", parameter: "", percentile: "50", of: "", keyword: "", formula: "", header: "" };
+
+/** The parts of a row by condition that are calculated. */
+const CALCULATED: ReadonlySet<string> = new Set(["mean", "sd", "n", "compare"]);
 
 /** FlowJo's reference to a column of the table, by header. */
 function cellReference(header: string): string {
@@ -139,10 +145,23 @@ export function TableEditor() {
   const idle = busy === null;
   // The preview shows the columns that are not hidden, in order.
   const shown = table === null ? [] : table.columns.flatMap((col, at) => (col.hidden ? [] : [at]));
+  // What the preview's columns hold, when its rows are conditions.
+  const places = state.preview?.places ?? null;
+  const members = state.groups.find((group) => group.id === state.group)?.members;
+  const covered = members === undefined ? samples : samples.filter((sample) => members.includes(sample.id));
   /** Opens the math of a cell of the preview. Keywords and empty cells are not calculated. */
   const mathOf = (row: PreviewRow, visible: number): MathRequest | null => {
+    if (table === null || state.loading || row.cells[visible] === "") return null;
+    if (places !== null) {
+      const place = places[visible];
+      if (place === undefined || !CALCULATED.has(place.part)) return null;
+      return {
+        command: "math.condition",
+        args: { id: table.id, group: state.group, column: place.column, part: place.part, values: row.holds },
+      };
+    }
     const at = shown[visible];
-    if (table === null || state.loading || at === undefined || row.cells[visible] === "") return null;
+    if (at === undefined) return null;
     if (table.columns[at]?.kind === "keyword") return null;
     const cell = row.sample === null ? { summary: row.label === "SD" ? "sd" : "mean" } : { sample: row.sample };
     return { command: "math.table", args: { id: table.id, group: state.group, column: at, ...cell } };
@@ -366,7 +385,7 @@ export function TableEditor() {
                     />
                   </label>
                   <label>
-                    Rows
+                    Samples
                     <select
                       aria-label="Rows"
                       value={state.group ?? ""}
@@ -396,13 +415,24 @@ export function TableEditor() {
                   <button
                     type="button"
                     className="button"
-                    title="One header row and one row per sample and statistic, for a Tableau data connection"
+                    title={`One header row and one row per ${table.conditions === undefined ? "sample" : "condition"} and statistic, for a Tableau data connection`}
                     disabled={!idle || table.columns.every((c) => c.hidden)}
                     onClick={() => void tables.exportForTableau()}
                   >
                     Export for Tableau…
                   </button>
                 </div>
+                <ConditionsForm
+                  key={table.id}
+                  conditions={table.conditions}
+                  columns={heldColumns(covered)}
+                  idle={idle}
+                  onChange={(conditions, label) => void tables.setConditions(conditions, label)}
+                  onPlateMap={() => {
+                    tables.hide();
+                    plateMapStore(store).show();
+                  }}
+                />
                 <table className="fj-table tables-columns" aria-label="Columns">
                   <thead>
                     <tr>
@@ -465,7 +495,10 @@ export function TableEditor() {
                 <div className="tables-preview">
                   <h3>
                     Preview{state.loading && " (computing…)"}
-                    {state.preview?.cut && ` (first ${state.preview.rows.length - 2} of ${state.preview.samples.toLocaleString("en-US")} samples)`}
+                    {state.preview?.cut &&
+                      (places === null
+                        ? ` (first ${state.preview.rows.length - 2} of ${state.preview.samples.toLocaleString("en-US")} samples)`
+                        : ` (first ${state.preview.rows.length.toLocaleString("en-US")} conditions)`)}
                   </h3>
                   {state.preview === null || state.preview.headers.length === 0 ? (
                     <p className="derived-none">{table.columns.length === 0 ? "Add a column to see the table." : "Nothing to show."}</p>
@@ -473,7 +506,7 @@ export function TableEditor() {
                     <table className="fj-table" aria-label="Preview">
                       <thead>
                         <tr>
-                          <th />
+                          {places === null && <th />}
                           {state.preview.headers.map((header, at) => (
                             <th key={at}>{header}</th>
                           ))}
@@ -481,10 +514,10 @@ export function TableEditor() {
                       </thead>
                       <tbody>
                         {state.preview.rows.map((row, at) => (
-                          <tr key={at} className={row.sample === null ? "tables-summary" : undefined}>
-                            <th scope="row">{row.label}</th>
+                          <tr key={at} className={row.sample === null && places === null ? "tables-summary" : undefined}>
+                            {places === null && <th scope="row">{row.label}</th>}
                             {row.cells.map((cell, i) => (
-                              <td key={i}>
+                              <td key={i} className={places !== null && !CALCULATED.has(places[i]?.part ?? "") ? "tables-held" : undefined}>
                                 <MathNumber request={mathOf(row, i)}>{cell}</MathNumber>
                               </td>
                             ))}

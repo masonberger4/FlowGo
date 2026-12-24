@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PopulationRow, ScaleRow } from "../src/engine/types";
+import { controlFor, heldColumns, startConditions, toggleBy, toggleWithin, withinOf } from "../src/state/conditions";
 import { populationPaths, starterColumns, tableStat } from "../src/state/tables";
 
 function row(id: number, name: string, parent: number | null): PopulationRow {
@@ -38,5 +39,41 @@ describe("table editor", () => {
     expect(tableStat("count").parameter).toBe(false);
     expect(tableStat("median").parameter).toBe(true);
     expect(tableStat("nonsense").stat).toBe("count");
+  });
+});
+
+describe("conditions", () => {
+  const samples: { labels?: Record<string, string> }[] = [
+    { labels: { Cells: "HeLa", Stain: "IgG", Dose: "10", Note: "a" } },
+    { labels: { cells: "HeLa ", Stain: "PE", Dose: "2", Note: "b" } },
+    { labels: { Cells: "K562", Stain: "PE", Dose: "10" } },
+    {},
+  ];
+
+  it("start with the plate-map columns that wells share", () => {
+    const columns = heldColumns(samples);
+    expect(columns).toEqual([
+      { name: "Cells", values: ["HeLa", "K562"], samples: 3 },
+      { name: "Dose", values: ["2", "10"], samples: 3 },
+      { name: "Note", values: ["a", "b"], samples: 2 },
+      { name: "Stain", values: ["IgG", "PE"], samples: 3 },
+    ]);
+    expect(startConditions(columns)).toEqual({ by: ["Cells", "Dose", "Stain"] });
+    expect(startConditions(heldColumns(samples.slice(0, 1)))).toEqual({ by: ["Cells", "Dose", "Note", "Stain"] });
+  });
+
+  it("keep the control in step with the columns", () => {
+    const start = { by: ["Cells", "Dose", "Stain"], compare: { column: "Stain", control: "IgG" } };
+    expect(withinOf(start)).toEqual(["Cells", "Dose"]);
+    const fewer = toggleWithin(start, "Dose");
+    expect(fewer.compare?.within).toEqual(["Cells"]);
+    expect(toggleWithin(fewer, "Dose")).toEqual(start);
+    expect(toggleWithin(fewer, "Cells").compare?.within).toEqual([]);
+    expect(toggleBy(fewer, "Cells")).toEqual({ by: ["Dose", "Stain"], compare: { column: "Stain", control: "IgG", within: [] } });
+    expect(toggleBy(start, "Stain")).toEqual({ by: ["Cells", "Dose"] });
+    expect(toggleBy({ by: ["Cells"] }, "Dose")).toEqual({ by: ["Cells", "Dose"] });
+    const own = controlFor(start, "PE", null);
+    expect(own.compare?.controls).toEqual({ PE: null });
+    expect(controlFor(own, "PE", undefined).compare?.controls).toEqual({});
   });
 });

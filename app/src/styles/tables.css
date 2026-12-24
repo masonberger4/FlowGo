@@ -121,3 +121,68 @@
   color: var(--accent-strong);
   font-weight: 600;
 }
+
+/* One row per sample or per condition (ui/tables/ConditionsForm.tsx). */
+.tables-conditions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.tables-condition-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 16px;
+}
+
+.tables-condition-line > label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tables-condition-line select {
+  max-width: 240px;
+}
+
+.tables-ticks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 28px;
+}
+
+.tables-ticks label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.tables-own summary {
+  cursor: pointer;
+}
+
+.tables-own-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 6px 18px;
+  padding-top: 8px;
+}
+
+.tables-own-list label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px;
+  align-items: center;
+  gap: 8px;
+}
+
+.tables-own-list span {
+  overflow-wrap: anywhere;
+}
+
+.tables-preview td.tables-held {
+  text-align: left;
+}

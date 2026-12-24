@@ -12,6 +12,7 @@ export interface MathRequest {
     | "math.stat"
     | "math.heatmap"
     | "math.table"
+    | "math.condition"
     | "math.event"
     | "math.gate"
     | "math.far"

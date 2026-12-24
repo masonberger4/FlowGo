@@ -390,7 +390,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "preview_table",
             command: "tables.preview",
-            description: "A table's values, page by page: one row per picked sample, or per sample of the workspace when none are picked. When next_offset is a number there are more rows: call again with it as offset. The Mean and SD in summary_of_all_rows cover every row, not the page.",
+            description: "A table's values, page by page: one row per picked sample, or per sample of the workspace when none are picked, or per condition for a table made with by. When next_offset is a number there are more rows: call again with it as offset. The Mean and SD in summary_of_all_rows cover every row, not the page.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(
@@ -825,14 +825,20 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "results_table",
             command: "tables.create",
-            description: "Makes the usual results table for gated samples in one call: what a plate map says each sample holds, the count and percent of parent of every population, and one statistic of every unmixed or compensated stain in the innermost populations. Pick the samples with samples, plate, group or name_contains. Use create_table only when the person wants other columns.",
+            description: "Makes the usual results table for gated samples in one call: what a plate map says each sample holds, the count and percent of parent of every population, and one statistic of every unmixed or compensated stain in the innermost populations. With by, one row per condition of a plate map instead of per sample: mean, SD and n of its wells, and with a control the mean against the control's. Pick the samples with samples, plate, group or name_contains. Use create_table only when the person wants other columns.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(
                 picking(
                     json!({
                         "name": text("The table's name."),
-                        "stat": { "type": "string", "enum": ["median", "geometric_mean", "mean"], "description": "The statistic of the stains; median when left out." }
+                        "stat": { "type": "string", "enum": ["median", "geometric_mean", "mean"], "description": "The statistic of the stains; median when left out." },
+                        "by": { "type": "array", "items": { "type": "string" }, "description": "Plate-map columns, such as [\"Cell line\", \"Stain\"]: one row for each combination of their values." },
+                        "control_column": text("With by: the column that tells a control from the rest, such as Stain."),
+                        "control": text("The value in control_column that marks the control, such as an isotype. Ask the person; do not guess it."),
+                        "controls": { "type": "object", "description": "Values with another control than the one above, {value: control}, or null for none." },
+                        "within": { "type": "array", "items": { "type": "string" }, "description": "The columns a control must have in common with its row; all the others of by when left out." },
+                        "compare_as": { "type": "string", "enum": ["ratio", "difference"], "description": "Mean divided by the control's (the default), or less the control's." }
                     }),
                     "The samples the table is for.",
                 ),

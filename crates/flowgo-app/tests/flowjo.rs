@@ -1758,6 +1758,17 @@ fn tables_go_back_out_on_save_for_flowjo() {
     let tables = call(&s, "tables.list", json!({}));
     let id = tables[0]["id"].as_u64().unwrap();
     let mut table = json!({ "name": tables[0]["name"], "columns": tables[0]["columns"] });
+
+    // One row per condition is FlowGo's own, and does not touch the file.
+    let mut by_condition = table.clone();
+    by_condition["conditions"] = json!({ "by": ["Stain"] });
+    call(&s, "tables.update", json!({ "id": id, "table": by_condition }));
+    call(&s, "flowjo.save", json!({ "path": dir.join("conditions.wsp") }));
+    assert_eq!(
+        fs::read(dir.join("conditions.wsp")).unwrap(),
+        fs::read(&wsp).unwrap()
+    );
+
     table["name"] = json!("Stats 2");
     table["columns"][0]["rename"] = json!("Low");
     table["columns"][1]["hidden"] = json!(true);

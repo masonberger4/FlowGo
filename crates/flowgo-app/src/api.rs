@@ -74,6 +74,7 @@
 //! | `math.stat` | [`StatMathArgs`](crate::math::StatMathArgs) | [`Math`](crate::math::Math): the math behind one statistic |
 //! | `math.heatmap` | [`HeatmapMathArgs`](crate::plate::HeatmapMathArgs) | [`Math`](crate::math::Math): the math behind one sample's number in a `plate.heatmap` reply |
 //! | `math.table` | [`TableMathArgs`](crate::math::TableMathArgs) | [`Math`](crate::math::Math): the math behind one cell of a table |
+//! | `math.condition` | [`ConditionMathArgs`](crate::conditions::ConditionMathArgs) | `Math`: the math behind one number of a table by condition |
 //! | `math.event` | [`EventMathArgs`](crate::math::EventMathArgs) | [`Math`](crate::math::Math): the math behind one event's compensated, unmixed or derived value |
 //! | `math.gate` | [`GateMathArgs`](crate::auto_record::GateMathArgs) | [`Math`](crate::math::Math): why an automatic or copied gate is where it is |
 //! | `math.far` | [`FarMathArgs`](crate::plate_far::FarMathArgs) | [`Math`](crate::math::Math): why a sample is, or is not, marked as far from its plate |
@@ -315,6 +316,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "math.stat" => json(session.statistic_math(&args(arguments)?)?),
         "math.heatmap" => json(session.heatmap_math(&args(arguments)?)?),
         "math.table" => json(session.table_math(&args(arguments)?)?),
+        "math.condition" => json(session.condition_math(&args(arguments)?)?),
         "math.event" => json(session.event_math(&args(arguments)?)?),
         "math.gate" => json(session.gate_math(&args(arguments)?)?),
         "math.far" => json(session.far_math(&args(arguments)?)?),

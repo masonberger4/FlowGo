@@ -4,7 +4,7 @@ Click a number to open its math. Built for every statistic wherever it is shown,
 
 ## The pattern, for the next kind of number
 1. The engine that computes the number also gives its working, from the same code, never from a second version of the formula: `Evaluation::work` (flowgo-gate/src/work.rs), `formula::explain` and `explain_summary` (flowgo-table), `BoundFormula::work` (flowgo-analysis), `well_work` and `fit_row_work` (flowgo-qfacs/src/work.rs), `analyte_work`, `sample_work` and `Curve::read` (flowgo-legendplex), `cell_cycle::work`, `proliferation::work` and `Curve::range_work` (flowgo-platforms).
-2. crates/flowgo-app/src/math.rs writes the working as one `Math` (title, place, formula, inputs, steps, result, notes), and a `math.*` command answers it: `math.stat`, `math.heatmap`, `math.table`, `math.event`, `math.qfacs`, `math.legendplex`, `math.cellcycle`, `math.proliferation`, `math.kinetics`. Values that read better side by side go in `tables`.
+2. crates/flowgo-app/src/math.rs writes the working as one `Math` (title, place, formula, inputs, steps, result, notes), and a `math.*` command answers it: `math.stat`, `math.heatmap`, `math.table`, `math.event`, `math.qfacs`, `math.legendplex`, `math.cellcycle`, `math.proliferation`, `math.kinetics`, `math.condition` (app-conditions.md). Values that read better side by side go in `tables`.
 3. The interface wraps the number in `MathNumber` (app/src/ui/math) with that command and its arguments. `MathSheet` shows any `Math`; it needs no change. Add the command to `MathRequest` in app/src/state/math.ts.
 4. An input that is derived too carries `open`, the command for its own math. The window goes there and Back.
 
