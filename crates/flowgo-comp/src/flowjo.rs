@@ -34,6 +34,11 @@ use crate::matrix::{Output, SpilloverMatrix};
 
 const ELEMENT: &str = "spilloverMatrix";
 
+/// FlowGo's own attribute on a matrix's parameter: what the result
+/// measures, such as "PE". FlowJo has no place for it, and FlowGo reads it
+/// back. It has no prefix, so that no namespace has to be declared for it.
+const LABEL: &str = "flowgoLabel";
+
 /// Reads every matrix in `xml`, in document order.
 ///
 /// A FlowJo workspace lists its matrices once under `Matrices` and again
@@ -143,7 +148,7 @@ pub fn read_matrix(xml: &str) -> Result<SpilloverMatrix, CompError> {
                         })?;
                         outputs.push(Output {
                             detector: detector.into_owned(),
-                            label: None,
+                            label: tag.attribute(LABEL).map(Cow::into_owned),
                             infix: tag.attribute("userProvidedCompInfix").map(Cow::into_owned),
                         });
                     }
@@ -230,7 +235,8 @@ pub fn read_matrix(xml: &str) -> Result<SpilloverMatrix, CompError> {
 ///
 /// The element is a fragment. The document it goes into must declare the two
 /// prefixes, as FlowJo workspaces and matrix files do on their root element.
-/// Weights and output labels are FlowGo's own and are not written.
+/// An output's label is written as an attribute of FlowGo's own, and a
+/// matrix without labels has none of them. Weights are not written.
 pub fn write_matrix(matrix: &SpilloverMatrix) -> String {
     let mut xml = String::new();
     xml.push_str("<transforms:spilloverMatrix");
@@ -252,6 +258,9 @@ pub fn write_matrix(matrix: &SpilloverMatrix) -> String {
         push_attribute(&mut xml, "data-type:name", &output.detector);
         if let Some(infix) = &output.infix {
             push_attribute(&mut xml, "userProvidedCompInfix", infix);
+        }
+        if let Some(label) = &output.label {
+            push_attribute(&mut xml, LABEL, label);
         }
         xml.push_str("/>\n");
     }
@@ -590,6 +599,17 @@ mod tests {
             // Writing is stable, too.
             assert_eq!(write_matrix(&read_matrix(&written).unwrap()), written);
         }
+    }
+
+    #[test]
+    fn what_a_result_measures_is_kept() {
+        let outputs = vec![Output::labelled("B5-A", "PE & \"co\""), Output::new("V6-A")];
+        let detectors = vec!["B5-A".to_string(), "V6-A".to_string(), "V7-A".to_string()];
+        let matrix =
+            SpilloverMatrix::spectral("x", outputs, detectors, vec![1.0, 0.1, 0.0, 0.0, 1.0, 0.2]).unwrap();
+        let written = write_matrix(&matrix);
+        assert_eq!(written.matches("flowgoLabel").count(), 1);
+        assert_eq!(read_matrix(&written).unwrap(), matrix);
     }
 
     #[test]

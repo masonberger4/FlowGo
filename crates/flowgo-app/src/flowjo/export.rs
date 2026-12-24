@@ -14,6 +14,7 @@
 //!   statistics are cleared, since they were computed on other events.
 //! * Axis scales that were changed.
 //! * A matrix that was changed or newly applied, and one that was taken off.
+//!   What its results measure goes along in an attribute FlowJo does not know.
 //! * Samples added in FlowGo and samples removed in FlowGo.
 //! * Groups: made, changed and removed in FlowGo, with their own gates
 //!   (see the `groups` module beside this one).
@@ -21,13 +22,15 @@
 //!   module beside this one).
 //! * Tables: made, changed and removed in FlowGo (see the `tables` module
 //!   beside this one). A column of FlowJo's that FlowGo could not import stays as it was.
+//! * Not yet: derived parameters and results of t-SNE, UMAP and FlowSOM. A
+//!   note names the gates that are on one.
 //! * Not yet: statistics added in FlowGo (the workspace file does not hold
 //!   any).
 //!
 //! FlowJo opens files written here with changed layouts and polygon gates;
 //! tables and groups made in FlowGo are unchecked. See `flowgo_wsp`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -45,6 +48,7 @@ use flowgo_wsp::{
     PopulationKind, PopulationNode, Sample, Span, TransformDef, Workspace, read_file, save, write_new,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use super::groups::{GROUP_LINK_KIND, GroupLink, GroupsNow};
 use super::import::bound;
@@ -52,6 +56,8 @@ use super::layouts::{LAYOUT_LINK_KIND, LayoutLink, LayoutsNow};
 use super::locate::path_uri;
 use super::tables::{TABLE_LINK_KIND, TableLink, TablesNow};
 use super::{LINK_KIND, ORIGIN_KIND, OriginRecord, SampleLink, unreadable};
+use crate::derived;
+use crate::embed;
 use crate::error::{AppError, file_name};
 use crate::gating::ScaleSpec;
 use crate::groups::{GroupRecord, stored as stored_groups, tree_key};
@@ -106,6 +112,9 @@ struct Snapshot {
     layout_links: BTreeMap<u64, LayoutLink>,
     tables: BTreeMap<u64, TableRecord>,
     table_links: BTreeMap<u64, TableLink>,
+    /// The names of the derived parameters and of the results of t-SNE,
+    /// UMAP and FlowSOM, which a FlowJo file cannot be given.
+    own_parameters: BTreeSet<String>,
 }
 
 impl Snapshot {
@@ -160,7 +169,18 @@ impl Snapshot {
                 table_links.insert(id, link);
             }
         })?;
+        let own_parameters = derived::stored(open)?
+            .into_values()
+            .map(|record| record.name)
+            .chain(
+                embed::stored(open)?
+                    .into_values()
+                    .flat_map(|record| record.outputs)
+                    .map(|output| output.name),
+            )
+            .collect();
         Ok(Snapshot {
+            own_parameters,
             tables,
             table_links,
             layouts,
@@ -175,6 +195,33 @@ impl Snapshot {
             origins,
             links,
         })
+    }
+
+    /// A line for each parameter of FlowGo's own that gates are on: the
+    /// gates are written, and nothing in the file says what it is.
+    fn gates_without_parameter(&self) -> Vec<String> {
+        let mut gates: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for tree in self.trees.values().chain(self.group_trees.values()) {
+            for (_, population) in tree.populations() {
+                for name in population.rule.parameters() {
+                    if let Some(own) = self.own_parameters.get(name.as_str()) {
+                        gates.entry(own).or_default().insert(&population.name);
+                    }
+                }
+            }
+        }
+        gates
+            .into_iter()
+            .map(|(parameter, gates)| {
+                let gates: Vec<&str> = gates.into_iter().collect();
+                format!(
+                    "The parameter {parameter} is not written, because FlowGo cannot write derived \
+                     parameters into a FlowJo file yet. These gates are on it and have no events until \
+                     there is a parameter of that name: {}.",
+                    gates.join(", ")
+                )
+            })
+            .collect()
     }
 
     /// The FlowJo workspace to build on: the one most samples came from,
@@ -337,10 +384,64 @@ fn path(nodes: &[PopulationNode], at: usize) -> String {
     names.join("/")
 }
 
+/// A matrix with the attributes a FlowJo file gives one. A matrix that came
+/// from a FlowJo file has its own and keeps them.
+///
+/// The id is made from the matrix itself, so that saving again gives the
+/// same file and two matrices never share one. The detectors the results are
+/// named after come first, in the order of the results: FlowKit refuses a
+/// spectral matrix in any other order.
+fn as_flowjos(matrix: &SpilloverMatrix) -> SpilloverMatrix {
+    if !matrix.attributes.is_empty() {
+        return matrix.clone();
+    }
+    let mut dressed = named_first(matrix).unwrap_or_else(|| matrix.clone());
+    let digest = Sha256::digest(matrix_to_bytes(matrix));
+    let hex: String = digest.iter().take(16).map(|byte| format!("{byte:02x}")).collect();
+    let id = [&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-");
+    let mut add = |name: &str, value: &str| dressed.attributes.push((name.to_owned(), value.to_owned()));
+    if matrix.spectral {
+        // Readers of the format ask for the kind of fit: ordinary least
+        // squares, which is what FlowGo does.
+        add("weightOptAlgorithmType", "OLS");
+    }
+    add("version", "FlowJo-10.10.1");
+    add("status", "FINALIZED");
+    add("transforms:id", &id);
+    dressed
+}
+
+/// The matrix with the detectors its results are named after in front.
+fn named_first(matrix: &SpilloverMatrix) -> Option<SpilloverMatrix> {
+    let named: Vec<usize> = matrix
+        .outputs()
+        .iter()
+        .map(|output| matrix.detector_index(&output.detector))
+        .collect::<Option<_>>()?;
+    let rest = (0..matrix.detectors().len()).filter(|at| !named.contains(at));
+    let order: Vec<usize> = named.iter().copied().chain(rest).collect();
+    let detectors = order.iter().map(|at| matrix.detectors()[*at].clone()).collect();
+    let values = (0..matrix.outputs().len())
+        .filter_map(|output| matrix.row(output))
+        .flat_map(|row| order.iter().map(|at| row[*at]))
+        .collect();
+    let mut sorted =
+        SpilloverMatrix::new(matrix.name.clone(), matrix.outputs().to_vec(), detectors, values).ok()?;
+    sorted.prefix.clone_from(&matrix.prefix);
+    sorted.suffix.clone_from(&matrix.suffix);
+    sorted.spectral = matrix.spectral;
+    let weights = matrix.weights();
+    sorted
+        .set_weights(weights.map(|weights| order.iter().map(|at| weights[*at]).collect()))
+        .ok()?;
+    Some(sorted)
+}
+
 /// The place of an equal matrix in the workspace's list, added when there
 /// is none.
 fn matrix_place(matrices: &mut Vec<Matrix>, matrix: &SpilloverMatrix) -> usize {
-    let wanted = matrix_to_bytes(matrix);
+    let matrix = as_flowjos(matrix);
+    let wanted = matrix_to_bytes(&matrix);
     if let Some(at) = matrices
         .iter()
         .position(|listed| matrix_to_bytes(&listed.matrix) == wanted)
@@ -348,8 +449,8 @@ fn matrix_place(matrices: &mut Vec<Matrix>, matrix: &SpilloverMatrix) -> usize {
         return at;
     }
     matrices.push(Matrix {
-        matrix: matrix.clone(),
-        id: None,
+        id: matrix.attribute("transforms:id").map(str::to_owned),
+        matrix,
         listed: true,
         span: Span::default(),
     });
@@ -403,6 +504,18 @@ impl Writer<'_> {
                 HashMap::new()
             }
         }
+    }
+
+    /// The axis each parameter of a sample is shown on, by name: stored, or
+    /// FlowGo's default, which can be fitted to the events. FlowJo would
+    /// otherwise show another one.
+    fn shown_axes(&self, sample: u64) -> HashMap<String, Scale> {
+        self.session
+            .scales(sample)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| Some((row.name, row.scale.scale().ok()?)))
+            .collect()
     }
 
     /// Brings one imported sample of the FlowJo workspace in line with what
@@ -586,6 +699,21 @@ impl Writer<'_> {
         };
         if !same {
             after.matrix = now.map(|(_, values)| matrix_place(matrices, values));
+            if let Some((_, values)) = now {
+                let shown = self.shown_axes(id);
+                for name in values.output_names() {
+                    let Some(scale) = shown.get(&name) else {
+                        continue;
+                    };
+                    if !after.transforms.iter().any(|axis| *axis.parameter == *name) {
+                        after.transforms.push(AxisTransform {
+                            parameter: Arc::from(name),
+                            transform: transform_of(scale),
+                            span: Span::default(),
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -604,6 +732,8 @@ impl Writer<'_> {
         let matrix = self.snapshot.matrices.get(&id).map(|(_, values)| values);
         let rescale = record.cytometer().map_or(1.0, flowjo_rescale);
 
+        let shown = self.shown_axes(id);
+
         let mut parameters: Vec<ParameterName> = Vec::new();
         let mut transforms = Vec::new();
         let mut axis = |name: &str, fallback: Option<Scale>| {
@@ -620,18 +750,23 @@ impl Writer<'_> {
                 name: Arc::from(parameter.name.as_str()),
                 label: Arc::from(parameter.label.as_deref().unwrap_or("")),
             });
-            let default =
-                ScaleSpec::default_for(&parameter.name, parameter.range / rescale, record.cytometer());
-            axis(&parameter.name, default.scale().ok());
+            let fallback = shown.get(&parameter.name).cloned().or_else(|| {
+                ScaleSpec::default_for(&parameter.name, parameter.range / rescale, record.cytometer())
+                    .scale()
+                    .ok()
+            });
+            axis(&parameter.name, fallback);
         }
         let file_parameter_count = parameters.len();
-        for name in matrix.map(SpilloverMatrix::output_names).unwrap_or_default() {
-            if !parameters.iter().any(|known| *known.name == *name) {
-                axis(&name, None);
-                parameters.push(ParameterName {
-                    name: Arc::from(name.as_str()),
-                    label: Arc::from(""),
-                });
+        if let Some(matrix) = matrix {
+            for (name, output) in matrix.output_names().into_iter().zip(matrix.outputs()) {
+                if !parameters.iter().any(|known| *known.name == *name) {
+                    axis(&name, shown.get(&name).cloned());
+                    parameters.push(ParameterName {
+                        name: Arc::from(name.as_str()),
+                        label: Arc::from(output.label.as_deref().unwrap_or("")),
+                    });
+                }
             }
         }
 
@@ -790,7 +925,7 @@ impl Session {
             session: self,
             snapshot: &snapshot,
             binder: Binder::new(),
-            notes: Vec::new(),
+            notes: snapshot.gates_without_parameter(),
             new_files: HashMap::new(),
         };
         let base = snapshot.base();
