@@ -1,6 +1,6 @@
 //! The signature of a dim stain that every cell carries.
 //!
-//! [`auto::analyze`](crate::auto::analyze) finds a stain by its bright
+//! [`auto::analyze`] finds a stain by its bright
 //! events: those above nearly all unstained events in one detector. A
 //! viability dye breaks that rule. Every cell takes up a little of it, few
 //! take up much, and where it shines the cells glow too, so a well with the
