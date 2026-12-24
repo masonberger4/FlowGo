@@ -18,6 +18,6 @@
 - Made-up plates: two tests in `crates/flowgo-app/tests/unmix_plate.rs` (the dye with a row of its own, and found by colour). Both fail on the code before this change.
 
 ## Traps and not built
-- "Shows only the dye" needs cosine 0.97 with the dye's colour. On some plates the dim wells fall short and are only left out as "another shape"; the row was still right because the bright wells agree once the glow is out. A largest group of such wells could still win.
+- "Shows only the dye" needs cosine 0.97 with the dye's colour. On some plates the dim wells fall short and are only left out as "another shape"; the row was still right because the bright wells agree once the glow is out. On one plate the dim wells were the larger group and won: the stain had no sound row in the first pass, was then found by colour, and got a row of mostly glow. Its values were 1.6 times the reference's and 1.6 times as wide, with a "weak" grade as the only sign. Poor controls therefore no longer outvote two better ones that agree. Checked on eight private plates, twice each with other dye wells: that plate came within 1% of the reference, and the other seven matrices stayed the same to the last digit.
 - A stain with no bright well at all is not helped: a control from another plate is the way out.
 - Not built: dye-only wells as the unstained events for stained wells that carry the dye, which would keep the dye out of the row itself.

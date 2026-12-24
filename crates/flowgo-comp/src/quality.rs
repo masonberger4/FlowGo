@@ -9,7 +9,8 @@
 //!    number of stained events its signature rests on;
 //! 2. the controls of one stain (those with the same label) are compared by
 //!    the shape of their signatures, and the largest set that agrees with
-//!    one control is kept;
+//!    one control is kept. Poor controls count here only while no two
+//!    better ones agree;
 //! 3. of that set the controls of the best grade are used, and their
 //!    medians are averaged with the number of stained events as weight;
 //! 4. the stain is graded by its best control, and says what is doubtful.
@@ -369,14 +370,18 @@ fn pool_in(analysis: &Analysis, options: &PoolOptions, sight: Sight<'_>) -> Pool
         let rank = |i: usize| (graded[i].0, found[i].separation);
         let better = |a: usize, b: usize| rank(a).0.cmp(&rank(b).0).then(rank(a).1.total_cmp(&rank(b).1));
         let count = members.len();
-        let partners = |i: usize| {
-            (0..count)
-                .filter(|j| *j != i && cosine(&shapes[i], &shapes[*j]) >= options.agree)
-                .count()
-        };
+        let agree = |i: usize, j: usize| i != j && cosine(&shapes[i], &shapes[j]) >= options.agree;
+        let sound = |i: usize| graded[i].0 > Grade::Poor;
+        // Poor controls have no say once two better ones agree: a crowd of
+        // wells too dim to show the stain agrees on something else, such as
+        // the light of a dye that all of them carry.
+        let settled = (0..count).any(|i| sound(i) && (0..i).any(|j| sound(j) && agree(i, j)));
+        let votes = |i: usize| !settled || sound(i);
+        let partners = |i: usize| (0..count).filter(|j| votes(*j) && agree(i, *j)).count();
         // The control most others agree with; among equals the better one,
         // and among those the one given first.
         let anchor = (0..count)
+            .filter(|i| votes(*i))
             .max_by(|a, b| {
                 partners(*a)
                     .cmp(&partners(*b))
@@ -1147,6 +1152,26 @@ mod tests {
         assert!(!dim.used);
         assert_eq!(dim.grade, Grade::Weak);
         assert_eq!(dim.reasons, vec![Reason::Dim(12.0)]);
+    }
+
+    #[test]
+    fn a_crowd_of_poor_controls_does_not_outvote_two_good_ones() {
+        // Five dim wells that show something else, and the stain twice.
+        let mut controls: Vec<ControlReport> = (0..5)
+            .map(|_| report("dim", "PE", GLOW, 300.0, 7.0, 300))
+            .collect();
+        controls.push(report("a", "PE", PE, 4_000.0, 30.0, 300));
+        controls.push(report("b", "PE", PE, 8_000.0, 60.0, 100));
+        let pooled = pool(&analysis(controls.clone()), &PoolOptions::default());
+        assert_eq!(pooled.stains[0].used, vec![5, 6]);
+        assert_eq!(pooled.stains[0].grade, Grade::Good);
+        assert_eq!(pooled.stains[0].primary, 1);
+
+        // One good control alone could be the odd one, so the crowd counts.
+        controls.pop();
+        let pooled = pool(&analysis(controls), &PoolOptions::default());
+        assert_eq!(pooled.stains[0].used.len(), 1);
+        assert_eq!(pooled.stains[0].grade, Grade::Poor);
     }
 
     #[test]

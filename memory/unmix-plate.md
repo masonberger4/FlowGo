@@ -9,7 +9,7 @@
 
 ## Choices (FlowGo's own; FlowJo publishes no grading)
 - Good: stain index at least 20 and at least 100 stained events. Poor: index under 10 or under 50 events. Weak: between.
-- Two controls agree at cosine 0.97 or more. The control with the most partners anchors the set; of the agreeing ones only those of the best grade are averaged, weighted by stained events. Poor controls are never averaged. With no two in agreement the best is used alone and the stain is at most weak. With autofluorescence rows the comparison is made beyond the glow, and a stain gives up a colour it shares with a dye: dyed-controls.md.
+- Two controls agree at cosine 0.97 or more. The control with the most partners anchors the set. Poor controls count as partners, and can be the anchor, only while no two better ones agree; of the agreeing ones only those of the best grade are averaged, weighted by stained events. Poor controls are never averaged. With no two in agreement the best is used alone and the stain is at most weak. With autofluorescence rows the comparison is made beyond the glow, and a stain gives up a colour it shares with a dye: dyed-controls.md.
 - The limits were set on a private single-colour plate set with dozens of wells of one stain: signatures of wells above index 20 agreed closely, those between 10 and 20 less, those under 10 not. They are not checked on a multi-colour panel or on beads.
 - Spread factor: sqrt of `inverse(M Mt)[k][k] * (M Mt)[k][k]` (variance inflation). A note is written from 2.
 - A weak or poor control does not stop the step. The notes say it in a sentence.
@@ -23,5 +23,5 @@
 
 ## Not built
 - A proposal from the events alone (which wells are unstained, which share a stain).
-- Autofluorescence per cell type, saturated detectors one by one, and held-out background figures.
+- Autofluorescence per cell type and held-out background figures. Saturated events: auto-compensation.md.
 - comp.unmix took about 16 s for 88 controls of 44 detectors on a 4-core cloud container (measured once, release build): the controls are read three times (analysis, autofluorescence, background).
