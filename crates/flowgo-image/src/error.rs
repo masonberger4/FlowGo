@@ -19,6 +19,10 @@ pub enum ImageError {
     Unsupported(String),
     /// The file's structure is malformed or points outside the file.
     BadFile(String),
+    /// The file is not a zip archive, or its end is missing.
+    NotZip,
+    /// The zip archive is damaged, or the image inside it is.
+    BadZip(String),
     /// A safety limit ([`crate::MAX_CHANNELS`], [`crate::MAX_PIXELS`]) was
     /// exceeded.
     LimitExceeded(String),
@@ -33,6 +37,8 @@ impl fmt::Display for ImageError {
             ImageError::NotTiff => write!(f, "not a TIFF file"),
             ImageError::Unsupported(m) => write!(f, "unsupported: {m}"),
             ImageError::BadFile(m) => write!(f, "malformed TIFF: {m}"),
+            ImageError::NotZip => write!(f, "not a zip file, or an incomplete one"),
+            ImageError::BadZip(m) => write!(f, "damaged zip file: {m}"),
             ImageError::LimitExceeded(m) => write!(f, "limit exceeded: {m}"),
             ImageError::OutOfRange(m) => write!(f, "out of range: {m}"),
         }

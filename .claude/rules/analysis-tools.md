@@ -7,7 +7,7 @@ paths:
   - "crates/flowgo-image/**"
   - "crates/flowgo-legendplex/**"
   - "crates/flowgo-qfacs/**"
-  - "crates/flowgo-app/src/{embed,cellcycle,proliferation,kinetics,images,legendplex,qfacs,derived,keywords,export,binned,math_fit,math_cellcycle,math_proliferation,math_kinetics}.rs"
+  - "crates/flowgo-app/src/{embed,cellcycle,proliferation,kinetics,images,image_files,legendplex,qfacs,derived,keywords,export,binned,math_fit,math_cellcycle,math_proliferation,math_kinetics}.rs"
   - "crates/flowgo-app/src/assistant/**"
   - "crates/flowgo-app/skills/**"
   - "app/src/ui/{assistant,cellcycle,cells,derived,embed,keywords,legendplex,platforms,qfacs}/**"

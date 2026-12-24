@@ -1,4 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
+import { crc32 } from "node:zlib";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { writeSyntheticFcs } from "./synthetic";
@@ -70,6 +71,36 @@ function tiff(seed: number): Buffer {
   return Buffer.concat(parts);
 }
 
+/** A zip archive of the files, stored without compression. */
+function zip(files: { name: string; bytes: Buffer }[]): Buffer {
+  const parts: Buffer[] = [];
+  const directory: Buffer[] = [];
+  let offset = 0;
+  for (const { name, bytes } of files) {
+    const path = Buffer.from(name, "latin1");
+    // The fields a file's own header and its directory entry share.
+    const shared = Buffer.alloc(26);
+    shared.writeUInt16LE(20, 0);
+    shared.writeUInt32LE(crc32(bytes), 10);
+    shared.writeUInt32LE(bytes.length, 14);
+    shared.writeUInt32LE(bytes.length, 18);
+    shared.writeUInt16LE(path.length, 22);
+    parts.push(Buffer.from("PK\x03\x04", "latin1"), shared, path, bytes);
+    const rest = Buffer.alloc(14);
+    rest.writeUInt32LE(offset, 10);
+    directory.push(Buffer.from("PK\x01\x02\x14\0", "latin1"), shared, rest, path);
+    offset += 30 + path.length + bytes.length;
+  }
+  const listed = Buffer.concat(directory);
+  const end = Buffer.alloc(22);
+  end.write("PK\x05\x06", 0, "latin1");
+  end.writeUInt16LE(files.length, 8);
+  end.writeUInt16LE(files.length, 10);
+  end.writeUInt32LE(listed.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, listed, end]);
+}
+
 test.beforeEach(async ({ page }) => {
   page.on("pageerror", (error) => {
     throw error;
@@ -89,13 +120,14 @@ test("the cell images of a population are shown page by page", async ({ page }) 
   await page.getByRole("option", { name: /A01-Sample_001/ }).click();
   await expect(page.getByRole("tree")).toHaveAttribute("aria-busy", "false");
 
-  page.once("dialog", (dialog) => void dialog.accept(images));
   await page.getByRole("treeitem").first().click({ button: "right" });
   await page.getByRole("menuitem", { name: "Analyze" }).click();
   await page.getByRole("menuitem", { name: "Cell images…" }).click();
 
   const sheet = page.getByRole("dialog", { name: "Cell images" });
   await expect(sheet).toBeVisible();
+  page.once("dialog", (dialog) => void dialog.accept(images));
+  await sheet.getByRole("button", { name: "Choose a folder…" }).click();
   await expect(sheet.locator(".cells-count")).toHaveText("Cells 1 to 24 of 30");
   await expect(sheet.locator(".cell-card")).toHaveCount(24);
   await expect(sheet.locator(".cell-channel")).toHaveCount(24 * 3);
@@ -111,6 +143,20 @@ test("the cell images of a population are shown page by page", async ({ page }) 
   await expect(sheet.locator(".cells-count")).toHaveText("Cells 25 to 30 of 30");
   await expect(sheet.locator(".cell-card")).toHaveCount(6);
   await expect(sheet.locator(".cell-card figcaption").first()).toHaveText("Event 25");
+
+  // The same images still in a zip file, laid out the way the extractor does.
+  const zipped = join(folder, "images.zip");
+  const packed = Array.from({ length: 12 }, (_, row) => ({
+    name: `Sample_001/00000000/Sample_001_${String(row + 1).padStart(8, "0")}.tiff`,
+    bytes: tiff(row),
+  }));
+  writeFileSync(zipped, zip(packed));
+  page.once("dialog", (dialog) => void dialog.accept(zipped));
+  await sheet.getByRole("button", { name: "Change zip file…" }).click();
+  await expect(sheet.locator(".cells-count")).toHaveText("Cells 1 to 12 of 12");
+  await expect(sheet.locator(".cell-channel")).toHaveCount(12 * 2);
+  await expect(sheet.locator(".cells-folder")).toHaveText(zipped);
+  await expect(sheet.locator(".cells-problem")).toHaveCount(0);
 
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);

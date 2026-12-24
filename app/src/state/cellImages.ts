@@ -1,5 +1,5 @@
 // The cell image gallery: which population's images it shows, from which
-// folder, and the engine's list of them. A store of its own, made from the
+// folder or zip file, and the engine's list of them. A store of its own, made from the
 // main store. The pixels themselves are fetched by the gallery as it draws.
 
 import { useSyncExternalStore } from "react";
@@ -26,6 +26,7 @@ export interface CellImagesState {
   sampleName: string;
   population: number | null;
   populationName: string;
+  /** The folder or the zip file of the images, or null until one is chosen. */
   folder: string | null;
   /** The image number of the first event, or null to let the engine read it from the folder. */
   first: 0 | 1 | null;
@@ -63,7 +64,7 @@ export class CellImagesStore {
   private state: CellImagesState = START;
   private listeners = new Set<() => void>();
   private asked = 0;
-  /** The folder last used for each sample, for this run of the app. */
+  /** The folder or zip file last used for each sample, for this run of the app. */
   private folders = new Map<number, string>();
 
   constructor(readonly main: Store) {}
@@ -80,14 +81,10 @@ export class CellImagesStore {
     for (const listener of this.listeners) listener();
   }
 
-  /** Opens the gallery on a population, asking for the folder when the sample has none yet. */
+  /** Opens the gallery on a population. It asks for the images when the sample has none yet. */
   show = async (what: ShowCells): Promise<void> => {
-    let folder = this.folders.get(what.sample) ?? null;
-    if (folder === null) {
-      folder = await this.main.host.pickFolder({ title: `Choose the folder of the cell images of ${what.sampleName}` });
-      if (folder === null) return;
-      this.folders.set(what.sample, folder);
-    }
+    const folder = this.folders.get(what.sample) ?? null;
+    this.asked++;
     this.set({ ...START, ...what, open: true, folder, pageSize: this.state.pageSize });
     await this.load();
   };
@@ -104,13 +101,25 @@ export class CellImagesStore {
     this.set({ ...START });
   };
 
-  changeFolder = async (): Promise<void> => {
+  /** Asks for a folder of images, or for a zip file, which is read without unpacking it. */
+  choose = async (kind: "folder" | "zip"): Promise<void> => {
     const { sample, sampleName } = this.state;
     if (sample === null) return;
-    const folder = await this.main.host.pickFolder({ title: `Choose the folder of the cell images of ${sampleName}` });
-    if (folder === null) return;
-    this.folders.set(sample, folder);
-    this.set({ folder, offset: 0, first: null });
+    const picked =
+      kind === "folder"
+        ? await this.main.host.pickFolder({ title: `Choose the folder of the cell images of ${sampleName}` })
+        : ((
+            await this.main.host.pickFiles({
+              title: `Choose the zip file of the cell images of ${sampleName}`,
+              filters: [{ name: "Zip files", extensions: ["zip"] }],
+              multiple: false,
+            })
+          )?.[0] ?? null);
+    if (picked === null) return;
+    this.folders.set(sample, picked);
+    // The gallery may have been closed or moved to another sample meanwhile.
+    if (!this.state.open || this.state.sample !== sample) return;
+    this.set({ folder: picked, list: null, offset: 0, first: null });
     await this.load();
   };
 

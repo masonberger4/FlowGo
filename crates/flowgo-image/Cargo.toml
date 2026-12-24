@@ -8,6 +8,12 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+# Deflate, for images read from inside a zip archive.
+flate2 = "1"
+
+[dev-dependencies]
+# Writes the archives that the tests read.
+zip = { version = "7.3", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

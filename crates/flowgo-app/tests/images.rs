@@ -1,8 +1,9 @@
-//! Cell images of a population, from a folder of per-event TIFFs.
+//! Cell images of a population, from a folder or a zip of per-event TIFFs.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -301,4 +302,129 @@ fn refuses_what_is_not_an_image_of_the_folder() {
         ),
         "invalid"
     );
+}
+
+/// Writes the images of every even row, numbered from 1, the way the
+/// extractor lays them out: a folder of their own for each 10 events here.
+fn numbered(rows: std::ops::Range<u64>, mut write: impl FnMut(&str, String, Vec<u8>)) {
+    let sample = SAMPLE.trim_end_matches(".fcs");
+    for row in rows.step_by(2) {
+        write(
+            &format!("{:08}", row / 10 * 10),
+            format!("{sample}_{:08}.tiff", row + 1),
+            tiff(row as f32),
+        );
+    }
+}
+
+fn archive(path: &Path, files: &[(String, Vec<u8>)]) {
+    let mut out = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    for (name, bytes) in files {
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(bytes).unwrap();
+    }
+    out.finish().unwrap();
+}
+
+fn frame(session: &Session, source: &Path, file: &str) -> Vec<u8> {
+    match dispatch(session, "images.read", json!({ "folder": source, "file": file })) {
+        Ok(Reply::Frame(frame)) => frame.data,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_zip_shows_what_its_folder_shows() {
+    let f = workspace("zip");
+    let folder = f.dir.join("unzipped");
+    let mut files = vec![("Other_00000001.tiff".to_owned(), tiff(0.0))];
+    numbered(0..40, |subfolder, name, bytes| {
+        fs::create_dir_all(folder.join(subfolder)).unwrap();
+        fs::write(folder.join(subfolder).join(&name), &bytes).unwrap();
+        files.push((format!("Export/{subfolder}/{name}"), bytes));
+        // What macOS adds beside every file.
+        files.push((format!("__MACOSX/Export/{subfolder}/._{name}"), vec![0; 8]));
+    });
+    let zipped = f.dir.join("images.zip");
+    archive(&zipped, &files);
+
+    let list = |source: &Path| {
+        call(
+            &f.session,
+            "images.list",
+            json!({ "sample": f.sample, "folder": source }),
+        )
+    };
+    let from_folder = list(&folder);
+    let from_zip = list(&zipped);
+    assert_eq!(from_zip["images"], 20);
+    assert_eq!(from_zip["channels"], json!(CHANNELS));
+    assert_eq!(from_folder, from_zip);
+    for event in from_zip["events"].as_array().unwrap() {
+        let file = event["file"].as_str().unwrap();
+        assert_eq!(
+            frame(&f.session, &folder, file),
+            frame(&f.session, &zipped, file),
+            "{file}"
+        );
+    }
+
+    // A zip written again is read again.
+    files.truncate(3);
+    archive(&zipped, &files);
+    assert_eq!(list(&zipped)["images"], 1);
+}
+
+#[test]
+fn a_folder_sees_images_added_to_its_subfolders() {
+    let f = workspace("subfolders");
+    let folder = f.dir.join("growing");
+    let write = |rows| {
+        numbered(rows, |subfolder, name, bytes| {
+            fs::create_dir_all(folder.join(subfolder)).unwrap();
+            fs::write(folder.join(subfolder).join(name), bytes).unwrap();
+        });
+    };
+    let count = || {
+        call(
+            &f.session,
+            "images.list",
+            json!({ "sample": f.sample, "folder": folder }),
+        )["images"]
+            .as_u64()
+            .unwrap()
+    };
+    write(0..4);
+    assert_eq!(count(), 2);
+    // Past the clock step of a coarse file system.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    write(4..10);
+    assert_eq!(count(), 5);
+}
+
+#[test]
+fn refuses_a_zip_it_cannot_show() {
+    let f = workspace("badzip");
+    let list = |path: &Path| {
+        refused(
+            &f.session,
+            "images.list",
+            json!({ "sample": f.sample, "folder": path }),
+        )
+    };
+    let path = f.dir.join("bad.zip");
+    fs::write(&path, "not a zip").unwrap();
+    assert_eq!(list(&path), "image");
+    archive(&path, &[("notes.txt".to_owned(), b"nothing".to_vec())]);
+    assert_eq!(list(&path), "not_found");
+    let name = format!("{}_00000001.tiff", SAMPLE.trim_end_matches(".fcs"));
+    archive(
+        &path,
+        &[
+            (format!("Plate 1/{name}"), tiff(0.0)),
+            (format!("Plate 2/{name}"), tiff(1.0)),
+        ],
+    );
+    assert_eq!(list(&path), "invalid");
 }

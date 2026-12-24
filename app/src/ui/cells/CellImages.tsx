@@ -130,47 +130,52 @@ export function CellImages() {
           </button>
         </header>
 
-        <div className="cells-bar">
-          <span className="cells-folder" title={state.folder ?? ""}>
-            {state.folder}
-          </span>
-          <button type="button" className="button quiet" onClick={() => void cells.changeFolder()}>
-            Change folder…
-          </button>
-          <label>
-            Image numbers start at
-            <select
-              value={state.first === null ? "auto" : String(state.first)}
-              onChange={(event) => {
-                const value = event.target.value;
-                void cells.setFirst(value === "auto" ? null : value === "0" ? 0 : 1);
-              }}
-            >
-              <option value="auto">{list && state.first === null ? `${list.first} (${list.numbering === "found" ? "from the folder" : "assumed"})` : "Read from the folder"}</option>
-              <option value="0">0</option>
-              <option value="1">1</option>
-            </select>
-          </label>
-          <label>
-            Contrast
-            <select value={contrast} onChange={(event) => setContrast(event.target.value === "cell" ? "cell" : "page")}>
-              <option value="page">Same for the page</option>
-              <option value="cell">Each cell its own</option>
-            </select>
-          </label>
-          <label>
-            Brightness
-            <input type="range" min={1} max={8} step={0.25} value={gain} onChange={(event) => setGain(Number(event.target.value))} />
-          </label>
-          <label>
-            Size
-            <select value={zoom} onChange={(event) => setZoom(Number(event.target.value))}>
-              <option value={1}>1×</option>
-              <option value={2}>2×</option>
-              <option value={3}>3×</option>
-            </select>
-          </label>
-        </div>
+        {state.folder !== null && (
+          <div className="cells-bar">
+            <span className="cells-folder" title={state.folder ?? ""}>
+              {state.folder}
+            </span>
+            <button type="button" className="button quiet" onClick={() => void cells.choose("folder")}>
+              Change folder…
+            </button>
+            <button type="button" className="button quiet" onClick={() => void cells.choose("zip")}>
+              Change zip file…
+            </button>
+            <label>
+              Image numbers start at
+              <select
+                value={state.first === null ? "auto" : String(state.first)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  void cells.setFirst(value === "auto" ? null : value === "0" ? 0 : 1);
+                }}
+              >
+                <option value="auto">{list && state.first === null ? `${list.first} (${list.numbering === "found" ? "from the images" : "assumed"})` : "Read from the images"}</option>
+                <option value="0">0</option>
+                <option value="1">1</option>
+              </select>
+            </label>
+            <label>
+              Contrast
+              <select value={contrast} onChange={(event) => setContrast(event.target.value === "cell" ? "cell" : "page")}>
+                <option value="page">Same for the page</option>
+                <option value="cell">Each cell its own</option>
+              </select>
+            </label>
+            <label>
+              Brightness
+              <input type="range" min={1} max={8} step={0.25} value={gain} onChange={(event) => setGain(Number(event.target.value))} />
+            </label>
+            <label>
+              Size
+              <select value={zoom} onChange={(event) => setZoom(Number(event.target.value))}>
+                <option value={1}>1×</option>
+                <option value={2}>2×</option>
+                <option value={3}>3×</option>
+              </select>
+            </label>
+          </div>
+        )}
 
         {channels.length > 0 && (
           <div className="cells-channels" role="group" aria-label="Channels shown">
@@ -196,24 +201,34 @@ export function CellImages() {
 
         {list && list.numbering === "assumed" && state.first === null && (
           <p className="fj-banner warn cells-note">
-            The folder does not show whether image numbers start at 0 or 1, so 1 is assumed. Check one cell against its plot, and change it above if it is off by one.
+            The images do not show whether image numbers start at 0 or 1, so 1 is assumed. Check one cell against its plot, and change it above if it is off by one.
           </p>
         )}
         {list && list.past_end > 0 && (
           <p className="fj-banner warn cells-note">
-            {number(list.past_end)} images are numbered past this sample's events: the folder or the numbering may be wrong.
+            {number(list.past_end)} images are numbered past this sample's events: the images or the numbering may be wrong.
           </p>
         )}
 
         <div className="cells-grid" aria-busy={state.loading}>
-          {state.problem !== null ? (
+          {state.folder === null ? (
+            <div className="cells-choose">
+              <p>Where are the cell images of {state.sampleName}? A zip file is read as it is, without unpacking it.</p>
+              <button type="button" className="button" onClick={() => void cells.choose("folder")}>
+                Choose a folder…
+              </button>
+              <button type="button" className="button" onClick={() => void cells.choose("zip")}>
+                Choose a zip file…
+              </button>
+            </div>
+          ) : state.problem !== null ? (
             <p className="cells-empty">{state.problem}</p>
           ) : state.loading && list === null ? (
             <p className="cells-empty">
-              <span className="spinner" /> Reading the folder…
+              <span className="spinner" /> Finding the images…
             </p>
           ) : list && list.events.length === 0 ? (
-            <p className="cells-empty">No event of {state.populationName} has an image in this folder.</p>
+            <p className="cells-empty">No event of {state.populationName} has an image here.</p>
           ) : (
             list?.events.map((event) => {
               const entry = loaded.get(event.file);

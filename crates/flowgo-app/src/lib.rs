@@ -57,6 +57,7 @@ pub mod fit;
 pub mod flowjo;
 pub mod gating;
 pub mod groups;
+mod image_files;
 pub mod images;
 pub mod keywords;
 pub mod kinetics;
