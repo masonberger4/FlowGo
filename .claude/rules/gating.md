@@ -21,5 +21,5 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `axis-transforms.md`, `flowjo-transforms.md`: axis scales
 - `app-unmixed-axis.md`: the default axis of an unmixed dye
 - `gating-analysis.md`: gating through the cache
-- `gate-journal.md`: undoable gate edits
+- `gate-journal.md`: undoable gate edits, and gates a sample cannot use (lost parameter)
 - `app-gating-plots.md`, `app-axis-autoscale.md`, `app-ux-review.md`: the app commands and default axes

@@ -242,6 +242,9 @@ pub fn plate_gates(session: &Session, mut arguments: Map<String, Value>) -> Resu
                 None => population.name.clone(),
             };
             by_id.push((population.id, path.clone()));
+            if population.count.is_none() && problem.is_none() {
+                problem = population.problem.as_ref().map(|why| format!("{path}: {why}"));
+            }
             let column = paths.iter().position(|known| *known == path).unwrap_or_else(|| {
                 paths.push(path);
                 paths.len() - 1
@@ -253,9 +256,6 @@ pub fn plate_gates(session: &Session, mut arguments: Map<String, Value>) -> Resu
             } else {
                 json!(population.count)
             };
-            if population.count.is_none() && problem.is_none() {
-                problem.clone_from(&population.problem);
-            }
             values.push((column, value));
         }
         found.push((row, values, problem));

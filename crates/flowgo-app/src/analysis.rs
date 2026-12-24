@@ -5,6 +5,7 @@
 //! workspace's lock is held while a command runs and while a sample is
 //! looked up, and never while events are read.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, PoisonError};
 
@@ -254,6 +255,11 @@ pub(crate) struct Sampled {
     derived: Vec<Derived>,
     /// Why the sample's matrix cannot be applied to it, when it cannot.
     matrix_problem: Option<String>,
+    /// The name of the sample's matrix.
+    matrix_name: Option<String>,
+    /// The parameters that gates of the sample are on and the sample lacks,
+    /// with the name of a matrix that would give them.
+    elsewhere: BTreeMap<String, String>,
     /// The cytometer's FlowJo rescale.
     pub(crate) rescale: f64,
     /// The files of the first samples of the plate with the same
@@ -300,8 +306,9 @@ impl Sampled {
         // fit the sample adds none, and a gate on one of its results then
         // says why it has no count.
         let (mut unmixer, mut derived, mut matrix_problem) = (None, Vec::new(), None);
-        let mut spectral = false;
+        let (mut spectral, mut matrix_name) = (false, None);
         if let Some(matrix) = open.model.matrix_of(&key).and_then(|id| open.model.matrix(id)) {
+            matrix_name = Some(matrix.name.clone());
             let own: Vec<&str> = names.iter().map(String::as_str).collect();
             match Unmixer::new(matrix, &own) {
                 Ok(ready) => {
@@ -349,10 +356,22 @@ impl Sampled {
         debug_assert_eq!(names.len(), matrix_end + formulas.len());
         // Results of t-SNE, UMAP and FlowSOM runs come after them all.
         let embeddings = embed::for_sample(&embed::stored(open)?, sample, &mut names);
+        let resolved = open.model.resolve(&key, &names);
+        let mut elsewhere = BTreeMap::new();
+        for why in resolved.unresolved.values() {
+            if let Unresolved::MissingParameter(name) = why
+                && let Some((_, matrix)) = open
+                    .model
+                    .matrices()
+                    .find(|(_, matrix)| matrix.output_names().contains(name))
+            {
+                elsewhere.insert(name.clone(), matrix.name.clone());
+            }
+        }
         Ok(Sampled {
             id: sample,
             def: open.model.tree(&key).cloned(),
-            resolved: open.model.resolve(&key, &names),
+            resolved,
             revision: open.file.revision(),
             key,
             record,
@@ -363,6 +382,8 @@ impl Sampled {
             embeddings,
             derived,
             matrix_problem,
+            matrix_name,
+            elsewhere,
             rescale,
             mates,
             spread,
@@ -492,36 +513,88 @@ impl Sampled {
         })
     }
 
+    /// Refuses a population the sample's tree cannot evaluate, naming the
+    /// gate and what it lacks. The engine itself only knows that the
+    /// population is not among those it was given.
+    pub(crate) fn shown(&self, population: Option<u64>) -> Result<(), AppError> {
+        match population {
+            Some(id) if self.resolved.tree.get(PopulationId(id)).is_none() => Err(self.not_shown(id)),
+            _ => Ok(()),
+        }
+    }
+
     /// The error for a population of the sample that has no events to show.
     pub(crate) fn not_shown(&self, id: u64) -> AppError {
-        let why = self.resolved.unresolved.get(&PopulationId(id)).map_or_else(
+        let id = PopulationId(id);
+        let why = self.resolved.unresolved.get(&id).map_or_else(
             || "It is not in the sample's gating tree.".to_owned(),
             |why| self.explain(why),
         );
-        AppError::not_found(format!(
-            "That population cannot be shown on {}. {why}",
-            self.record.name
-        ))
+        let name = match self.def.as_ref().and_then(|def| def.population(id)) {
+            Some(stored) => stored.name.as_str(),
+            None => "That population",
+        };
+        AppError::not_found(format!("{name} cannot be shown on {}. {why}", self.record.name))
     }
 
+    /// Why a population cannot be evaluated. For one that depends on
+    /// another, this follows the tree up to the gate that is the cause.
     pub(crate) fn explain(&self, why: &Unresolved) -> String {
-        let named = |id: PopulationId| {
-            self.def
-                .as_ref()
-                .and_then(|def| def.population(id))
-                .map_or_else(|| format!("population {}", id.0), |stored| stored.name.clone())
+        let Unresolved::DependsOn(first) = why else {
+            return self.explain_own(why);
         };
+        let mut cause = *first;
+        let mut seen = BTreeSet::from([cause]);
+        while let Some(Unresolved::DependsOn(next)) = self.resolved.unresolved.get(&cause) {
+            // Populations that wait on each other have no first cause.
+            if !seen.insert(*next) {
+                break;
+            }
+            cause = *next;
+        }
+        let name = self
+            .def
+            .as_ref()
+            .and_then(|def| def.population(cause))
+            .map_or_else(|| format!("population {}", cause.0), |stored| stored.name.clone());
+        match self.resolved.unresolved.get(&cause) {
+            Some(Unresolved::MissingParameter(parameter)) => format!(
+                "It depends on the gate {name}, which is on {parameter}. {}",
+                self.explain_own(&Unresolved::MissingParameter(parameter.clone()))
+            ),
+            Some(own) if !matches!(own, Unresolved::DependsOn(_)) => format!(
+                "It depends on {name}, which cannot be evaluated. {name}: {}",
+                self.explain_own(own)
+            ),
+            _ => format!("It depends on {name}, which cannot be evaluated."),
+        }
+    }
+
+    /// Why a population cannot be evaluated, for a cause of its own.
+    fn explain_own(&self, why: &Unresolved) -> String {
         match why {
-            Unresolved::MissingParameter(name) => match &self.matrix_problem {
-                // Most likely a result of the matrix, which is not there.
-                Some(problem) => format!(
-                    "This sample has no parameter named {name}. Its matrix cannot be applied: {problem}."
-                ),
-                None => format!("This sample has no parameter named {name}."),
-            },
+            Unresolved::MissingParameter(name) => {
+                let mut text = format!("This sample has no parameter named {name}.");
+                if let Some(problem) = &self.matrix_problem {
+                    // Most likely a result of the matrix, which is not there.
+                    text.push_str(&format!(" Its matrix cannot be applied: {problem}."));
+                } else if let Some(other) = self.elsewhere.get(name) {
+                    text.push_str(&match &self.matrix_name {
+                        Some(own) if own == other => {
+                            format!(" It is a result of another matrix that is also named {other}.")
+                        }
+                        Some(own) => {
+                            format!(" It is a result of the matrix {other}, and this sample uses {own}.")
+                        }
+                        None => {
+                            format!(" It is a result of the matrix {other}, and this sample has no matrix.")
+                        }
+                    });
+                }
+                text
+            }
             Unresolved::MissingScale(name) => format!("The parameter {name} has no axis scale."),
             Unresolved::MissingPopulation(_) => "It names a population that is no longer there.".to_owned(),
-            Unresolved::DependsOn(id) => format!("It depends on {}, which cannot be evaluated.", named(*id)),
             Unresolved::Refused(reason) => format!("The gate cannot be used: {reason}."),
             _ => "It cannot be evaluated on this sample.".to_owned(),
         }
@@ -1506,6 +1579,8 @@ impl Session {
         for parameter in &parameters {
             sample.check(*parameter)?;
         }
+        sample.shown(spec.population)?;
+        sample.shown(spec.of)?;
         let scales = self.statistic_scales(sample, &parameters)?;
         let (held, mut source) = self.evaluate(sample, &parameters)?;
         let work = held.work(&sample.resolved.tree, &scales, &mut source, request)?;
@@ -1519,6 +1594,8 @@ impl Session {
         let mut parameters: Vec<ParameterId> = Vec::new();
         for spec in &arguments.requests {
             requests.push(spec.request()?);
+            sample.shown(spec.population)?;
+            sample.shown(spec.of)?;
             if let Some(parameter) = spec.parameter {
                 sample.check(parameter)?;
                 if !parameters.contains(&parameter) {

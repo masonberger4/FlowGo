@@ -654,6 +654,9 @@ impl ColumnRecord {
         let name = &sample.record.name;
         let population = population_at(sample, path)
             .ok_or_else(|| format!("{name} has no population {}.", path.join(" / ")))?;
+        // Checked here, so that a gate the sample cannot use empties its own
+        // columns and not the whole row.
+        sample.shown(population).map_err(|error| error.message)?;
         // FlowJo names a parameter "FL1-A :: CD3", its short name and its
         // label.
         let position = |short: &String| {

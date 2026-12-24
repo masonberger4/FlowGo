@@ -763,3 +763,143 @@ fn plots_gates_and_statistics_read_the_matrix_of_a_sample() {
     assert_eq!(scales(c.fitc).len(), own + 3);
     assert_eq!(row(clean)["count"], counted);
 }
+
+#[test]
+fn a_gate_that_loses_its_parameter_to_another_matrix_is_named() {
+    let c = controls("lost");
+    let matrix = |name: &str, controls: Value| {
+        let mut matrix = call(
+            &c.session,
+            "comp.run",
+            json!({ "controls": controls, "method": "compensation" }),
+        )["matrix"]
+            .clone();
+        matrix["name"] = json!(name);
+        matrix
+    };
+    let first = json!({ "matrix": matrix("First", c.uses()), "samples": [c.fitc] });
+    call(&c.session, "comp.apply", first);
+    // The same controls without the PE one, so without Comp-B2-A.
+    let mut fewer = c.uses();
+    fewer
+        .as_array_mut()
+        .unwrap()
+        .retain(|used| used["sample"] != c.pe);
+    let second = call(
+        &c.session,
+        "comp.apply",
+        json!({ "matrix": matrix("Second", fewer) }),
+    )["matrix"]
+        .clone();
+
+    let gate = |name: &str, parent: Option<u64>, parameter: usize| {
+        call(
+            &c.session,
+            "gates.add",
+            json!({ "sample": c.fitc, "name": name, "parent": parent, "gate": {
+                "type": "range", "x": parameter, "range": { "min": -100_000.0 }
+            } }),
+        )["ids"][0]
+            .as_u64()
+            .unwrap()
+    };
+    let cells = gate("Cells", None, 0);
+    let live = gate("Live", Some(cells), NAMES.len() + 1);
+    let single = gate("Single", Some(live), 0);
+    let inner = gate("Inner", Some(single), 1);
+
+    let said = |command: &str, arguments: Value| match dispatch(&c.session, command, arguments) {
+        Err(error) => {
+            assert_eq!(error.code, "not_found", "{command}");
+            error.message
+        }
+        Ok(reply) => panic!("{command} should fail, gave {reply:?}"),
+    };
+    let count = |population: u64| json!({ "population": population, "stat": "count" });
+    let stats = |requests: Value| json!({ "sample": c.fitc, "requests": requests });
+    let assign = |id: Value| {
+        call(
+            &c.session,
+            "comp.assign",
+            json!({ "matrix": id, "samples": [c.fitc] }),
+        );
+    };
+    let sample = call(&c.session, "samples.list", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == c.fitc)
+        .unwrap()["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Every way to ask for the gate, or for one inside it, names the gate,
+    // the parameter and both matrices.
+    assign(second);
+    let lost = "This sample has no parameter named Comp-B2-A. \
+                It is a result of the matrix First, and this sample uses Second.";
+    let of_live = format!("Live cannot be shown on {sample}. {lost}");
+    let of_inner = format!(
+        "Inner cannot be shown on {sample}. It depends on the gate Live, which is on Comp-B2-A. {lost}"
+    );
+    assert_eq!(said("stats.compute", stats(json!([count(live)]))), of_live);
+    assert_eq!(
+        said("stats.compute", stats(json!([count(cells), count(inner)]))),
+        of_inner
+    );
+    let of = json!({ "population": cells, "stat": "freq_of", "of": live });
+    assert_eq!(said("stats.compute", stats(json!([of]))), of_live);
+    assert_eq!(
+        said(
+            "math.stat",
+            json!({ "sample": c.fitc, "population": live, "stat": "count" })
+        ),
+        of_live
+    );
+    assert_eq!(
+        said(
+            "plot.frame",
+            json!({ "sample": c.fitc, "x": 0, "y": 1, "population": inner })
+        ),
+        of_inner
+    );
+    let tree = call(&c.session, "gates.tree", json!({ "sample": c.fitc }));
+    let rows = tree["populations"].as_array().unwrap();
+    assert_eq!(rows[0]["count"], EVENTS as u64);
+    assert_eq!(rows[1]["problem"], lost);
+    assert_eq!(
+        rows[3]["problem"],
+        format!("It depends on the gate Live, which is on Comp-B2-A. {lost}")
+    );
+
+    // A table keeps the columns that can still be counted.
+    let column = |path: &[&str]| json!({ "kind": "statistic", "path": path, "stat": "count" });
+    let id = call(&c.session, "tables.create", json!({}))["ids"][0].clone();
+    let columns = [column(&["Cells"]), column(&["Cells", "Live"])];
+    call(
+        &c.session,
+        "tables.update",
+        json!({ "id": id, "table": { "name": "Counts", "columns": columns } }),
+    );
+    let preview = call(&c.session, "tables.preview", json!({ "id": id }));
+    assert!(
+        preview["problems"].as_array().unwrap().contains(&json!(of_live)),
+        "{preview}"
+    );
+    let row = preview["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["sample"] == c.fitc)
+        .unwrap();
+    assert_eq!(row["cells"], json!([EVENTS.to_string(), ""]), "{preview}");
+
+    // Without any matrix the sentence says so.
+    assign(Value::Null);
+    let bare = said("stats.compute", stats(json!([count(live)])));
+    assert!(
+        bare.ends_with("It is a result of the matrix First, and this sample has no matrix."),
+        "{bare}"
+    );
+}

@@ -803,6 +803,7 @@ impl Session {
         embedding: &SampleEmbedding,
     ) -> Result<(Vec<Column>, Made), AppError> {
         let spec = &embedding.record.spec;
+        sample.shown(spec.population)?;
         let sub = match spec.population {
             Some(id) => Some(lineage(&sample.resolved.tree, PopulationId(id))?),
             None => None,
@@ -831,9 +832,11 @@ impl Session {
             None => None,
         };
         let mask = match (&evaluation, spec.population) {
-            (Some(evaluation), Some(id)) => Some(evaluation.mask(PopulationId(id)).ok_or_else(|| {
-                AppError::not_found(format!("Population {id} cannot be evaluated on this sample."))
-            })?),
+            (Some(evaluation), Some(id)) => Some(
+                evaluation
+                    .mask(PopulationId(id))
+                    .ok_or_else(|| sample.not_shown(id))?,
+            ),
             _ => None,
         };
         let plugin = match &spec.method {
