@@ -15,7 +15,7 @@
 
 use flowgo_gate::{ChannelMean, Moments, PopulationId, Ranked, StatWork, Statistic, Work};
 use flowgo_table::formula::{self, FormulaWork};
-use flowgo_table::{NumberStyle, Value, explain_summary, written};
+use flowgo_table::{NumberStyle, SummaryWork, Value, explain_summary, written};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -972,6 +972,40 @@ pub(crate) fn formula_math(
     math
 }
 
+/// The formula and the steps of a mean or an SD of numbers already listed as
+/// inputs.
+pub(crate) fn spread_steps(math: &mut Math, work: &SummaryWork, is_mean: bool) {
+    math.formula = if is_mean {
+        "Sum of the numbers ÷ how many there are".into()
+    } else {
+        "√( sum of (number − mean)² ÷ (numbers − 1) )".into()
+    };
+    let Some((mean, _)) = work.mean else { return };
+    math.steps.push(step(
+        "Sum of the numbers",
+        format!("{} numbers", work.count),
+        work.sum,
+    ));
+    math.steps
+        .push(step("Mean", format!("{} ÷ {}", num(work.sum), work.count), mean));
+    let (false, Some((sd, _))) = (is_mean, &work.sd) else {
+        return;
+    };
+    let variance = work.squares / (work.count - 1) as f64;
+    math.steps.push(step(
+        "Sum of the squared distances from the mean",
+        format!("(number − {})², added up", arg(mean)),
+        work.squares,
+    ));
+    math.steps.push(step(
+        "Variance",
+        format!("{} ÷ ({} − 1)", num(work.squares), work.count),
+        variance,
+    ));
+    math.steps
+        .push(step("Square root", format!("√{}", num(variance)), *sd));
+}
+
 /// The math of a column's mean or SD, from the rows' names, values in full
 /// and samples.
 pub(crate) fn summary_math(
@@ -1013,37 +1047,8 @@ pub(crate) fn summary_math(
         });
     }
     let work = explain_summary(&numbers, &definition, NumberStyle::FlowJo);
-    let mean = work.mean.as_ref().map(|(mean, _)| *mean);
-    if is_mean {
-        math.formula = "Sum of the column's numbers ÷ how many there are".into();
-    } else {
-        math.formula = "√( sum of (number − mean)² ÷ (numbers − 1) )".into();
-    }
-    if let Some(mean) = mean {
-        math.steps.push(step(
-            "Sum of the numbers",
-            format!("{} numbers", work.count),
-            work.sum,
-        ));
-        math.steps
-            .push(step("Mean", format!("{} ÷ {}", num(work.sum), work.count), mean));
-    }
+    spread_steps(&mut math, &work, is_mean);
     let shown = if is_mean { work.mean } else { work.sd };
-    if let (false, Some((sd, _)), Some(mean)) = (is_mean, &shown, mean) {
-        let variance = work.squares / (work.count - 1) as f64;
-        math.steps.push(step(
-            "Sum of the squared distances from the mean",
-            format!("(number − {})², added up", arg(mean)),
-            work.squares,
-        ));
-        math.steps.push(step(
-            "Variance",
-            format!("{} ÷ ({} − 1)", num(work.squares), work.count),
-            variance,
-        ));
-        math.steps
-            .push(step("Square root", format!("√{}", num(variance)), *sd));
-    }
     match shown {
         Some((value, cell)) => {
             math.result = Some(num(value));
@@ -1068,7 +1073,7 @@ pub(crate) fn round_for_table(math: &mut Math, column: &crate::tables::ColumnRec
     rounded(math, cell.text());
 }
 
-fn rounded(math: &mut Math, cell: &str) {
+pub(crate) fn rounded(math: &mut Math, cell: &str) {
     let Some(full) = math.result.clone() else { return };
     if cell != full {
         math.steps.push(MathStep {

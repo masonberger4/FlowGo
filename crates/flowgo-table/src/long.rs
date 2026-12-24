@@ -15,7 +15,7 @@
 //! Use it with [`crate::NumberStyle::Full`] and no summary rows: Mean and
 //! SD rows are not samples, and Tableau computes its own.
 
-use crate::definition::{ColumnValue, TableDefinition};
+use crate::definition::{ColumnDefinition, ColumnValue, TableDefinition};
 use crate::error::TableError;
 use crate::format::Cell;
 use crate::sink::TableSink;
@@ -44,39 +44,12 @@ impl<K: TableSink> LongSink<K> {
         let mut parts = Vec::new();
         let mut header = vec![Cell::Text("Sample".into())];
         for column in definition.visible() {
-            let label = column.label();
             match &column.value {
                 ColumnValue::Keyword(_) => {
-                    header.push(Cell::Text(label));
+                    header.push(Cell::Text(column.label()));
                     parts.push(Part::Attribute);
                 }
-                ColumnValue::Statistic {
-                    population,
-                    statistic,
-                    parameter,
-                } => {
-                    let path = population.trim_matches('/');
-                    let name = path.rsplit('/').next().unwrap_or_default();
-                    let (name, path) = if path.is_empty() {
-                        ("All events", "")
-                    } else {
-                        (name, path)
-                    };
-                    parts.push(Part::Measure([
-                        text(name),
-                        text(path),
-                        Cell::Text(statistic.flowjo_name()),
-                        parameter.as_deref().map_or(Cell::Empty, text),
-                        Cell::Text(label),
-                    ]));
-                }
-                ColumnValue::Formula(_) => parts.push(Part::Measure([
-                    Cell::Empty,
-                    Cell::Empty,
-                    text("Formula"),
-                    Cell::Empty,
-                    Cell::Text(label),
-                ])),
+                _ => parts.extend(measure_cells(column).map(Part::Measure)),
             }
         }
         for name in [
@@ -112,13 +85,39 @@ impl<K: TableSink> LongSink<K> {
     }
 }
 
+/// What a statistic or formula column is about, as the long layout has it:
+/// population, its path, statistic, parameter and the column's header.
+/// Nothing for a keyword column.
+pub fn measure_cells(column: &ColumnDefinition) -> Option<[Cell; 5]> {
+    let label = Cell::Text(column.label());
+    match &column.value {
+        ColumnValue::Keyword(_) => None,
+        ColumnValue::Statistic {
+            population,
+            statistic,
+            parameter,
+        } => {
+            let path = population.trim_matches('/');
+            let name = path.rsplit('/').next().filter(|name| !name.is_empty());
+            Some([
+                text(name.unwrap_or("All events")),
+                text(path),
+                Cell::Text(statistic.flowjo_name()),
+                parameter.as_deref().map_or(Cell::Empty, text),
+                label,
+            ])
+        }
+        ColumnValue::Formula(_) => Some([Cell::Empty, Cell::Empty, text("Formula"), Cell::Empty, label]),
+    }
+}
+
 fn text(value: &str) -> Cell {
     Cell::Text(value.to_owned())
 }
 
 /// Tableau needs each field's name once: a repeated header gets " (2)",
 /// " (3)" and so on.
-fn unique_headers(header: &mut [Cell]) {
+pub fn unique_headers(header: &mut [Cell]) {
     let mut seen: Vec<String> = Vec::new();
     for cell in header.iter_mut() {
         let base = cell.text().to_owned();
@@ -193,7 +192,7 @@ impl<K: TableSink> TableSink for LongSink<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::definition::{ColumnDefinition, StatisticKind};
+    use crate::definition::StatisticKind;
     use crate::engine::{TableOptions, TableRun, Value};
     use crate::format::NumberStyle;
     use crate::sink::MemoryTable;

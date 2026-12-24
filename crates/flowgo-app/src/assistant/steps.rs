@@ -5,6 +5,8 @@
 //! columns of the table, what counts as worth a look), so the same plate
 //! gives the same answer whichever model calls the tool.
 
+use std::collections::BTreeSet;
+
 use flowgo_comp::autofluor::{AF_INDEX_OUTPUT, AF_OUTPUT};
 use flowgo_comp::{Output, is_autofluorescence};
 use serde_json::{Map, Value, json};
@@ -12,6 +14,8 @@ use serde_json::{Map, Value, json};
 use super::plates::{ROOM, fitting, page, pick, picks, shortened};
 use crate::auto::{AutoStepSpec, AutoTightness, ParameterRow, usual_steps};
 use crate::comp::MatrixArgs;
+use crate::conditions::{self, Conditions};
+use crate::platemap::label_names;
 use crate::tables::{ColumnRecord, ColumnSpec, CreateTable, TablePreview};
 use crate::{AppError, SampleRow, Session};
 
@@ -188,6 +192,80 @@ fn innermost(path: &[String], all: &[Vec<String>]) -> bool {
         .any(|other| other.len() > path.len() && other.starts_with(path))
 }
 
+/// The conditions `results_table` is asked to put the samples into. A name
+/// or a control that no sample holds is refused, with those there are.
+fn conditions(
+    rows: &[SampleRow],
+    arguments: &mut Map<String, Value>,
+) -> Result<Option<Conditions>, AppError> {
+    let mut take = |key: &str| arguments.remove(key).filter(|value| !value.is_null());
+    let by = take("by");
+    let mut compare = Map::new();
+    for (key, name) in [
+        ("control_column", "column"),
+        ("control", "control"),
+        ("controls", "controls"),
+        ("within", "within"),
+        ("compare_as", "as"),
+    ] {
+        compare.extend(take(key).map(|value| (name.to_owned(), value)));
+    }
+    let Some(by) = by else {
+        return if compare.is_empty() {
+            Ok(None)
+        } else {
+            Err(AppError::invalid(
+                "Conditions are compared with a control, so say in by which plate-map columns make a condition.",
+            ))
+        };
+    };
+    if !compare.is_empty() && !(compare.contains_key("column") && compare.contains_key("control")) {
+        return Err(AppError::invalid(
+            "A comparison needs both control_column and control, the value that marks the control.",
+        ));
+    }
+    let mut asked = json!({ "by": by });
+    if !compare.is_empty() {
+        asked["compare"] = Value::Object(compare);
+    }
+    let Some(conditions) = conditions::checked(serde_json::from_value(asked)?)? else {
+        return Ok(None);
+    };
+    let held = label_names(rows.iter().flat_map(|row| row.labels.keys()));
+    let lower = |name: &String| name.to_lowercase();
+    for name in &conditions.by {
+        if !held.iter().any(|other| lower(other) == lower(name)) {
+            return Err(AppError::invalid(if held.is_empty() {
+                "The samples hold nothing yet, so there are no conditions. Set a plate map first with apply_plate_map.".to_owned()
+            } else {
+                format!(
+                    "No sample holds a {name}. What a plate map says of them: {}.",
+                    held.join(", ")
+                )
+            }));
+        }
+    }
+    if let Some(compare) = &conditions.compare {
+        let values: BTreeSet<&str> = rows
+            .iter()
+            .flat_map(|row| &row.labels)
+            .filter(|(name, _)| lower(name) == lower(&compare.column))
+            .map(|(_, value)| value.trim())
+            .collect();
+        for control in std::iter::once(&compare.control).chain(compare.controls.values().flatten()) {
+            if !values.contains(control.as_str()) {
+                let some: Vec<&str> = values.iter().copied().take(30).collect();
+                return Err(AppError::invalid(format!(
+                    "No sample has {control} as its {}. The values are: {}.",
+                    compare.column,
+                    some.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(Some(conditions))
+}
+
 /// `results_table`: the columns a plate's results usually have, for the
 /// populations and stains the picked samples hold.
 pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
@@ -205,6 +283,8 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
             "stat is median, geometric_mean or mean. For other columns use create_table.",
         ));
     }
+
+    let conditions = conditions(&rows, &mut arguments)?;
 
     let mut populations: Vec<Vec<String>> = Vec::new();
     let mut ungated = 0;
@@ -269,14 +349,11 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
         rename: None,
         hidden: false,
     };
-    let held = crate::platemap::label_names(rows.iter().flat_map(|row| row.labels.keys()));
+    let held = label_names(rows.iter().flat_map(|row| row.labels.keys()));
     let mut columns: Vec<ColumnRecord> = held
         .iter()
-        .map(|name| ColumnRecord {
-            value: ColumnSpec::Keyword { name: name.clone() },
-            rename: None,
-            hidden: false,
-        })
+        .filter(|_| conditions.is_none())
+        .map(|name| ColumnRecord::keyword(name))
         .collect();
     for path in &populations {
         columns.push(column(path, "count", None));
@@ -295,13 +372,18 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
         columns.truncate(MAX_COLUMNS);
     }
     let made = columns.len();
-    let report = session.create_table(CreateTable { name, columns })?;
+    let report = session.create_table(CreateTable {
+        name,
+        columns,
+        conditions: conditions.clone(),
+    })?;
     Ok(json!({
         "done": report.done,
         "label": report.label,
         "table": report.ids.first(),
         "columns": made,
         "plate_map": held,
+        "one_row_per": conditions.as_ref().map_or_else(|| json!("sample"), |conditions| json!(conditions)),
         "populations": populations.iter().map(|path| path.join("/")).collect::<Vec<_>>(),
         "stat": stat,
         "stains": stains
@@ -318,8 +400,11 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
 
 /// `preview_table`: one page of a table's rows. The Mean and SD rows stand
 /// apart and always cover the whole table, so every page is computed from
-/// all of it.
+/// all of it. A table by condition has one row per condition instead.
 pub fn table_page(preview: TablePreview, arguments: &Map<String, Value>) -> Value {
+    if !preview.places.is_empty() {
+        return condition_page(preview, arguments);
+    }
     let (rows, summary): (Vec<_>, Vec<_>) = preview.rows.into_iter().partition(|row| row.sample.is_some());
     let total = rows.len();
     let (rows, offset) = page(rows, arguments, TABLE_PAGE);
@@ -329,7 +414,9 @@ pub fn table_page(preview: TablePreview, arguments: &Map<String, Value>) -> Valu
         .map(|row| json!({ "label": row.label, "cells": row.cells }))
         .collect();
     let headers = json!(preview.headers);
-    let taken = headers.to_string().len() + json!(summary).to_string().len();
+    let taken = headers.to_string().len()
+        + json!(summary).to_string().len()
+        + json!(preview.problems).to_string().len();
     fitting(&mut rows, ROOM.saturating_sub(taken));
     let end = offset + rows.len();
     let mut reply = json!({
@@ -344,6 +431,31 @@ pub fn table_page(preview: TablePreview, arguments: &Map<String, Value>) -> Valu
     if preview.cut {
         reply["note"] = json!(format!(
             "Only the first {total} samples can be read here, and the summary covers only those. export_table writes them all."
+        ));
+    }
+    reply
+}
+
+fn condition_page(preview: TablePreview, arguments: &Map<String, Value>) -> Value {
+    let total = preview.rows.len();
+    let (rows, offset) = page(preview.rows, arguments, TABLE_PAGE);
+    let mut rows: Vec<Value> = rows.iter().map(|row| json!(row.cells)).collect();
+    let headers = json!(preview.headers);
+    let taken = headers.to_string().len() + json!(preview.problems).to_string().len();
+    fitting(&mut rows, ROOM.saturating_sub(taken));
+    let end = offset + rows.len();
+    let mut reply = json!({
+        "samples": preview.samples,
+        "conditions": total,
+        "offset": offset,
+        "next_offset": (end < total).then_some(end),
+        "headers": headers,
+        "rows": rows,
+        "problems": preview.problems,
+    });
+    if preview.cut {
+        reply["note"] = json!(format!(
+            "Only the first {total} conditions can be read here. export_table writes them all."
         ));
     }
     reply
@@ -698,16 +810,19 @@ mod tests {
                     sample: Some(at as u64),
                     label: format!("Sample {at}"),
                     cells: cells(at),
+                    holds: None,
                 })
                 .chain(["Mean", "SD"].map(|label| PreviewRow {
                     sample: None,
                     label: label.to_owned(),
                     cells: cells(1),
+                    holds: None,
                 }))
                 .collect(),
             samples: 96,
             cut: false,
             problems: Vec::new(),
+            places: Vec::new(),
         };
         let (mut seen, mut offset, mut pages) = (Vec::new(), json!(0), 0);
         while !offset.is_null() {

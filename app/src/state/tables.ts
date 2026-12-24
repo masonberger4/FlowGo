@@ -7,6 +7,7 @@
 
 import { useSyncExternalStore } from "react";
 import type { PopulationRow, ScaleRow, TreeReply, WorkspaceState } from "../engine/types";
+import type { Conditions, Place } from "./conditions";
 import { stainedMarkers } from "./markers";
 import type { Store } from "./store";
 
@@ -31,6 +32,8 @@ export interface TableRecord {
   v?: number;
   name: string;
   columns: ColumnRecord[];
+  /** How the samples are put together, for one row per condition. */
+  conditions?: Conditions;
 }
 
 /** One row of `tables.list`. */
@@ -52,6 +55,8 @@ export interface PreviewRow {
   sample: number | null;
   label: string;
   cells: string[];
+  /** What the row's wells hold, for a table by condition. */
+  holds?: (string | null)[];
 }
 
 export interface TablePreview {
@@ -60,6 +65,8 @@ export interface TablePreview {
   samples: number;
   cut: boolean;
   problems: string[];
+  /** What each header's column holds, for a table by condition. */
+  places?: Place[];
 }
 
 interface TableExported {
@@ -316,6 +323,10 @@ export class TablesStore {
       columns: table.columns.map((column, i) => (i === at ? ({ ...column, ...patch } as ColumnRecord) : column)),
     }));
 
+  /** Puts the samples together into conditions, or gives each its own row again. */
+  setConditions = (conditions: Conditions | undefined, label: string): Promise<void> =>
+    this.change(label, ({ conditions: _old, ...table }) => (conditions === undefined ? table : { ...table, conditions }));
+
   setMath = (math: boolean): void => this.set({ math });
 
   /** Asks where to save, and writes the table there as Excel or CSV. The math needs Excel, for its own sheet. */
@@ -331,8 +342,10 @@ export class TablesStore {
     if (path === null) return;
     await this.main.perform(`Exporting ${table.name}`, async () => {
       const report = await this.main.host.call<TableExported>("tables.export", { id: table.id, group, path, math });
-      const rows = report.rows === 1 ? "1 sample" : `${report.rows.toLocaleString("en-US")} samples`;
-      const sheet = math ? " The math is on the sheet Math." : "";
+      const what = table.conditions === undefined ? "sample" : "condition";
+      const rows = report.rows === 1 ? `1 ${what}` : `${report.rows.toLocaleString("en-US")} ${what}s`;
+      const wells = what === "condition" && /\.xlsx$/i.test(path) ? " The wells behind them are on the sheet Wells." : "";
+      const sheet = math ? `${wells} The math is on the sheet Math.` : wells;
       this.main.toast("info", `Exported ${table.name}: ${rows}, ${report.columns} columns.${sheet}`, [report.path, ...report.problems]);
     });
   }

@@ -17,4 +17,4 @@
 - Checked on 272 A8 wells of four plates against their own table (private, December 2026): every value right, also after a trip through the list to fill in; 0.1 s in a debug build.
 
 ## Not built
-- Results and overlays by condition; several sheets in one go; layouts of one column; coloring the heat map by a plate-map column; reading a map back from a FlowJo workspace (app-keywords.md). propose_controls does not look at a plate map's stains. How FlowJo's own plate and annotation tools compare is unverified.
+- Overlays by condition (results by condition: app-conditions.md); several sheets in one go; layouts of one column; coloring the heat map by a plate-map column; reading a map back from a FlowJo workspace (app-keywords.md). propose_controls does not look at a plate map's stains. How FlowJo's own plate and annotation tools compare is unverified.

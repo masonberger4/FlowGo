@@ -302,7 +302,8 @@ impl TablesNow<'_> {
             claimed.insert(at);
             match record {
                 None => removed.push(at),
-                Some(record) if *record == link.record => {}
+                // How FlowGo puts the samples together is not in the file.
+                Some(record) if record.name == link.record.name && record.columns == link.record.columns => {}
                 Some(record) => {
                     if record.name != link.name {
                         renamed.push((link.name.clone(), record.name.clone()));

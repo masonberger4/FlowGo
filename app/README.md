@@ -270,6 +270,13 @@ Not built yet: rules on keywords the sample list does not keep, and editing a gr
 - The preview shows what every sample would get, and says what is unclear. Nothing is set before "Apply", which is one step of undo.
 - The values show in the sample list, under the name, and on hover in All wells and the heat map. The filter finds them, and so do groups, table columns and Save for FlowJo.
 
+### Results by condition
+
+In the table editor, "One row per" turns a table from one row per sample into one per condition: each combination of the plate-map columns that are ticked, with the mean, SD and number of wells (n) of every statistic (`src/ui/tables/ConditionsForm.tsx`, `src/state/conditions.ts`).
+
+- "Compare by" and "Control" set each condition against a control, as a ratio or a difference. "Control with the same" says what the two have in common, such as the cell line, and "Another control for some" gives a stain its own isotype, or none.
+- A click on a number opens its math, down to the wells. An Excel export has a sheet with the wells; the Tableau export has a row per condition and statistic.
+
 ## Layouts
 
 The layouts screen (`src/ui/layouts/`, state in `src/state/layouts.ts`; the engine's side is `crates/flowgo-app/src/layout.rs` and `crates/flowgo-layout`) opens from the top bar's Layouts button. Left: the list of layouts, with new, rename and remove. Middle: the page, which is the engine's own picture (`layouts.render`), so what is on screen is what Export PNG writes; a box over each item picks it, drags it and resizes it by its corners. Right: the picked plot's parameters, histogram height, legend, gates (the gates drawn out of the population shown, with the gating tree's percentages), place and size, and its layers (sample, population, colour, legend text, order), or the picked text's words, letter size, colour, the line around its box, place and box. Add text puts a text box on the page, drawn as FlowJo draws one: the words start 8 points inside the box and do not wrap, the box grows to fit them and cannot be made smaller than they need, and it has a black line around it that the settings can recolour or take away. Enter in the words field starts a new line (Ctrl+Enter or leaving the field stores it). A new plot starts as a histogram overlay of the samples selected in the sample list. Export PNG asks for a path and writes at 72, 150, 300 or 600 dpi. Every change is one `layouts.update` and one step of undo.

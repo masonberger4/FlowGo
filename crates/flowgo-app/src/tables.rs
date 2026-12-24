@@ -33,6 +33,7 @@ use flowgo_table::{
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Sampled, StatArgs};
+use crate::conditions::{self, Conditions, Place};
 use crate::error::AppError;
 use crate::gating::StatSpec;
 use crate::plate::{well_of_name, well_position};
@@ -83,6 +84,10 @@ pub struct TableRecord {
     /// The columns, left to right.
     #[serde(default)]
     pub columns: Vec<ColumnRecord>,
+    /// How the samples are put together, for a table with one row per
+    /// condition. Without it, one row per sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<Conditions>,
 }
 
 /// One column of a table.
@@ -214,6 +219,17 @@ impl ColumnSpec {
 }
 
 impl ColumnRecord {
+    /// A column that shows a keyword.
+    pub(crate) fn keyword(name: &str) -> ColumnRecord {
+        ColumnRecord {
+            value: ColumnSpec::Keyword {
+                name: name.to_owned(),
+            },
+            rename: None,
+            hidden: false,
+        }
+    }
+
     /// The column as the table engine needs it, for its header and the way
     /// its numbers are written.
     pub(crate) fn definition(&self) -> ColumnDefinition {
@@ -273,6 +289,7 @@ impl TableRecord {
                 .iter()
                 .map(ColumnRecord::from_definition)
                 .collect(),
+            conditions: None,
         }
     }
 }
@@ -299,6 +316,7 @@ fn too_long(text: &str) -> bool {
 /// A table ready to store: its names trimmed, and checked.
 fn checked(mut record: TableRecord) -> Result<TableRecord, AppError> {
     record.v = 1;
+    record.conditions = conditions::checked(record.conditions.take())?;
     record.name = record.name.trim().to_owned();
     if record.name.is_empty() {
         return Err(AppError::invalid("A table needs a name."));
@@ -435,6 +453,9 @@ pub struct CreateTable {
     /// Its columns, if it starts with some.
     #[serde(default)]
     pub columns: Vec<ColumnRecord>,
+    /// How its samples are put together, for one row per condition.
+    #[serde(default)]
+    pub conditions: Option<Conditions>,
 }
 
 /// The arguments of `tables.update`.
@@ -495,6 +516,9 @@ pub struct PreviewRow {
     /// One cell per visible column, as the export writes it. Empty where
     /// the sample has nothing for the column.
     pub cells: Vec<String>,
+    /// What the row's wells hold, for a table by condition.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holds: Option<Vec<Option<String>>>,
 }
 
 /// What `tables.preview` answers.
@@ -510,6 +534,9 @@ pub struct TablePreview {
     pub cut: bool,
     /// Why cells are empty, one line each.
     pub problems: Vec<String>,
+    /// What each header's column holds, for a table by condition.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<Place>,
 }
 
 /// What `tables.export` answers.
@@ -517,7 +544,7 @@ pub struct TablePreview {
 pub struct TableExported {
     /// The file written.
     pub path: PathBuf,
-    /// Sample rows written.
+    /// Rows written: samples, or conditions for a table by condition.
     pub rows: u64,
     /// Columns written, besides the row labels.
     pub columns: usize,
@@ -590,7 +617,7 @@ pub(crate) fn table_error(error: TableError) -> AppError {
 
 /// Where an export goes and in which format.
 #[derive(PartialEq)]
-enum Format {
+pub(crate) enum Format {
     Xlsx,
     Csv,
 }
@@ -618,7 +645,7 @@ pub(crate) struct Problems {
 }
 
 impl Problems {
-    fn add(&mut self, line: String) {
+    pub(crate) fn add(&mut self, line: String) {
         if self.lines.contains(&line) {
             return;
         }
@@ -629,7 +656,7 @@ impl Problems {
         }
     }
 
-    fn finish(mut self) -> Vec<String> {
+    pub(crate) fn finish(mut self) -> Vec<String> {
         if self.more > 0 {
             self.lines.push(format!("and {} more", self.more));
         }
@@ -746,6 +773,7 @@ impl Session {
             v: 1,
             name,
             columns: arguments.columns,
+            conditions: arguments.conditions,
         })?;
         let label = format!("Create table {}", record.name);
         let step = run(open, |file| {
@@ -795,7 +823,10 @@ impl Session {
     }
 
     /// The table and the samples that are its rows.
-    fn table_and_samples(&self, arguments: &RunTable) -> Result<(TableRecord, Vec<u64>), AppError> {
+    pub(crate) fn table_and_samples(
+        &self,
+        arguments: &RunTable,
+    ) -> Result<(TableRecord, Vec<u64>), AppError> {
         let table = {
             let guard = self.lock();
             let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
@@ -902,6 +933,9 @@ impl Session {
     /// Computes a table over a group's samples, for the editor's preview.
     pub fn preview_table(&self, arguments: &RunTable) -> Result<TablePreview, AppError> {
         let (table, samples) = self.table_and_samples(arguments)?;
+        if table.conditions.is_some() {
+            return self.preview_conditions(&table, &samples);
+        }
         let definition = table.definition();
         let options = TableOptions {
             summary_rows: arguments.summary_rows.unwrap_or(true),
@@ -932,6 +966,7 @@ impl Session {
                 sample: samples[..shown].get(at).copied(),
                 label: row.first().map(text).unwrap_or_default(),
                 cells: row.iter().skip(1).map(text).collect(),
+                holds: None,
             })
             .collect();
         Ok(TablePreview {
@@ -940,6 +975,7 @@ impl Session {
             samples: samples.len(),
             cut: shown < samples.len(),
             problems: problems.finish(),
+            places: Vec::new(),
         })
     }
 
@@ -974,6 +1010,17 @@ impl Session {
             return Err(AppError::invalid(
                 "The math is a second sheet of an Excel file in FlowJo's layout, so it needs a path ending in .xlsx.",
             ));
+        }
+        if table.conditions.is_some() {
+            let mut problems = Problems::default();
+            let (rows, columns) =
+                self.export_conditions(&path, &format, &table, &samples, arguments, &mut problems)?;
+            return Ok(TableExported {
+                path,
+                rows,
+                columns,
+                problems: problems.finish(),
+            });
         }
         if tableau {
             return self.export_tableau(&path, format, &mut definition, &table, &samples, visible);
@@ -1163,6 +1210,7 @@ mod tests {
                     hidden: false,
                 },
             ],
+            conditions: None,
         };
         let headers: Vec<String> = table
             .definition()
@@ -1191,6 +1239,7 @@ mod tests {
             v: 0,
             name: " T ".into(),
             columns,
+            conditions: None,
         };
         assert!(checked(table(vec![stat(&[], "median", None)])).is_err());
         assert!(checked(table(vec![stat(&[], "nonsense", None)])).is_err());

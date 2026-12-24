@@ -48,8 +48,8 @@ impl TableSink for Shared {
     }
 }
 
-/// The sheet while it is written.
-struct Sheet<'a> {
+/// The sheet `Math` while it is written.
+pub(crate) struct MathSheet<'a> {
     file: Rc<RefCell<XlsxFile>>,
     table: &'a TableRecord,
     run: &'a RunTable,
@@ -82,7 +82,34 @@ fn value(written: &str) -> Cell {
     }
 }
 
-impl Sheet<'_> {
+impl<'a> MathSheet<'a> {
+    /// Adds the sheet to a file. `first` heads the column that names the
+    /// table's rows.
+    pub(crate) fn start(
+        mut file: XlsxFile,
+        first: &'static str,
+        table: &'a TableRecord,
+        run: &'a RunTable,
+    ) -> Result<MathSheet<'a>, AppError> {
+        let mut columns = COLUMNS;
+        columns[0].0 = first;
+        file.add_sheet("Math", &columns).map_err(table_error)?;
+        Ok(MathSheet {
+            file: Rc::new(RefCell::new(file)),
+            table,
+            run,
+            hidden: false,
+            said: HashSet::new(),
+        })
+    }
+
+    /// The file, to go on with or to finish.
+    pub(crate) fn into_file(self) -> Result<XlsxFile, AppError> {
+        Rc::try_unwrap(self.file)
+            .map(RefCell::into_inner)
+            .map_err(|_| AppError::invalid("The file of the math is still being written."))
+    }
+
     fn label(&self, column: usize) -> String {
         let record = &self.table.columns[column];
         let label = record.definition().label();
@@ -145,7 +172,13 @@ impl Sheet<'_> {
     }
 
     /// The rows of one number.
-    fn number(&mut self, sample: &str, column: usize, title: &str, math: &Math) -> Result<(), AppError> {
+    pub(crate) fn number(
+        &mut self,
+        sample: &str,
+        column: usize,
+        title: &str,
+        math: &Math,
+    ) -> Result<(), AppError> {
         let label = self.label(column);
         self.line(sample, &label, "Formula", [title, &math.formula], Cell::Empty)?;
         for input in &math.inputs {
@@ -262,16 +295,11 @@ impl Session {
     ) -> Result<u64, AppError> {
         let definition = table.definition();
         let columns: Vec<&ColumnRecord> = table.columns.iter().collect();
-        let mut file = XlsxFile::create(path).map_err(table_error)?;
-        file.add_sheet("Math", &COLUMNS).map_err(table_error)?;
-        let file = Rc::new(RefCell::new(file));
-        let mut sheet = Sheet {
-            file: Rc::clone(&file),
-            table,
-            run: arguments,
-            hidden: formula_problems(&definition, problems),
-            said: HashSet::new(),
-        };
+        let file = XlsxFile::create(path).map_err(table_error)?;
+        let mut sheet = MathSheet::start(file, "Sample", table, arguments)?;
+        // Hidden columns are explained too when a formula may read them.
+        sheet.hidden = formula_problems(&definition, problems);
+        let file = Rc::clone(&sheet.file);
         let has_summary = options.summary_rows;
         let mut run = TableRun::start(&definition, options, Shared(Rc::clone(&file))).map_err(table_error)?;
         // A formula that reads another row waits for all of them.
