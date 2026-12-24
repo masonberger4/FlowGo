@@ -8,8 +8,9 @@
 //!
 //! * `comp.propose` answers, for the samples of a plate, which of them
 //!   FlowGo would take as controls and why: from a control map by well, or
-//!   else from what the samples' names say. It reads no events and stores
-//!   nothing.
+//!   else from what the samples' names say. When asked to, it looks at the
+//!   cells instead ([`flowgo_comp::suggest`]), for plates whose names say
+//!   nothing. It stores nothing.
 //! * `comp.unmix` does the whole step: it takes the controls given, those
 //!   of a control map, or else FlowGo's own proposal, builds the matrix
 //!   ([`Session::comp_run`]), and stores it and gives it to the plate's
@@ -23,20 +24,28 @@
 //! ([`flowgo_comp::quality`]).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use flowgo_comp::auto::{self, Channels};
+use flowgo_comp::autofluor::UnstainedEvents;
+use flowgo_comp::suggest::{self, Coloured, Doubt};
 use flowgo_fcs::FcsFile;
 use serde::{Deserialize, Serialize};
 
 use crate::comp::{
-    ApplyArgs, ChannelArgs, CompReport, ControlSpec, ControlUse, Method, Preview, RunArgs, Setup,
+    ApplyArgs, ChannelArgs, CompReport, ControlSpec, ControlUse, Method, Preview, RunArgs, Setup, comp_error,
 };
 use crate::error::AppError;
 use crate::session::Session;
 
 /// The most control maps that are kept.
 const MAPS_LIMIT: usize = 200;
+
+/// The most controls of one stain, and the most unstained ones, that are
+/// proposed from the cells. More add time and no better signature, and the
+/// person has to look at each.
+const STAIN_LIMIT: usize = 12;
+const PLAIN_LIMIT: usize = 24;
 
 /// One well of a control map.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +87,14 @@ pub struct ProposeArgs {
     /// The control map to go by. Without one the samples' names decide.
     #[serde(default)]
     pub map: Option<String>,
+    /// Look at the cells of the samples instead of at names or a map. Reads
+    /// a part of every file and takes some seconds.
+    #[serde(default)]
+    pub cells: bool,
+    /// With `cells`: other samples among which controls may be, such as
+    /// those of another plate of the same experiment.
+    #[serde(default)]
+    pub beside: Vec<u64>,
 }
 
 /// One control FlowGo would take.
@@ -97,7 +114,7 @@ pub struct Proposed {
 /// The reply of `comp.propose`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Proposal {
-    /// Where the proposal comes from: "map", "names" or "none".
+    /// Where the proposal comes from: "map", "names", "cells" or "none".
     pub source: &'static str,
     /// The control map that was used.
     pub map: Option<String>,
@@ -220,9 +237,63 @@ struct Member {
     id: u64,
     name: String,
     well: Option<String>,
+    plate: Option<String>,
     /// The name and the keywords that may say what the sample is.
     texts: Vec<String>,
     path: String,
+}
+
+/// The row and the column a sample stands in, each with its plate, so that
+/// neighbours have a name in common. Empty without a well.
+///
+/// Some instruments give every plate the same name, so a plate is told by
+/// the folder too, and by what stands before the well in the file's name.
+fn lines_of(member: &Member) -> Vec<String> {
+    let well = member.well.as_deref().map(well_key).unwrap_or_default();
+    let split = well.find(|c: char| c.is_ascii_digit()).unwrap_or(0);
+    if split == 0 {
+        return Vec::new();
+    }
+    let (row, column) = well.split_at(split);
+    let folder = Path::new(&member.path)
+        .parent()
+        .unwrap_or(Path::new(""))
+        .display();
+    let name = member.name.to_ascii_uppercase();
+    let before = [member.well.as_deref().unwrap_or_default().trim(), &well]
+        .iter()
+        .find_map(|well| name.find(&well.to_ascii_uppercase()))
+        .map_or("", |at| &name[..at]);
+    let plate = format!(
+        "{folder} {} {before}",
+        member.plate.as_deref().unwrap_or_default()
+    );
+    vec![format!("{plate} row {row}"), format!("{plate} column {column}")]
+}
+
+/// The cells of every sample, read on all processors. `None` for a sample
+/// that cannot be read or lacks one of `detectors`.
+fn read_cells(members: &[Member], detectors: &[String]) -> Vec<Option<UnstainedEvents>> {
+    let read = |member: &Member| {
+        let file = FcsFile::open(&member.path).ok()?;
+        auto::cells_of(&file, detectors).ok()
+    };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let part = members.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = members
+            .chunks(part)
+            .map(|part| scope.spawn(move || part.iter().map(read).collect::<Vec<_>>()))
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
 }
 
 impl Session {
@@ -335,6 +406,7 @@ impl Session {
                     id: *id,
                     name: record.name.clone(),
                     well: record.well().map(str::to_owned).filter(|well| !well.is_empty()),
+                    plate: record.plate().map(str::to_owned),
                     texts,
                     path: record.path.clone(),
                 })
@@ -343,8 +415,11 @@ impl Session {
     }
 
     /// Which of `samples` FlowGo would take as controls, and why. Reads no
-    /// events and stores nothing.
+    /// events unless asked to look at the cells, and stores nothing.
     pub fn comp_propose(&self, arguments: &ProposeArgs) -> Result<Proposal, AppError> {
+        if arguments.cells {
+            return self.propose_from_cells(arguments);
+        }
         let members = self.members(&arguments.samples)?;
         let maps: Vec<String> = self.comp_maps().into_iter().map(|map| map.name).collect();
         let mut notes = Vec::new();
@@ -449,7 +524,7 @@ impl Session {
         }
         if controls.is_empty() {
             notes.push(
-                "The samples' names do not say which are controls. Pick the control wells and say what each is for; they can then be kept as a control map for the next plate."
+                "The samples' names do not say which are controls. Pick the control wells and say what each is for, or let FlowGo look for them in the cells; they can then be kept as a control map for the next plate."
                     .to_owned(),
             );
         } else if !controls.iter().any(|c| c.control.usage == ControlUse::Stain) {
@@ -460,6 +535,177 @@ impl Session {
         }
         Ok(Proposal {
             source: if controls.is_empty() { "none" } else { "names" },
+            map: None,
+            controls,
+            notes,
+            maps,
+        })
+    }
+
+    /// The controls as the cells of the samples show them.
+    fn propose_from_cells(&self, arguments: &ProposeArgs) -> Result<Proposal, AppError> {
+        let mut ids = arguments.samples.clone();
+        ids.extend(
+            arguments
+                .beside
+                .iter()
+                .filter(|id| !arguments.samples.contains(id)),
+        );
+        let members = self.members(&ids)?;
+        let maps: Vec<String> = self.comp_maps().into_iter().map(|map| map.name).collect();
+        let (names, detectors): (Vec<String>, Vec<String>) = members
+            .iter()
+            .find_map(|member| FcsFile::open(&member.path).ok())
+            .map(|file| Channels::of(&file).detectors_of(&file))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|detector| {
+                let label = detector
+                    .fluorochrome
+                    .unwrap_or_else(|| detector.name.trim_end_matches("-A").to_owned());
+                (detector.name, label)
+            })
+            .unzip();
+        let read = read_cells(&members, &names);
+        let (looked, cells): (Vec<&Member>, Vec<UnstainedEvents>) = members
+            .iter()
+            .zip(read)
+            .filter_map(|(member, cells)| Some((member, cells?)))
+            .unzip();
+        let lines: Vec<Vec<String>> = looked.iter().map(|member| lines_of(member)).collect();
+        let found = suggest::suggest(&cells, &lines).map_err(|e| comp_error(&e))?;
+
+        let mut controls = Vec::new();
+        let mut notes = Vec::new();
+        let mut propose = |at: usize, usage: ControlUse, stain: Option<String>, why: String| {
+            controls.push(Proposed {
+                control: ControlSpec {
+                    sample: looked[at].id,
+                    usage,
+                    stain,
+                    detector: None,
+                },
+                name: looked[at].name.clone(),
+                well: looked[at].well.clone(),
+                why,
+            });
+        };
+        let step = found.plain.len().div_ceil(PLAIN_LIMIT).max(1);
+        for at in found.plain.iter().step_by(step) {
+            propose(
+                *at,
+                ControlUse::Unstained,
+                None,
+                "Its cells show none of the colors that other samples have.".to_owned(),
+            );
+        }
+        let stains: Vec<&str> = found
+            .colours
+            .iter()
+            .map(|colour| detectors[colour.detector].as_str())
+            .collect();
+        for (place, colour) in found.colours.iter().enumerate() {
+            let mut best: Vec<&Coloured> = colour.controls();
+            let fit = best.len();
+            best.sort_by(|a, b| b.light.total_cmp(&a.light));
+            best.truncate(STAIN_LIMIT);
+            best.sort_by_key(|one| one.sample);
+            // Two colours can be brightest in one detector.
+            let twin = stains[..place]
+                .iter()
+                .filter(|name| **name == stains[place])
+                .count();
+            let stain = if twin == 0 {
+                stains[place].to_owned()
+            } else {
+                format!("{} ({})", stains[place], twin + 1)
+            };
+            for one in &best {
+                let mut why = format!(
+                    "{}% of its cells show light that is brightest in {}.",
+                    (one.share * 100.0).round(),
+                    names[colour.detector]
+                );
+                if !one.also.is_empty() {
+                    let also: Vec<&str> = one.also.iter().map(|other| stains[*other]).collect();
+                    why.push_str(&format!(
+                        " It also shows the light of {}, so it is unsure as a control.",
+                        also.join(" and ")
+                    ));
+                }
+                propose(one.sample, ControlUse::Stain, Some(stain.clone()), why);
+            }
+            notes.push(format!(
+                "{} of {} samples show light that is brightest in {}{}. FlowGo cannot know the stain, so it is named after the detector.",
+                colour.samples.len(),
+                looked.len(),
+                names[colour.detector],
+                if fit > best.len() {
+                    format!("; the {} in which it is strongest are proposed", best.len())
+                } else {
+                    String::new()
+                },
+            ));
+        }
+        if !found.plain.is_empty() {
+            notes.push(
+                "The samples proposed as unstained lack a color that others have. A dye that went into every well, such as a live/dead dye, cannot be seen this way, so check that they are unstained."
+                    .to_owned(),
+            );
+        }
+        let simple: Vec<&str> = found
+            .simple
+            .iter()
+            .map(|at| looked[*at].well.as_deref().unwrap_or(&looked[*at].name))
+            .collect();
+        match found.doubt {
+            Some(Doubt::FewSamples) => {
+                notes.push("Too few samples have enough cells to compare them. Pick the controls yourself.".to_owned());
+            }
+            Some(Doubt::FewDetectors) => notes.push(
+                "These samples have too few detectors to tell colors apart. Pick the controls yourself.".to_owned(),
+            ),
+            Some(Doubt::NoColour) => notes.push(
+                "Unsure: no color sets some of these samples apart from the others, so either all or none may be stained. Pick the controls yourself, or look among more samples."
+                    .to_owned(),
+            ),
+            Some(Doubt::SeveralStains) => notes.push(format!(
+                "Unsure: the samples carry several stains at once, and FlowGo cannot tell their mixtures from single stains. Pick the controls yourself.{}",
+                if simple.is_empty() || simple.len() * 2 > looked.len() {
+                    String::new()
+                } else {
+                    format!(
+                        " They should be among the samples that show one stain or none: {}.",
+                        simple.join(", ")
+                    )
+                }
+            )),
+            Some(Doubt::MixedCells) if found.colours.is_empty() => notes.push(
+                "Unsure: the cells differ from sample to sample in more ways than a few stains explain, so nothing is proposed. Pick the controls yourself."
+                    .to_owned(),
+            ),
+            Some(Doubt::MixedCells) => notes.push(
+                "Unsure which samples are unstained: the cells differ from sample to sample in more ways than their stains, so none are proposed. Pick the unstained ones yourself."
+                    .to_owned(),
+            ),
+            Some(Doubt::NoPlain) => notes.push(
+                "Unsure which samples are unstained: each shows a color. Pick the unstained ones yourself, or look among more samples."
+                    .to_owned(),
+            ),
+            None => {}
+        }
+        let unread = members.len() - looked.len();
+        if unread + found.empty.len() > 0 {
+            notes.push(format!(
+                "{} left out: too few cells, or a file that cannot be read or has other detectors.",
+                match unread + found.empty.len() {
+                    1 => "1 sample was".to_owned(),
+                    n => format!("{n} samples were"),
+                }
+            ));
+        }
+        Ok(Proposal {
+            source: if controls.is_empty() { "none" } else { "cells" },
             map: None,
             controls,
             notes,
@@ -500,6 +746,9 @@ impl Session {
             let proposal = self.comp_propose(&ProposeArgs {
                 samples: arguments.samples.clone(),
                 map: named_map.map(str::to_owned),
+                // What the cells show is for a person to confirm first.
+                cells: false,
+                beside: Vec::new(),
             })?;
             notes.extend(proposal.notes);
             for proposed in proposal.controls {

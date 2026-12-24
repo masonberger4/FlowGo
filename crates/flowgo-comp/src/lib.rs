@@ -90,6 +90,7 @@ mod linalg;
 mod mask;
 mod matrix;
 pub mod quality;
+pub mod suggest;
 mod unmix;
 mod work;
 

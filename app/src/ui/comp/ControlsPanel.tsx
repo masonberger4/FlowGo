@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ChannelReply, ControlRow, ControlUse, SampleRow } from "../../engine/types";
-import { type CompState, type CompStore, type ControlDraft, notReady } from "../../state/comp";
+import { type CompState, type CompStore, type ControlDraft, notReady, otherwiseNamed } from "../../state/comp";
 import { useAppState } from "../../state/store";
 import { CheckIcon, CloseIcon, PlusIcon, WarningIcon } from "../icons";
 import { MapSaver, PlatePanel } from "./PlatePanel";
@@ -44,12 +44,15 @@ function Control({
   sample,
   row,
   channels,
+  others,
   comp,
 }: {
   draft: ControlDraft;
   sample: SampleRow | undefined;
   row: ControlRow | undefined;
   channels: ChannelReply | null;
+  /** How many controls of the same color have another stain name. */
+  others: number;
   comp: CompStore;
 }) {
   const name = sample?.name ?? `Sample ${draft.sample}`;
@@ -108,6 +111,11 @@ function Control({
             </>
           )}
         </div>
+        {others > 0 && (
+          <button type="button" className="link" onClick={() => comp.nameColor(draft)}>
+            Name the other {others === 1 ? "control" : `${others} controls`} of this color {draft.stain.trim()} too
+          </button>
+        )}
         {row !== undefined && <ControlResult row={row} channels={channels} />}
         {row === undefined && draft.why !== undefined && <p className="comp-control-why">{draft.why}</p>}
       </div>
@@ -154,6 +162,7 @@ export function ControlsPanel({ comp, state }: { comp: CompStore; state: CompSta
                 sample={samples.find((sample) => sample.id === draft.sample)}
                 row={rows.find((row) => row.sample === draft.sample)}
                 channels={channels}
+                others={otherwiseNamed(controls, draft).length}
                 comp={comp}
               />
             ))}
