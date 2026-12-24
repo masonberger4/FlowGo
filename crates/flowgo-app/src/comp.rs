@@ -27,6 +27,7 @@ use flowgo_cache::SourceId;
 use flowgo_comp::auto::{self, Analysis, AutoOptions, Channels, Control, Detector, Outcome, Role};
 use flowgo_comp::autofluor::{AfModel, AfOptions, UnstainedEvents};
 use flowgo_comp::controls::BuildOptions;
+use flowgo_comp::quality::{self, Grade, PoolOptions, Pooled};
 use flowgo_comp::{CompError, Output, SpilloverMatrix};
 use flowgo_fcs::FcsFile;
 use flowgo_journal::{Command, CommandError, Edit, Step};
@@ -161,6 +162,15 @@ pub struct ControlRow {
     pub signal: Option<Vec<f64>>,
     /// Why it could not be used, as a sentence.
     pub problem: Option<String>,
+    /// For a stained control, how far it can be trusted on its own: "good",
+    /// "weak" or "poor".
+    pub grade: Option<String>,
+    /// For a stained control, whether it went into its stain's signature.
+    /// Of several controls of one stain only the best that agree are used.
+    pub used: Option<bool>,
+    /// For a stained control, how alike its signature is to the one its
+    /// stain got (1 is the same shape).
+    pub agreement: Option<f64>,
     /// What the person should know about it, as sentences.
     pub notices: Vec<String>,
 }
@@ -280,6 +290,74 @@ pub struct Preview {
     pub problem: Option<String>,
     /// What else the person should know, as sentences.
     pub notes: Vec<String>,
+    /// How far the matrix can be trusted, when one was built.
+    pub quality: Option<Quality>,
+}
+
+/// One stain of a matrix and how far its signature can be trusted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StainRow {
+    /// The stain's name.
+    pub stain: String,
+    /// The detector that measures it.
+    pub detector: String,
+    /// "good", "weak" or "poor".
+    pub grade: String,
+    /// The stain index of its best control: how much brighter the stained
+    /// events are than the unstained ones, over twice the unstained spread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stain_index: Option<f64>,
+    /// The stained events behind the signature.
+    pub stained: u64,
+    /// How many controls carried the stain.
+    pub controls: usize,
+    /// The samples whose events went into the signature.
+    pub used: Vec<u64>,
+    /// The one among them with the highest stain index.
+    pub best: u64,
+    /// The lowest agreement among the controls used, when there were
+    /// several (1 is the same shape).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreement: Option<f64>,
+    /// What is doubtful about the signature, as sentences.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+    /// The row of the matrix most like this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nearest: Option<String>,
+    /// How alike the two are (1 is the same shape).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similarity: Option<f64>,
+    /// How much wider the other rows make this stain's results than they
+    /// would be with this stain alone (1 is no wider).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread_factor: Option<f64>,
+    /// Where the unstained controls land in this stain after unmixing:
+    /// their median, which is near zero when the matrix takes
+    /// autofluorescence out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_median: Option<f64>,
+    /// And their robust standard deviation, the stain's noise floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_spread: Option<f64>,
+}
+
+/// How far a matrix can be trusted: kept with the matrix.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Quality {
+    /// The grade of the weakest stain: "good", "weak" or "poor".
+    pub grade: String,
+    /// One row per stain, in the matrix's order.
+    pub stains: Vec<StainRow>,
+    /// The unstained events the background figures were taken from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unstained_events: Option<u64>,
+    /// The autofluorescence rows of the matrix.
+    #[serde(default)]
+    pub autofluorescence_rows: usize,
+    /// The share of the unstained controls' light those rows explain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autofluorescence_explained: Option<f64>,
 }
 
 /// The arguments of `comp.apply`.
@@ -298,7 +376,7 @@ pub struct ApplyArgs {
 
 /// What a matrix was made from: kept with the matrix so that the screen can
 /// show it and start again from it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Setup {
     /// The controls and their uses.
     #[serde(default)]
@@ -306,6 +384,10 @@ pub struct Setup {
     /// Whether autofluorescence was looked for.
     #[serde(default)]
     pub autofluorescence: bool,
+    /// How far the matrix could be trusted when it was built, as `comp.run`
+    /// said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<Quality>,
 }
 
 /// The arguments of `comp.assign`.
@@ -479,7 +561,7 @@ fn detector_rows(detectors: &[Detector]) -> Vec<DetectorRow> {
 }
 
 /// The rows of the preview, one per control.
-fn control_rows(picked: &[Picked], analysis: &Analysis) -> Vec<ControlRow> {
+fn control_rows(picked: &[Picked], analysis: &Analysis, pooled: &Pooled) -> Vec<ControlRow> {
     picked
         .iter()
         .zip(&analysis.controls)
@@ -499,6 +581,9 @@ fn control_rows(picked: &[Picked], analysis: &Analysis) -> Vec<ControlRow> {
                 separation: None,
                 signal: None,
                 problem: None,
+                grade: None,
+                used: None,
+                agreement: None,
                 notices: report.notices.iter().map(|n| sentence(&n.to_string())).collect(),
             };
             match &report.outcome {
@@ -522,6 +607,21 @@ fn control_rows(picked: &[Picked], analysis: &Analysis) -> Vec<ControlRow> {
                     );
                 }
                 Outcome::Failed(problem) => row.problem = Some(sentence(&problem.to_string())),
+            }
+            if let Some(found) = pooled.control(at) {
+                row.grade = Some(found.grade.to_string());
+                row.used = Some(found.used);
+                row.agreement = found.agreement.is_finite().then_some(found.agreement);
+                // The grade already says dim or few events; the notices of
+                // the control say the same. Only what the comparison with
+                // the stain's other controls found is new.
+                row.notices.extend(
+                    found
+                        .reasons
+                        .iter()
+                        .filter(|reason| matches!(reason, quality::Reason::Differs(_)))
+                        .map(|reason| sentence(&reason.to_string())),
+                );
             }
             row
         })
@@ -661,27 +761,130 @@ fn samples_of(open: &Open, matrix: MatrixId) -> Vec<u64> {
     samples
 }
 
-/// A note for every stain that more than one control carries. The engine
-/// makes a row of the matrix for each control, so two controls of one stain
-/// split its light between them and neither result can be trusted.
-fn repeated_stains(rows: &[ControlRow]) -> Vec<String> {
-    let mut stains: Vec<(String, &str, usize)> = Vec::new();
-    for stain in rows.iter().filter_map(|row| row.stain.as_deref()) {
-        let key = stain.trim().to_lowercase();
-        match stains.iter_mut().find(|(known, _, _)| *known == key) {
-            Some((_, _, count)) => *count += 1,
-            None => stains.push((key, stain, 1)),
+/// A stain's results are this much wider before the overlap with another
+/// row is worth a note.
+const WIDE: f64 = 2.0;
+
+fn rounded(value: f64, digits: i32) -> Option<f64> {
+    let scale = 10f64.powi(digits);
+    value.is_finite().then(|| (value * scale).round() / scale)
+}
+
+/// The quality of a matrix built from `pooled`: one row per stain, with
+/// what the other rows of the matrix do to it and where the unstained
+/// controls land in it.
+fn quality_of(
+    picked: &[Picked],
+    pooled: &Pooled,
+    matrix: &SpilloverMatrix,
+    background: Option<&(Vec<quality::Background>, u64)>,
+    autofluorescence: Option<&AfReport>,
+) -> Quality {
+    let rows = quality::rows(matrix);
+    let name_of = |at: usize| {
+        matrix
+            .outputs()
+            .get(at)
+            .map(|output| output.label.clone().unwrap_or_else(|| output.detector.clone()))
+    };
+    let stains: Vec<StainRow> = pooled
+        .stains
+        .iter()
+        .enumerate()
+        .map(|(at, stain)| {
+            let row = rows.get(at);
+            let nearest = row.and_then(|row| row.nearest);
+            let behind = background.and_then(|(outputs, _)| outputs.get(at));
+            StainRow {
+                stain: stain.label.clone(),
+                detector: matrix
+                    .outputs()
+                    .get(at)
+                    .map_or_else(|| pooled.detectors[stain.primary].clone(), |o| o.detector.clone()),
+                grade: stain.grade.to_string(),
+                stain_index: rounded(stain.index, 1),
+                stained: stain.stained,
+                controls: stain.controls.len(),
+                used: stain.used.iter().map(|at| picked[*at].id).collect(),
+                best: picked[stain.best].id,
+                agreement: stain.agreement.and_then(|value| rounded(value, 3)),
+                reasons: stain.reasons.iter().map(|r| sentence(&r.to_string())).collect(),
+                nearest: nearest.and_then(|(other, _)| name_of(other)),
+                similarity: nearest.and_then(|(_, alike)| rounded(alike, 3)),
+                spread_factor: row.and_then(|row| row.spread).and_then(|v| rounded(v, 2)),
+                background_median: behind.and_then(|b| rounded(b.median, 1)),
+                background_spread: behind.and_then(|b| rounded(b.spread, 1)),
+            }
+        })
+        .collect();
+    let grade = pooled
+        .stains
+        .iter()
+        .map(|stain| stain.grade)
+        .min()
+        .unwrap_or(Grade::Good);
+    Quality {
+        grade: grade.to_string(),
+        stains,
+        unstained_events: background.map(|(_, events)| *events),
+        autofluorescence_rows: autofluorescence.map_or(0, |found| found.signatures.len()),
+        autofluorescence_explained: autofluorescence
+            .and_then(|found| found.explained)
+            .and_then(|value| rounded(value, 4)),
+    }
+}
+
+/// What the person should know about the stains, as sentences: a control
+/// that is weak or poor, controls that were pooled or left out, and a stain
+/// whose row looks much like another.
+fn stain_notes(quality: &Quality) -> Vec<String> {
+    let mut notes = Vec::new();
+    for stain in &quality.stains {
+        let why = stain
+            .reasons
+            .iter()
+            .map(|reason| reason.trim_end_matches('.').to_lowercase())
+            .collect::<Vec<_>>()
+            .join("; ");
+        match stain.grade.as_str() {
+            "poor" => notes.push(format!(
+                "The control for {} is poor: {why}. Its signature may carry something other than the stain, so its results are doubtful until a brighter single-stain control is used.",
+                stain.stain
+            )),
+            "weak" => notes.push(format!(
+                "The control for {} is weak: {why}. Check its results against a brighter control when you can.",
+                stain.stain
+            )),
+            _ => {}
+        }
+        if stain.controls > 1 {
+            let left = stain.controls - stain.used.len();
+            notes.push(format!(
+                "{}: {} of {} controls went into the signature{}",
+                stain.stain,
+                stain.used.len(),
+                stain.controls,
+                if left == 0 {
+                    ".".to_owned()
+                } else {
+                    format!(
+                        "; {left} {} left out for being weaker or of another shape.",
+                        if left == 1 { "was" } else { "were" }
+                    )
+                }
+            ));
+        }
+        if let (Some(factor), Some(nearest)) = (stain.spread_factor, &stain.nearest)
+            && factor >= WIDE
+        {
+            notes.push(format!(
+                "{} looks much like {nearest} (similarity {:.2}), which makes its results {factor:.1} times as wide as they would be alone.",
+                stain.stain,
+                stain.similarity.unwrap_or(f64::NAN)
+            ));
         }
     }
-    stains
-        .into_iter()
-        .filter(|(_, _, count)| *count > 1)
-        .map(|(_, stain, count)| {
-            format!(
-                "{count} controls carry the stain {stain}. Each gets a row of its own in the matrix, which splits the stain between them. Keep one control per stain, the one with the highest stain index."
-            )
-        })
-        .collect()
+    notes
 }
 
 impl Session {
@@ -791,7 +994,8 @@ impl Session {
 
         let analysis =
             auto::analyze(&detectors, &controls, &AutoOptions::default()).map_err(|e| comp_error(&e))?;
-        let rows = control_rows(&picked, &analysis);
+        let pooled = quality::pool(&analysis, &PoolOptions::default());
+        let rows = control_rows(&picked, &analysis, &pooled);
         let mut notes = Vec::new();
 
         let mut model = None;
@@ -840,8 +1044,6 @@ impl Session {
             );
         }
 
-        notes.extend(repeated_stains(&rows));
-
         let name = text(arguments.name.as_ref()).unwrap_or_else(|| {
             match arguments.method {
                 Method::Compensation => "Compensation",
@@ -857,17 +1059,30 @@ impl Session {
         } else {
             let options = BuildOptions::default();
             match arguments.method {
-                Method::Compensation => analysis.compensation(&name, options),
+                Method::Compensation => pooled.compensation(&name, options),
                 Method::Spectral => {
                     let glow = model.as_ref().map(AfModel::rows).unwrap_or_default();
-                    analysis.spectral(&name, &glow, options)
+                    pooled.spectral(&name, &glow, options)
                 }
             }
             .map_err(|e| reason(&e))
         };
-        let (matrix, problem) = match built {
-            Ok(matrix) => (Some(MatrixSpec::of(&matrix)), None),
-            Err(problem) => (None, Some(problem)),
+        let (matrix, problem, quality) = match built {
+            Ok(matrix) => {
+                // A check that cannot be made is left out; it is no reason
+                // to withhold the matrix.
+                let background = quality::background(&matrix, &analysis, &controls).ok().flatten();
+                let quality = quality_of(
+                    &picked,
+                    &pooled,
+                    &matrix,
+                    background.as_ref(),
+                    autofluorescence.as_ref(),
+                );
+                notes.extend(stain_notes(&quality));
+                (Some(MatrixSpec::of(&matrix)), None, Some(quality))
+            }
+            Err(problem) => (None, Some(problem), None),
         };
         Ok(Preview {
             method: arguments.method,
@@ -877,6 +1092,7 @@ impl Session {
             matrix,
             problem,
             notes,
+            quality,
         })
     }
 

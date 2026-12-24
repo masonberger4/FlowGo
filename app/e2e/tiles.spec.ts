@@ -93,8 +93,11 @@ test("letters pick the gate tools, N changes the sample and ? lists the keys", a
   await expect(tool("Polygon gate")).toBeEnabled();
   const letters = { P: "Polygon gate", R: "Rectangle gate", E: "Ellipse gate", Q: "Quadrant gate", B: "Bisector gate", A: "Auto gate", S: "Select" };
   for (const [key, name] of Object.entries(letters)) {
-    await page.keyboard.press(key.toLowerCase());
-    await expect(tool(name)).toBeChecked();
+    // A key is ignored while the plot is being counted again, when the tools are off, so it is pressed until it takes.
+    await expect(async () => {
+      await page.keyboard.press(key.toLowerCase());
+      await expect(tool(name)).toBeChecked({ timeout: 500 });
+    }).toPass({ timeout: 5000 });
   }
   // The range gate is for histograms.
   await page.keyboard.press("h");

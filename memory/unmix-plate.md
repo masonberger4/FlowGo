@@ -1,0 +1,26 @@
+# Unmix a plate in one step: control grades, pooled controls, control maps (PR 91)
+
+- Engine: `flowgo_comp::quality`. `pool` grades every stained control, pools the controls of one stain (same label, case ignored) and grades the stain; `rows` gives each matrix row's nearest row and spread factor; `background` unmixes the unstained controls. `comp.run` builds from the pooled stains, so several wells of one stain make one row.
+- App: `crates/flowgo-app/src/controlmap.rs`. Commands comp.propose, comp.unmix, comp.maps, comp.map_save, comp.map_remove; tools propose_controls and unmix_plate. `comp.unmix` is one journal step (it ends in `comp_apply`).
+- Quality is stored with the matrix: `Setup.quality` under SETUP_KIND, returned by comp.get. The screen passes the preview's quality along at apply.
+- Control maps are by well and live in `<data_dir>/control-maps.json`, not in a workspace. A map covers the wells of the plate being unmixed only: a control on another plate is used but not kept in the map, and the reply says so. Wells are matched without regard to case or a leading zero.
+- comp.propose reads no events: a map by well, else names ("Unstained" and the like; a stain when the name holds exactly one of the stain names the instrument wrote for its detectors).
+
+## Choices (FlowGo's own; FlowJo publishes no grading)
+- Good: stain index at least 20 and at least 100 stained events. Poor: index under 10 or under 50 events. Weak: between.
+- Two controls agree at cosine 0.97 or more. The control with the most partners anchors the set; of the agreeing ones only those of the best grade are averaged, weighted by stained events. Poor controls are never averaged. With no two in agreement the best is used alone and the stain is at most weak.
+- The limits were set on a private single-colour plate set with dozens of wells of one stain: signatures of wells above index 20 agreed closely, those between 10 and 20 less, those under 10 not. They are not checked on a multi-colour panel or on beads.
+- Spread factor: sqrt of `inverse(M Mt)[k][k] * (M Mt)[k][k]` (variance inflation). A note is written from 2.
+- A weak or poor control does not stop the step. The notes say it in a sentence.
+
+## Lessons
+- A stain index alone does not catch a well that glows in the wrong place: one such well had a high index and few events. Agreement with the stain's other controls does.
+- A viability dye that live cells take up dimly cannot be told from the unstained control by brightness, so dye-only wells are refused as a stain. Leaving the dye out of the matrix widened the main stain several times over on dye-carrying wells of the private set, while unstained wells were fine. The background figures do not show this, because they come from unstained controls.
+
+## Not built
+- A signature for a dim stain every cell carries (from the shift of the whole population, or a regression), which the dye above needs.
+- A check on the samples themselves for light no row explains. On the private set the unexplained light peaked in the same detector in most dye-carrying wells and in no one detector among unstained wells, so a plate-level count may work.
+- A proposal from the events alone (which wells are unstained, which share a stain).
+- The screen has no button for comp.unmix or for control maps; it shows the grades and notes of comp.run.
+- Autofluorescence per cell type, saturated detectors one by one, and held-out background figures.
+- comp.unmix took about 16 s for 88 controls of 44 detectors on a 4-core cloud container (measured once, release build): the controls are read three times (analysis, autofluorescence, background).

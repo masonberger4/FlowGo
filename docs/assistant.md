@@ -16,6 +16,12 @@ All of it is then one entry on the Undo list, and one Undo takes it back. It
 can also build a compensation or unmixing matrix from control wells, see a
 whole plate's gates at once, and look at a plot to check a result.
 
+To unmix a plate in one step, tell the agent which wells are the controls
+and what each is for. Several wells may carry the same stain: FlowGo grades
+each one, uses the good ones that agree, and says plainly when a control is
+weak or poor. Ask it to keep the wells as a control map, and the next plate
+with the same layout needs only the map's name.
+
 The agent never gets events. Its tools hand out counts, statistics, names,
 ids and pictures of plots, so a local model's context stays small.
 

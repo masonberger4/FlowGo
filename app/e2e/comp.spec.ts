@@ -145,6 +145,9 @@ test("builds a matrix from picked controls and applies it as one step of undo", 
   await expect(page.locator(".comp-control").nth(1)).toContainText("PE, brightest in B2");
   await expect(page.locator(".comp-control").nth(2)).toContainText("APC, brightest in B5");
   await expect(page.locator(".comp-control").nth(3)).toContainText("Unstained, the reference for the stains");
+  // Every stain says how good its control is.
+  await expect(page.locator(".comp-stain-quality")).toHaveCount(3);
+  await expect(page.locator(".comp-stain-quality").first()).toContainText(/FITC: good control, stain index \d+/);
   // One line per stain and one for the unstained control, and the same numbers in the table.
   await expect(page.locator(".comp-line")).toHaveCount(4);
   await expect(matrixRows(page)).toHaveCount(3);

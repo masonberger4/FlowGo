@@ -45,6 +45,7 @@ pub mod assistant;
 pub mod auto;
 pub mod cellcycle;
 pub mod comp;
+pub mod controlmap;
 pub mod derived;
 pub mod embed;
 mod error;

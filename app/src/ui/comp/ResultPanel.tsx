@@ -123,6 +123,16 @@ function Preview({ comp, state }: { comp: CompStore; state: CompState }) {
           <span>{note}</span>
         </p>
       ))}
+      {(preview.quality?.stains ?? []).map((stain) => (
+        <p className="comp-stain-quality" key={stain.stain}>
+          {stain.stain}: {stain.grade} control
+          {stain.stain_index !== undefined && `, stain index ${stain.stain_index}`}
+          {stain.controls > 1 && `, ${stain.used.length} of ${stain.controls} controls used`}
+          {stain.background_spread !== undefined &&
+            `. Unstained cells land at ${Math.round(stain.background_median ?? 0).toLocaleString()} with a spread of ${Math.round(stain.background_spread).toLocaleString()}`}
+          .
+        </p>
+      ))}
       {spectra.series.length > 0 && <SpectrumChart spectra={spectra} title="Signatures of the controls" />}
       {glow !== null && (
         <p className="comp-glow-line">

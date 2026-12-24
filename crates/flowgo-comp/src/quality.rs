@@ -1,0 +1,729 @@
+//! How far the controls of a matrix can be trusted, and one signature per
+//! stain when several controls carry it.
+//!
+//! [`auto::analyze`] looks at every control on its own. A plate often has
+//! many wells with the same stain, and some of them are dim, nearly empty
+//! or glow in the wrong place. [`pool`] sorts that out:
+//!
+//! 1. every stained control gets a [`Grade`] from its stain index and the
+//!    number of stained events its signature rests on;
+//! 2. the controls of one stain (those with the same label) are compared by
+//!    the shape of their signatures, and the largest set that agrees with
+//!    one control is kept;
+//! 3. of that set the controls of the best grade are used, and their
+//!    medians are averaged with the number of stained events as weight;
+//! 4. the stain is graded by its best control, and says what is doubtful.
+//!
+//! A stain with one control comes out as [`Analysis::stains`] gives it, so
+//! nothing changes for a control set picked by hand, one control per stain.
+//!
+//! [`rows`] looks at a finished matrix: how alike each row is to its
+//! nearest neighbour and how much the fit widens each result because of
+//! the other rows. [`background`] unmixes the unstained controls and says
+//! where they land in every result: at zero when the matrix takes
+//! autofluorescence out, and how widely they scatter around it.
+//!
+//! The limits between good, weak and poor are FlowGo's own choices (see
+//! [`PoolOptions`]); FlowJo publishes no such grading.
+
+use std::fmt;
+
+use crate::auto::{self, Analysis, Control, Outcome, Stain};
+use crate::controls::{self, Autofluorescence, BuildOptions, StainControl};
+use crate::error::CompError;
+use crate::linalg;
+use crate::matrix::SpilloverMatrix;
+use crate::unmix::Unmixer;
+
+/// How far a control, or a stain's signature, can be trusted. The order is
+/// from worst to best.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Grade {
+    /// Usable only for want of a better one: the signature is likely to
+    /// carry something other than the stain.
+    Poor,
+    /// Usable, with a doubt that is named.
+    Weak,
+    /// Bright, with enough events.
+    Good,
+}
+
+impl fmt::Display for Grade {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Grade::Poor => "poor",
+            Grade::Weak => "weak",
+            Grade::Good => "good",
+        })
+    }
+}
+
+/// What is doubtful about a control or a stain.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Reason {
+    /// The stain index is this low.
+    Dim(f64),
+    /// The signature rests on this few stained events.
+    FewStained(u64),
+    /// The signature has another shape than the controls of this stain that
+    /// agree with each other; this is how alike it is to theirs (1 is the
+    /// same shape).
+    Differs(f64),
+    /// No two controls of this stain agree, so the best one was used alone.
+    NoAgreement,
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Reason::Dim(index) => write!(f, "low stain index ({index:.1})"),
+            Reason::FewStained(count) => write!(f, "only {count} stained events"),
+            Reason::Differs(alike) => write!(
+                f,
+                "its signature differs from the other controls of this stain (similarity {alike:.2})"
+            ),
+            Reason::NoAgreement => f.write_str("the controls of this stain do not agree with each other"),
+        }
+    }
+}
+
+/// The limits used by [`pool`]. They are FlowGo's choices, set where the
+/// signatures of many wells of one stain stopped agreeing on a real plate
+/// set: see the project note on automatic compensation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PoolOptions {
+    /// Two controls of one stain agree when the cosine between their
+    /// signatures is at least this. Default 0.97.
+    pub agree: f64,
+    /// A good control has at least this stain index. Default 20.
+    pub good_index: f64,
+    /// A control under this stain index is poor. Default 10.
+    pub poor_index: f64,
+    /// A good control has at least this many stained events behind its
+    /// signature. Default 100.
+    pub good_events: u64,
+    /// A control with fewer stained events than this is poor. Default 50.
+    pub poor_events: u64,
+}
+
+impl Default for PoolOptions {
+    fn default() -> Self {
+        PoolOptions {
+            agree: 0.97,
+            good_index: 20.0,
+            poor_index: 10.0,
+            good_events: 100,
+            poor_events: 50,
+        }
+    }
+}
+
+/// One stained control as [`pool`] judged it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ControlQuality {
+    /// The control, as a position in [`Analysis::controls`].
+    pub control: usize,
+    /// The stain it belongs to, as a position in [`Pooled::stains`].
+    pub stain: usize,
+    /// Its grade, judged on its own.
+    pub grade: Grade,
+    /// Its stain index.
+    pub index: f64,
+    /// The stained events its signature rests on.
+    pub stained: u64,
+    /// How alike its signature is to the stain's pooled one, as a cosine.
+    pub agreement: f64,
+    /// Whether it went into the stain's signature.
+    pub used: bool,
+    /// What is doubtful about it.
+    pub reasons: Vec<Reason>,
+}
+
+/// One stain with the signature pooled from its controls.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PooledStain {
+    /// The stain's name.
+    pub label: String,
+    /// The detector that measures it.
+    pub primary: usize,
+    /// Every control that carries the stain, as positions in
+    /// [`Analysis::controls`].
+    pub controls: Vec<usize>,
+    /// Those that went into the signature.
+    pub used: Vec<usize>,
+    /// The one among them with the highest stain index.
+    pub best: usize,
+    /// The grade of the signature.
+    pub grade: Grade,
+    /// The stain index of the best control.
+    pub index: f64,
+    /// The stained events behind the signature, over all controls used.
+    pub stained: u64,
+    /// The lowest agreement among the controls used; `None` when one
+    /// control was used.
+    pub agreement: Option<f64>,
+    /// The pooled median of the stained events in every detector.
+    pub positive: Vec<f64>,
+    /// The pooled median of the unstained events in every detector.
+    pub negative: Vec<f64>,
+    /// What is doubtful about the signature.
+    pub reasons: Vec<Reason>,
+}
+
+/// The result of [`pool`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pooled {
+    /// The detectors' names, as in the analysis.
+    pub detectors: Vec<String>,
+    /// One entry per stain, in the order their first controls were given.
+    pub stains: Vec<PooledStain>,
+    /// One entry per stained control, in the order given.
+    pub controls: Vec<ControlQuality>,
+}
+
+fn cosine(a: &[f64], b: &[f64]) -> f64 {
+    let dot: f64 = a.iter().zip(b).map(|(a, b)| a * b).sum();
+    let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let scale = norm(a) * norm(b);
+    if scale > 0.0 { dot / scale } else { 0.0 }
+}
+
+fn signature(positive: &[f64], negative: &[f64]) -> Vec<f64> {
+    positive.iter().zip(negative).map(|(p, n)| p - n).collect()
+}
+
+/// A control's grade on its own, with the reasons for anything less than
+/// good.
+fn grade_of(stain: &Stain, options: &PoolOptions) -> (Grade, Vec<Reason>) {
+    let stained = stain.positive.count();
+    let mut grade = Grade::Good;
+    let mut reasons = Vec::new();
+    if stain.separation < options.good_index {
+        grade = if stain.separation < options.poor_index {
+            Grade::Poor
+        } else {
+            Grade::Weak
+        };
+        reasons.push(Reason::Dim(stain.separation));
+    }
+    if stained < options.good_events {
+        grade = grade.min(if stained < options.poor_events {
+            Grade::Poor
+        } else {
+            Grade::Weak
+        });
+        reasons.push(Reason::FewStained(stained));
+    }
+    (grade, reasons)
+}
+
+/// Sorts the stained controls of `analysis` into stains, grades them and
+/// pools the controls of each stain. See the [module](self).
+pub fn pool(analysis: &Analysis, options: &PoolOptions) -> Pooled {
+    let mut groups: Vec<(String, Vec<(usize, &Stain)>)> = Vec::new();
+    for (at, control) in analysis.controls.iter().enumerate() {
+        if let Outcome::Stain(stain) = &control.outcome {
+            let key = control.label.trim().to_lowercase();
+            match groups.iter_mut().find(|(known, _)| *known == key) {
+                Some((_, members)) => members.push((at, stain)),
+                None => groups.push((key, vec![(at, stain)])),
+            }
+        }
+    }
+    let mut stains = Vec::with_capacity(groups.len());
+    let mut controls = Vec::new();
+    for (number, (_, group)) in groups.into_iter().enumerate() {
+        let members: Vec<usize> = group.iter().map(|(at, _)| *at).collect();
+        let found: Vec<&Stain> = group.iter().map(|(_, stain)| *stain).collect();
+        let shapes: Vec<Vec<f64>> = found
+            .iter()
+            .map(|stain| signature(&stain.positive_medians, &stain.negative_medians))
+            .collect();
+        let graded: Vec<(Grade, Vec<Reason>)> = found.iter().map(|stain| grade_of(stain, options)).collect();
+        let rank = |i: usize| (graded[i].0, found[i].separation);
+        let better = |a: usize, b: usize| rank(a).0.cmp(&rank(b).0).then(rank(a).1.total_cmp(&rank(b).1));
+        let count = members.len();
+        let partners = |i: usize| {
+            (0..count)
+                .filter(|j| *j != i && cosine(&shapes[i], &shapes[*j]) >= options.agree)
+                .count()
+        };
+        // The control most others agree with; among equals the better one,
+        // and among those the one given first.
+        let anchor = (0..count)
+            .max_by(|a, b| {
+                partners(*a)
+                    .cmp(&partners(*b))
+                    .then(better(*a, *b))
+                    .then(b.cmp(a))
+            })
+            .unwrap_or(0);
+        let alone = count > 1 && partners(anchor) == 0;
+        let agreeing: Vec<usize> = if alone {
+            let best = (0..count)
+                .max_by(|a, b| better(*a, *b).then(b.cmp(a)))
+                .unwrap_or(0);
+            vec![best]
+        } else {
+            (0..count)
+                .filter(|i| *i == anchor || cosine(&shapes[*i], &shapes[anchor]) >= options.agree)
+                .collect()
+        };
+        let top = agreeing.iter().map(|i| graded[*i].0).max().unwrap_or(Grade::Poor);
+        let mut used: Vec<usize> = agreeing.iter().copied().filter(|i| graded[*i].0 == top).collect();
+        if top == Grade::Poor {
+            // Poor controls are not averaged: one that carries something
+            // else would spoil the rest.
+            let best = used.iter().copied().max_by(|a, b| better(*a, *b).then(b.cmp(a)));
+            used = best.into_iter().collect();
+        }
+        let best = used
+            .iter()
+            .copied()
+            .max_by(|a, b| {
+                found[*a]
+                    .separation
+                    .total_cmp(&found[*b].separation)
+                    .then(b.cmp(a))
+            })
+            .unwrap_or(anchor);
+
+        let detectors = analysis.detectors.len();
+        let weight = |i: usize| found[i].positive.count().max(1) as f64;
+        let total: f64 = used.iter().map(|i| weight(*i)).sum();
+        let mean = |pick: &dyn Fn(&Stain) -> &Vec<f64>| -> Vec<f64> {
+            if let [only] = used.as_slice() {
+                // One control: its own medians, to the last digit.
+                return pick(found[*only]).clone();
+            }
+            (0..detectors)
+                .map(|j| used.iter().map(|i| weight(*i) * pick(found[*i])[j]).sum::<f64>() / total)
+                .collect()
+        };
+        let positive = mean(&|stain| &stain.positive_medians);
+        let negative = mean(&|stain| &stain.negative_medians);
+        let pooled = signature(&positive, &negative);
+        let same_peak = used.iter().all(|i| found[*i].primary == found[best].primary);
+        let primary = if same_peak {
+            found[best].primary
+        } else {
+            (0..detectors)
+                .max_by(|a, b| pooled[*a].total_cmp(&pooled[*b]).then(b.cmp(a)))
+                .unwrap_or(found[best].primary)
+        };
+        let agreement = (used.len() > 1).then(|| {
+            used.iter()
+                .map(|i| cosine(&shapes[*i], &pooled))
+                .fold(f64::INFINITY, f64::min)
+        });
+        let mut reasons = if top == Grade::Good {
+            Vec::new()
+        } else {
+            graded[best].1.clone()
+        };
+        let mut grade = top;
+        if alone {
+            grade = grade.min(Grade::Weak);
+            reasons.push(Reason::NoAgreement);
+        }
+        for (i, at) in members.iter().enumerate() {
+            let alike = cosine(&shapes[i], &pooled);
+            let mut reasons = graded[i].1.clone();
+            if !agreeing.contains(&i) {
+                reasons.push(Reason::Differs(alike));
+            }
+            controls.push(ControlQuality {
+                control: *at,
+                stain: number,
+                grade: graded[i].0,
+                index: found[i].separation,
+                stained: found[i].positive.count(),
+                agreement: alike,
+                used: used.contains(&i),
+                reasons,
+            });
+        }
+        stains.push(PooledStain {
+            // The spelling of the control given first.
+            label: analysis.controls[members[0]].label.clone(),
+            primary,
+            used: used.iter().map(|i| members[*i]).collect(),
+            best: members[best],
+            grade,
+            index: found[best].separation,
+            stained: used.iter().map(|i| found[*i].positive.count()).sum(),
+            agreement,
+            positive,
+            negative,
+            reasons,
+            controls: members,
+        });
+    }
+    controls.sort_by_key(|quality| quality.control);
+    Pooled {
+        detectors: analysis.detectors.iter().map(|d| d.name.clone()).collect(),
+        stains,
+        controls,
+    }
+}
+
+impl Pooled {
+    /// What [`pool`] said about the control at this position in
+    /// [`Analysis::controls`]; `None` for a control without a stain.
+    pub fn control(&self, at: usize) -> Option<&ControlQuality> {
+        self.controls.iter().find(|quality| quality.control == at)
+    }
+
+    /// The stains in the form the matrix builders take. When two stains
+    /// peak in one detector, the first keeps it and the second is left to
+    /// take the next brightest.
+    pub fn stain_controls(&self) -> Vec<StainControl> {
+        let mut taken = vec![false; self.detectors.len()];
+        self.stains
+            .iter()
+            .map(|stain| {
+                let free = !std::mem::replace(&mut taken[stain.primary], true);
+                StainControl {
+                    label: stain.label.clone(),
+                    primary: free.then_some(stain.primary),
+                    positive: stain.positive.clone(),
+                    negative: stain.negative.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// The spillover matrix of a conventional instrument, one detector per
+    /// stain. Refused when two stains peak in the same detector, because
+    /// one detector cannot measure two stains.
+    pub fn compensation(&self, name: &str, options: BuildOptions) -> Result<SpilloverMatrix, CompError> {
+        let mut owner: Vec<Option<&str>> = vec![None; self.detectors.len()];
+        for stain in &self.stains {
+            if let Some(first) = owner[stain.primary].replace(&stain.label) {
+                return Err(CompError::Invalid(format!(
+                    "the stains {first:?} and {:?} are both brightest in {}",
+                    stain.label, self.detectors[stain.primary]
+                )));
+            }
+        }
+        controls::build_compensation(name, &self.detectors, &self.stain_controls(), options)
+    }
+
+    /// The signatures for spectral unmixing over all detectors, with one
+    /// more row per entry of `autofluorescence`.
+    pub fn spectral(
+        &self,
+        name: &str,
+        autofluorescence: &[Autofluorescence],
+        options: BuildOptions,
+    ) -> Result<SpilloverMatrix, CompError> {
+        controls::build_spectral(
+            name,
+            &self.detectors,
+            &self.stain_controls(),
+            autofluorescence,
+            options,
+        )
+    }
+}
+
+/// What the other rows of a matrix do to one of its results.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RowQuality {
+    /// The row most like this one, and the cosine between the two. `None`
+    /// for a matrix of one row.
+    pub nearest: Option<(usize, f64)>,
+    /// How much wider the least-squares fit makes this result than it would
+    /// be if the row stood alone: 1 when no other row overlaps it. `None`
+    /// when the rows cannot be told apart.
+    pub spread: Option<f64>,
+}
+
+/// Looks at every row of `matrix` against the others. The spread factor is
+/// the square root of the row's variance inflation, the usual measure of
+/// what overlapping signatures cost: with rows `M`, it is the square root
+/// of `inverse(M Mᵀ)[k][k] * (M Mᵀ)[k][k]`.
+pub fn rows(matrix: &SpilloverMatrix) -> Vec<RowQuality> {
+    let n = matrix.outputs().len();
+    let row = |k: usize| matrix.row(k).unwrap_or(&[]);
+    let mut gram = vec![0.0; n * n];
+    for a in 0..n {
+        for b in 0..n {
+            gram[a * n + b] = row(a).iter().zip(row(b)).map(|(x, y)| x * y).sum();
+        }
+    }
+    let inverse = linalg::invert(n, &gram);
+    (0..n)
+        .map(|k| {
+            let nearest = (0..n)
+                .filter(|other| *other != k)
+                .map(|other| (other, cosine(row(k), row(other))))
+                .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+            let spread = inverse
+                .as_ref()
+                .map(|inverse| (inverse[k * n + k] * gram[k * n + k]).sqrt())
+                .filter(|value| value.is_finite());
+            RowQuality { nearest, spread }
+        })
+        .collect()
+}
+
+/// Where unstained events land in one result of a matrix.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Background {
+    /// Their median. With autofluorescence rows in the matrix it should be
+    /// near zero; without them it is the cells' own glow in this result.
+    pub median: f64,
+    /// Their robust standard deviation: the noise floor of this result.
+    pub spread: f64,
+}
+
+fn middle(sorted: &[f64]) -> f64 {
+    match sorted.len() {
+        0 => f64::NAN,
+        count if count % 2 == 1 => sorted[count / 2],
+        count => (sorted[count / 2 - 1] + sorted[count / 2]) / 2.0,
+    }
+}
+
+fn background_of(mut values: Vec<f64>) -> Background {
+    values.retain(|value| !value.is_nan());
+    values.sort_unstable_by(f64::total_cmp);
+    let median = middle(&values);
+    let mut distances: Vec<f64> = values.iter().map(|value| (value - median).abs()).collect();
+    distances.sort_unstable_by(f64::total_cmp);
+    Background {
+        median,
+        spread: 1.4826 * middle(&distances),
+    }
+}
+
+/// Unmixes the unstained controls of `analysis` with `matrix` and says
+/// where their gated events land in every result: one entry per output of
+/// the matrix, and the number of events looked at. `None` when no control
+/// is unstained.
+///
+/// `controls` are the controls given to [`auto::analyze`], in that order.
+/// When the matrix has autofluorescence rows made from these same
+/// controls, the figures say how well those rows fit the events they were
+/// made from, not events they have never seen.
+pub fn background(
+    matrix: &SpilloverMatrix,
+    analysis: &Analysis,
+    controls: &[Control],
+) -> Result<Option<(Vec<Background>, u64)>, CompError> {
+    let names: Vec<&str> = analysis.detectors.iter().map(|d| d.name.as_str()).collect();
+    let unmixer = Unmixer::new(matrix, &names)?;
+    let mut results: Vec<Vec<f64>> = vec![Vec::new(); unmixer.output_names().len()];
+    let mut events = 0;
+    for (control, report) in controls.iter().zip(&analysis.controls) {
+        if !matches!(report.outcome, Outcome::Unstained { .. }) {
+            continue;
+        }
+        let mut raw: Vec<Vec<f64>> = Vec::with_capacity(unmixer.inputs().len());
+        for at in unmixer.inputs() {
+            let column = control
+                .detectors
+                .get(*at)
+                .ok_or_else(|| CompError::Mismatch(format!("control {:?} lacks a detector", control.name)))?;
+            let all = auto::whole(column)?;
+            let mut kept = Vec::with_capacity(report.gated.count() as usize);
+            auto::selected(&report.gated, |event| {
+                if let Some(value) = all.get(event) {
+                    kept.push(*value);
+                }
+            });
+            raw.push(kept);
+        }
+        let slices: Vec<&[f64]> = raw.iter().map(Vec::as_slice).collect();
+        events += slices.first().map_or(0, |first| first.len() as u64);
+        for (all, new) in results.iter_mut().zip(unmixer.apply(&slices)?) {
+            all.extend(new);
+        }
+    }
+    if events == 0 {
+        return Ok(None);
+    }
+    Ok(Some((results.into_iter().map(background_of).collect(), events)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auto::{ControlReport, Detector};
+    use crate::mask::EventMask;
+
+    const DETECTORS: usize = 4;
+
+    /// A stained control with `events` stained events, the stain index
+    /// `index` and the signature `shape` at `bright` units.
+    fn report(
+        name: &str,
+        label: &str,
+        shape: [f64; DETECTORS],
+        bright: f64,
+        index: f64,
+        events: u64,
+    ) -> ControlReport {
+        let negative = vec![100.0; DETECTORS];
+        let positive: Vec<f64> = shape.iter().map(|part| 100.0 + bright * part).collect();
+        let primary = (0..DETECTORS)
+            .max_by(|a, b| shape[*a].total_cmp(&shape[*b]))
+            .unwrap();
+        ControlReport {
+            name: name.into(),
+            label: label.into(),
+            gated: EventMask::all(1_000),
+            outcome: Outcome::Stain(Stain {
+                primary,
+                threshold: 0.0,
+                positive: EventMask::from_fn(1_000, |event| event < events),
+                negative: EventMask::all(1_000),
+                negative_from: 0,
+                matched: false,
+                positive_medians: positive,
+                negative_medians: negative,
+                separation: index,
+            }),
+            notices: Vec::new(),
+        }
+    }
+
+    fn analysis(controls: Vec<ControlReport>) -> Analysis {
+        Analysis {
+            detectors: ["A", "B", "C", "D"]
+                .iter()
+                .map(|name| Detector::new(*name))
+                .collect(),
+            controls,
+            unstained: None,
+        }
+    }
+
+    const PE: [f64; DETECTORS] = [0.1, 1.0, 0.4, 0.05];
+    const GLOW: [f64; DETECTORS] = [1.0, 0.2, 0.1, 0.6];
+
+    #[test]
+    fn one_control_per_stain_passes_through() {
+        let found = analysis(vec![
+            report("a", "PE", PE, 5_000.0, 40.0, 400),
+            report("b", "APC", GLOW, 5_000.0, 15.0, 400),
+        ]);
+        let pooled = pool(&found, &PoolOptions::default());
+        assert_eq!(pooled.stains.len(), 2);
+        assert_eq!(pooled.stain_controls(), found.stains());
+        assert_eq!(pooled.stains[0].grade, Grade::Good);
+        assert_eq!(pooled.stains[0].agreement, None);
+        assert!(pooled.stains[0].reasons.is_empty());
+        assert_eq!(pooled.stains[1].grade, Grade::Weak);
+        assert_eq!(pooled.stains[1].reasons, vec![Reason::Dim(15.0)]);
+    }
+
+    #[test]
+    fn controls_of_one_stain_are_pooled_and_the_odd_one_is_left_out() {
+        let found = analysis(vec![
+            report("a", "PE", PE, 4_000.0, 30.0, 300),
+            report("glow", "pe", GLOW, 900.0, 25.0, 200),
+            report("b", "PE ", PE, 8_000.0, 60.0, 100),
+            report("dim", "PE", PE, 300.0, 12.0, 300),
+        ]);
+        let pooled = pool(&found, &PoolOptions::default());
+        assert_eq!(pooled.stains.len(), 1);
+        let stain = &pooled.stains[0];
+        assert_eq!(stain.controls, vec![0, 1, 2, 3]);
+        // The good controls that agree, and not the weak one beside them.
+        assert_eq!(stain.used, vec![0, 2]);
+        assert_eq!(stain.best, 2);
+        assert_eq!(stain.grade, Grade::Good);
+        assert_eq!(stain.primary, 1);
+        assert_eq!(stain.stained, 400);
+        assert!(stain.agreement.unwrap() > 0.999);
+        // Weighted by stained events: three parts of a, one of b.
+        let want = 100.0 + (3.0 * 4_000.0 + 8_000.0) / 4.0;
+        assert!((stain.positive[1] - want).abs() < 1e-9);
+        let glow = pooled.control(1).unwrap();
+        assert!(!glow.used);
+        assert!(matches!(glow.reasons.as_slice(), [Reason::Differs(alike)] if *alike < 0.5));
+        let dim = pooled.control(3).unwrap();
+        assert!(!dim.used);
+        assert_eq!(dim.grade, Grade::Weak);
+        assert_eq!(dim.reasons, vec![Reason::Dim(12.0)]);
+    }
+
+    #[test]
+    fn poor_controls_are_not_averaged() {
+        let found = analysis(vec![
+            report("a", "PE", PE, 300.0, 7.0, 300),
+            report("b", "PE", PE, 400.0, 9.0, 30),
+        ]);
+        let pooled = pool(&found, &PoolOptions::default());
+        let stain = &pooled.stains[0];
+        assert_eq!(stain.used, vec![1]);
+        assert_eq!(stain.grade, Grade::Poor);
+        assert_eq!(stain.reasons, vec![Reason::Dim(9.0), Reason::FewStained(30)]);
+    }
+
+    #[test]
+    fn controls_that_do_not_agree_leave_the_best_one_and_a_doubt() {
+        let found = analysis(vec![
+            report("a", "PE", PE, 4_000.0, 30.0, 300),
+            report("b", "PE", GLOW, 4_000.0, 45.0, 300),
+        ]);
+        let pooled = pool(&found, &PoolOptions::default());
+        let stain = &pooled.stains[0];
+        assert_eq!(stain.used, vec![1]);
+        assert_eq!(stain.grade, Grade::Weak);
+        assert_eq!(stain.reasons, vec![Reason::NoAgreement]);
+        assert!(matches!(
+            pooled.control(0).unwrap().reasons.as_slice(),
+            [Reason::Differs(_)]
+        ));
+    }
+
+    #[test]
+    fn two_stains_in_one_detector_cannot_be_compensated() {
+        let found = analysis(vec![
+            report("a", "PE", PE, 4_000.0, 30.0, 300),
+            report("b", "PE-CF594", PE, 4_000.0, 30.0, 300),
+        ]);
+        let pooled = pool(&found, &PoolOptions::default());
+        assert_eq!(pooled.stains.len(), 2);
+        assert!(pooled.compensation("m", BuildOptions::default()).is_err());
+    }
+
+    #[test]
+    fn rows_that_overlap_widen_each_other() {
+        let names = |list: &[&str]| list.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let outputs = |list: &[&str]| list.iter().map(|s| crate::Output::new(*s)).collect::<Vec<_>>();
+        let apart = SpilloverMatrix::spectral(
+            "m",
+            outputs(&["A", "B"]),
+            names(&["A", "B", "C"]),
+            vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        )
+        .unwrap();
+        let found = rows(&apart);
+        assert!((found[0].spread.unwrap() - 1.0).abs() < 1e-12);
+        assert_eq!(found[0].nearest, Some((1, 0.0)));
+
+        // Two rows at 60 degrees: each result is 1 / sin(60) as wide.
+        let close = SpilloverMatrix::spectral(
+            "m",
+            outputs(&["A", "B"]),
+            names(&["A", "B", "C"]),
+            vec![1.0, 0.0, 0.0, 0.5, 0.75f64.sqrt(), 0.0],
+        )
+        .unwrap();
+        let found = rows(&close);
+        assert!((found[1].spread.unwrap() - 1.0 / 0.75f64.sqrt()).abs() < 1e-12);
+        assert!((found[1].nearest.unwrap().1 - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn background_is_the_median_and_the_robust_spread() {
+        let found = background_of(vec![3.0, f64::NAN, -1.0, 1.0, 0.0, 2.0]);
+        assert_eq!(found.median, 1.0);
+        assert!((found.spread - 1.4826).abs() < 1e-12);
+    }
+}

@@ -2,6 +2,7 @@
 paths:
   - "crates/flowgo-comp/**"
   - "crates/flowgo-app/src/comp.rs"
+  - "crates/flowgo-app/src/controlmap.rs"
   - "app/src/ui/comp/**"
   - "app/src/state/comp.ts"
 ---
@@ -15,3 +16,4 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `auto-compensation.md`: automatic compensation
 - `autofluorescence.md`: autofluorescence removal
 - `comp-screen.md`: the screen
+- `unmix-plate.md`: grading and pooling controls, unmixing a plate in one step, control maps

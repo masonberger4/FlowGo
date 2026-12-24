@@ -493,12 +493,44 @@ export interface CompPreview {
   /** Why there is no matrix. */
   problem: string | null;
   notes: string[];
+  /** How far the matrix can be trusted, when one was built. */
+  quality?: CompQuality | null;
+}
+
+/** One stain of a matrix and how far its signature can be trusted. */
+export interface StainQuality {
+  stain: string;
+  detector: string;
+  grade: "good" | "weak" | "poor";
+  /** The stain index of its best control. */
+  stain_index?: number;
+  /** The stained events behind the signature. */
+  stained: number;
+  /** How many controls carried the stain, and the samples that were used. */
+  controls: number;
+  used: number[];
+  best: number;
+  reasons?: string[];
+  /** How much wider the other rows make this stain's results (1 is no wider). */
+  spread_factor?: number;
+  /** Where the unstained controls land in this stain after unmixing. */
+  background_median?: number;
+  background_spread?: number;
+}
+
+/** How far a matrix can be trusted. It is kept with the matrix. */
+export interface CompQuality {
+  /** The grade of the weakest stain. */
+  grade: "good" | "weak" | "poor";
+  stains: StainQuality[];
+  unstained_events?: number;
 }
 
 /** What a matrix was made from. */
 export interface CompSetup {
   controls: ControlSpec[];
   autofluorescence: boolean;
+  quality?: CompQuality | null;
 }
 
 export interface LeftOut {

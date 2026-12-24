@@ -701,7 +701,7 @@ trait Events {
     fn scatter(&self) -> Result<Option<[Vec<f64>; 2]>, CompError>;
 }
 
-fn whole(column: &Column) -> Result<Vec<f64>, CompError> {
+pub(crate) fn whole(column: &Column) -> Result<Vec<f64>, CompError> {
     let mut values = Vec::with_capacity(column.len() as usize);
     column.read_into(0..column.len(), &mut values)?;
     Ok(values)
@@ -766,7 +766,7 @@ struct Stats {
 }
 
 /// Calls `each` with every selected event, in order.
-fn selected(mask: &EventMask, mut each: impl FnMut(usize)) {
+pub(crate) fn selected(mask: &EventMask, mut each: impl FnMut(usize)) {
     for (at, word) in mask.words().iter().enumerate() {
         let mut bits = *word;
         while bits != 0 {
@@ -907,7 +907,7 @@ fn scatter_gate(x: &[f64], y: &[f64], usable: &EventMask, coverage: f64) -> Even
 }
 
 /// Whether a control's name says that it is unstained.
-fn named_unstained(name: &str) -> bool {
+pub fn named_unstained(name: &str) -> bool {
     let low = name.to_ascii_lowercase();
     let words: Vec<&str> = low
         .split(|c: char| !c.is_ascii_alphanumeric())
