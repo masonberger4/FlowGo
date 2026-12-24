@@ -103,7 +103,7 @@ fn paging(mut properties: Value, usual: usize) -> Value {
 fn controls() -> Value {
     json!({
         "type": "array",
-        "description": "The control samples and what each is for. Several controls may carry one stain (give them the same stain name): FlowGo grades each, pools the good ones whose signatures agree into one row of the matrix, and says which it left out. Any number of unstained ones. A well with several stains, or with a viability dye that few cells take up, is a poor stain control.",
+        "description": "The control samples and what each is for. Several controls may carry one stain (give them the same stain name): FlowGo grades each, pools the good ones whose signatures agree into one row of the matrix, and says which it left out. Any number of unstained ones. When the samples also carry a viability dye, give the wells with that dye alone too, several of them under one stain name: FlowGo finds such a dim dye by its color, and without its row its light ends up in the other stains. A well with several stains is a poor stain control.",
         "items": object(json!({
             "sample": id("The control's sample id."),
             "use": { "type": "string", "enum": ["unstained", "stain", "auto"], "description": "unstained, stain (one stain only), or auto to let FlowGo tell from the name and the events." },

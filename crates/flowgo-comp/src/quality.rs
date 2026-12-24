@@ -14,6 +14,10 @@
 //!    medians are averaged with the number of stained events as weight;
 //! 4. the stain is graded by its best control, and says what is doubtful.
 //!
+//! A stain that is too dim to be told from the unstained control, such as a
+//! viability dye, is left out by all this. [`Pooled::add_carried`] looks for
+//! it again by its colour, see [`carried`].
+//!
 //! A stain with one control comes out as [`Analysis::stains`] gives it, so
 //! nothing changes for a control set picked by hand, one control per stain.
 //!
@@ -28,7 +32,9 @@
 
 use std::fmt;
 
-use crate::auto::{self, Analysis, Control, Outcome, Stain};
+use crate::auto::{self, Analysis, Control, Outcome, Role, Stain};
+use crate::autofluor::{AfModel, UnstainedEvents};
+use crate::carried::{self, Carried, CarriedOptions};
 use crate::controls::{self, Autofluorescence, BuildOptions, StainControl};
 use crate::error::CompError;
 use crate::linalg;
@@ -72,6 +78,11 @@ pub enum Reason {
     Differs(f64),
     /// No two controls of this stain agree, so the best one was used alone.
     NoAgreement,
+    /// The stain is no brighter than unstained cells in any detector and was
+    /// told from their glow by its colour, see [`carried`].
+    Carried,
+    /// Found by its colour in one control only, with no other to confirm it.
+    Unconfirmed,
 }
 
 impl fmt::Display for Reason {
@@ -84,6 +95,47 @@ impl fmt::Display for Reason {
                 "its signature differs from the other controls of this stain (similarity {alike:.2})"
             ),
             Reason::NoAgreement => f.write_str("the controls of this stain do not agree with each other"),
+            Reason::Carried => {
+                f.write_str("too dim to stand out in any detector, so found by its color over all cells")
+            }
+            Reason::Unconfirmed => f.write_str("only one control shows it, with no other to confirm it"),
+        }
+    }
+}
+
+/// Why a stain that [`pool`] could not use was not found by its colour
+/// either.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NotCarried {
+    /// Its controls have no light beyond the cells' own glow, or each has
+    /// another one.
+    Nothing,
+    /// What its controls carry has the colour of this other stain.
+    LooksLike(String),
+    /// The light is not in the detector that was named for the stain but in
+    /// this one.
+    Elsewhere(String),
+}
+
+impl fmt::Display for NotCarried {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NotCarried::Nothing => f.write_str(
+                "most of its controls show no light beyond the cells' own glow that repeats between them",
+            ),
+            NotCarried::LooksLike(other) => {
+                write!(
+                    f,
+                    "what its controls carry has the color of {other}, so the two cannot be told apart"
+                )
+            }
+            NotCarried::Elsewhere(detector) => {
+                write!(
+                    f,
+                    "its controls are brightest in {detector}, not in the detector named for it"
+                )
+            }
         }
     }
 }
@@ -182,7 +234,7 @@ pub struct Pooled {
     pub controls: Vec<ControlQuality>,
 }
 
-fn cosine(a: &[f64], b: &[f64]) -> f64 {
+pub(crate) fn cosine(a: &[f64], b: &[f64]) -> f64 {
     let dot: f64 = a.iter().zip(b).map(|(a, b)| a * b).sum();
     let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
     let scale = norm(a) * norm(b);
@@ -368,7 +420,184 @@ pub fn pool(analysis: &Analysis, options: &PoolOptions) -> Pooled {
     }
 }
 
+/// The controls the caller says carry this stain, by stain.
+struct Group {
+    key: String,
+    label: String,
+    members: Vec<usize>,
+}
+
 impl Pooled {
+    /// The stains that need another look: those the caller named, with
+    /// controls said to carry them, that have no row or a poor one.
+    fn dim_groups(&self, analysis: &Analysis, controls: &[Control]) -> Vec<Group> {
+        let mut groups: Vec<Group> = Vec::new();
+        for (at, (control, report)) in controls.iter().zip(&analysis.controls).enumerate() {
+            let Some(label) = control.label.as_deref().map(str::trim) else {
+                continue;
+            };
+            if control.role != Role::Stain || label.is_empty() || report.gated.count() == 0 {
+                continue;
+            }
+            let key = label.to_lowercase();
+            match groups.iter_mut().find(|group| group.key == key) {
+                Some(group) => group.members.push(at),
+                None => groups.push(Group {
+                    key,
+                    label: label.to_owned(),
+                    members: vec![at],
+                }),
+            }
+        }
+        groups.retain(|group| match self.position(&group.key) {
+            None => true,
+            Some(row) => self.stains[row].grade == Grade::Poor,
+        });
+        groups
+    }
+
+    fn position(&self, key: &str) -> Option<usize> {
+        self.stains
+            .iter()
+            .position(|stain| stain.label.trim().to_lowercase() == key)
+    }
+
+    /// The names of the stains [`Pooled::add_carried`] would look for: those
+    /// the caller named whose controls are no or hardly brighter than the
+    /// unstained one.
+    pub fn too_dim(&self, analysis: &Analysis, controls: &[Control]) -> Vec<String> {
+        self.dim_groups(analysis, controls)
+            .into_iter()
+            .map(|group| group.label)
+            .collect()
+    }
+
+    /// Looks by colour for the stains that are too dim to stand out in any
+    /// detector, and adds a row for each one found. Returns the stains that
+    /// have no row after that, with the reason. A stain with a poor row
+    /// keeps it unless several controls agree on a better one.
+    ///
+    /// Only stains the caller named are looked for, in controls whose role
+    /// is [`Role::Stain`]. `unstained` and `model` are the unstained events
+    /// and the autofluorescence found in them; the matrix must get the rows
+    /// of that model, see [`carried`].
+    ///
+    /// Such a stain is weak at best, and poor when a single control shows
+    /// it. Two stains with one colour are left out both, because nothing
+    /// says whose colour it is.
+    pub fn add_carried(
+        &mut self,
+        analysis: &Analysis,
+        controls: &[Control],
+        unstained: &UnstainedEvents,
+        model: &AfModel,
+        options: &CarriedOptions,
+    ) -> Result<Vec<(String, NotCarried)>, CompError> {
+        let mut missing = Vec::new();
+        let mut found: Vec<(Group, Carried, usize)> = Vec::new();
+        for group in self.dim_groups(analysis, controls) {
+            let Some(stain) = carried::find(analysis, controls, &group.members, unstained, model, options)?
+            else {
+                missing.push((group.label, NotCarried::Nothing));
+                continue;
+            };
+            let peak = (0..self.detectors.len())
+                .max_by(|a, b| stain.signal[*a].total_cmp(&stain.signal[*b]).then(b.cmp(a)))
+                .unwrap_or(0);
+            let named = group.members.iter().find_map(|at| controls[*at].primary);
+            if named.is_some_and(|at| stain.signal[at] < 0.5 * stain.signal[peak]) {
+                missing.push((group.label, NotCarried::Elsewhere(self.detectors[peak].clone())));
+                continue;
+            }
+            found.push((group, stain, named.unwrap_or(peak)));
+        }
+        // A poor row is better than a lone control that nothing confirms.
+        found.retain(|(group, stain, _)| {
+            self.position(&group.key).is_none() || stain.controls.iter().filter(|c| c.used).count() > 1
+        });
+        let twin = |at: usize| -> Option<String> {
+            let (group, stain, _) = &found[at];
+            let bright = self.stains.iter().find(|other| {
+                let theirs = carried::beyond_glow(model, &signature(&other.positive, &other.negative));
+                other.label.trim().to_lowercase() != group.key
+                    && cosine(&theirs, &stain.direction) >= options.agree
+            });
+            let dim = found.iter().enumerate().find(|(other, (_, theirs, _))| {
+                *other != at && cosine(&theirs.direction, &stain.direction) >= options.agree
+            });
+            bright
+                .map(|other| other.label.clone())
+                .or_else(|| dim.map(|(_, (group, ..))| group.label.clone()))
+        };
+        let twins: Vec<Option<String>> = (0..found.len()).map(twin).collect();
+        for ((group, stain, primary), twin) in found.into_iter().zip(twins) {
+            match twin {
+                Some(other) => missing.push((group.label, NotCarried::LooksLike(other))),
+                None => self.add_row(analysis, group, &stain, primary),
+            }
+        }
+        missing.retain(|(label, _)| self.position(&label.trim().to_lowercase()).is_none());
+        Ok(missing)
+    }
+
+    fn add_row(&mut self, analysis: &Analysis, group: Group, found: &Carried, primary: usize) {
+        let used: Vec<&carried::CarriedControl> = found.controls.iter().filter(|c| c.used).collect();
+        let Some(best) = used.iter().max_by(|a, b| a.index.total_cmp(&b.index)) else {
+            return;
+        };
+        let (grade, reasons) = if used.len() > 1 {
+            (Grade::Weak, vec![Reason::Carried])
+        } else {
+            (Grade::Poor, vec![Reason::Carried, Reason::Unconfirmed])
+        };
+        let negative = match analysis.unstained_control().map(|control| &control.outcome) {
+            Some(Outcome::Unstained { medians }) => medians.clone(),
+            _ => vec![0.0; self.detectors.len()],
+        };
+        let row = PooledStain {
+            label: group.label,
+            primary,
+            used: used.iter().map(|c| c.control).collect(),
+            best: best.control,
+            grade,
+            index: best.index,
+            stained: used.iter().map(|c| c.stained).sum(),
+            agreement: (used.len() > 1)
+                .then(|| used.iter().map(|c| c.agreement).fold(f64::INFINITY, f64::min)),
+            positive: negative.iter().zip(&found.signal).map(|(n, s)| n + s).collect(),
+            negative,
+            reasons,
+            controls: group.members,
+        };
+        let number = match self.position(&group.key) {
+            Some(number) => {
+                self.stains[number] = row;
+                number
+            }
+            None => {
+                self.stains.push(row);
+                self.stains.len() - 1
+            }
+        };
+        self.controls.retain(|quality| quality.stain != number);
+        self.controls
+            .extend(found.controls.iter().map(|control| ControlQuality {
+                control: control.control,
+                stain: number,
+                grade,
+                index: control.index,
+                stained: control.stained,
+                agreement: control.agreement,
+                used: control.used,
+                reasons: if control.used {
+                    vec![Reason::Carried]
+                } else {
+                    vec![Reason::Carried, Reason::Differs(control.agreement)]
+                },
+            }));
+        self.controls.sort_by_key(|quality| quality.control);
+    }
+
     /// What [`pool`] said about the control at this position in
     /// [`Analysis::controls`]; `None` for a control without a stain.
     pub fn control(&self, at: usize) -> Option<&ControlQuality> {

@@ -15,10 +15,9 @@
 
 ## Lessons
 - A stain index alone does not catch a well that glows in the wrong place: one such well had a high index and few events. Agreement with the stain's other controls does.
-- A viability dye that live cells take up dimly cannot be told from the unstained control by brightness, so dye-only wells are refused as a stain. Leaving the dye out of the matrix widened the main stain several times over on dye-carrying wells of the private set, while unstained wells were fine. The background figures do not show this, because they come from unstained controls.
+- A viability dye that live cells take up dimly cannot be told from the unstained control by brightness, and leaving it out widens the main stain several times over on wells that carry it. The background figures do not show this, because they come from unstained controls. It is now found by color: dim-stain.md.
 
 ## Not built
-- A signature for a dim stain every cell carries (from the shift of the whole population, or a regression), which the dye above needs.
 - A check on the samples themselves for light no row explains. On the private set the unexplained light peaked in the same detector in most dye-carrying wells and in no one detector among unstained wells, so a plate-level count may work.
 - A proposal from the events alone (which wells are unstained, which share a stain).
 - The screen has no button for comp.unmix or for control maps; it shows the grades and notes of comp.run.
