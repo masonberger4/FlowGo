@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { rowsProblem, stepsOf, usualRows } from "../src/plot/plateGates";
+import { autoOutcome, rowsProblem, stepsOf, usualRows } from "../src/plot/plateGates";
 
 const list = (names: [string, string?][]) => names.map(([name, label], index) => ({ index, name, label }));
 
@@ -40,5 +40,34 @@ describe("the gates a plate starts with", () => {
     expect(rowsProblem(live)).toBe("Choose both parameters for Live.");
     const same = live.map((row) => ({ ...row, x: 0, y: 0 }));
     expect(rowsProblem(same)).toBe("Live needs two different parameters.");
+  });
+});
+
+describe("what a gated plate comes to", () => {
+  const none = { gated: 96, shared: 0, lone: 0, review: [], skipped: [] };
+  const entry = (sample: number, gate = "Cells") => ({ sample, name: `Well ${sample}`, gate, reason: "Why." });
+
+  it("says only that it is done when every gate fits", () => {
+    expect(autoOutcome(none)).toEqual({ text: "Auto gated 96 samples.", notes: [] });
+    expect(autoOutcome({ ...none, gated: 0 }).text).toBe("No sample was auto gated.");
+  });
+
+  it("counts the samples to look at and gives each gate's reason", () => {
+    const outcome = autoOutcome({ ...none, review: [entry(1), entry(1, "Live"), entry(2)] });
+    expect(outcome.text).toBe("Auto gated 96 samples. 2 are worth a look.");
+    expect(outcome.notes).toEqual(["Well 1, Cells: Why.", "Well 1, Live: Why.", "Well 2, Cells: Why."]);
+    expect(autoOutcome({ ...none, gated: 1, review: [entry(1)] }).text).toBe("Auto gated 1 sample. 1 is worth a look.");
+  });
+
+  it("does not take a plate without dead cells for one to look at", () => {
+    const outcome = autoOutcome({ ...none, lone: 96 });
+    expect(outcome.text).toBe("Auto gated 96 samples.");
+    expect(outcome.notes).toHaveLength(1);
+  });
+
+  it("counts what is left of a long list", () => {
+    const outcome = autoOutcome({ ...none, review: Array.from({ length: 41 }, (_, at) => entry(at)) });
+    expect(outcome.notes).toHaveLength(41);
+    expect(outcome.notes[40]).toBe("1 more gate is worth a look.");
   });
 });

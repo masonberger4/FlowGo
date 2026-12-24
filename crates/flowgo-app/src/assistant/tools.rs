@@ -445,7 +445,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "auto_gate_samples",
             command: "gates.auto.plate",
-            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x). Each step is placed inside the one before. Pick the samples with samples, plate, group or name_contains.",
+            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x). Each step is placed inside the one before. to_check in the reply lists the gates that do not fit the rest of the plate, with the reason: look at those with show_plot. Pick the samples with samples, plate, group or name_contains.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(

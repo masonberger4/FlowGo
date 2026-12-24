@@ -268,8 +268,10 @@ export interface AutoPlateReport extends GateReport {
   gated: number;
   /** Samples with too few events for a fit of their own, given the gate of all the samples together. */
   shared: number;
-  /** Samples whose live gate sits beside a lone cluster. Worth a look. */
+  /** Samples whose live gate was set by the width of the live cluster: together they show no dead one. */
   lone: number;
+  /** The gates worth a look, sample by sample, and why. */
+  review: { sample: number; name: string; gate: string; reason: string }[];
   skipped: { sample: number; name: string; reason: string }[];
 }
 

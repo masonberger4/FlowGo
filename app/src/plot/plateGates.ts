@@ -1,7 +1,8 @@
 // What "Auto gate plate" starts with: the usual first gates of a plate and
 // the parameters each is usually placed on, guessed from their names.
 
-import type { AutoKind, AutoStepSpec } from "../engine/types";
+import type { AutoKind, AutoPlateReport, AutoStepSpec } from "../engine/types";
+import { plural } from "../ui/gateTree";
 
 /** One gate the plate can be given, as the dialog shows it. */
 export interface AutoRow {
@@ -68,4 +69,31 @@ export function rowsProblem(rows: readonly AutoRow[]): string | null {
 /** The rows that are switched on, as the engine takes them. */
 export function stepsOf(rows: readonly AutoRow[]): AutoStepSpec[] {
   return rows.filter((row) => row.on).map(({ kind, name, x, y }) => ({ kind, name, x, y }));
+}
+
+/** The gates to look at that the outcome lists before it only counts them. */
+const LISTED = 40;
+
+type Outcome = Pick<AutoPlateReport, "gated" | "shared" | "lone" | "review" | "skipped">;
+
+/** What a gated plate comes to: one line, and the lines behind "Details". */
+export function autoOutcome({ gated, shared, lone, review, skipped }: Outcome): { text: string; notes: string[] } {
+  const looked = new Set(review.map((entry) => entry.sample)).size;
+  const notes = review.slice(0, LISTED).map((entry) => `${entry.name}, ${entry.gate}: ${entry.reason}`);
+  if (review.length > LISTED) {
+    notes.push(`${plural(review.length - LISTED, "more gate is", "more gates are")} worth a look.`);
+  }
+  if (shared > 0) {
+    notes.push(`${plural(shared, "sample has", "samples have")} too few events for gates of their own and share the plate's.`);
+  }
+  if (lone > 0) {
+    notes.push("No dead cells stand apart from the live ones, so the live gates are set by the width of the live cluster.");
+  }
+  for (const entry of skipped.slice(0, 5)) notes.push(`${entry.name} was left as it was. ${entry.reason}`);
+  if (skipped.length > 5) {
+    notes.push(`${plural(skipped.length - 5, "more sample was", "more samples were")} left as they were.`);
+  }
+  if (gated === 0) return { text: "No sample was auto gated.", notes };
+  const done = `Auto gated ${plural(gated, "sample", "samples")}.`;
+  return { text: looked > 0 ? `${done} ${looked.toLocaleString("en-US")} ${looked === 1 ? "is" : "are"} worth a look.` : done, notes };
 }

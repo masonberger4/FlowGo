@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 
 use flowgo_analysis::{AddChain, CacheSource, NamedRule};
 use flowgo_gate::{
-    AutoGate, AutoMethod, AutoSample, AutoStep, EventSource, GateError, OWN_FIT_EVENTS, ParameterId,
-    Placement, PopulationId, Scales, Side, auto_gate, auto_gate_each,
+    AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, Check, EventSource, GateError, OWN_FIT_EVENTS,
+    ParameterId, Placement, PopulationId, Scales, Side, auto_gate, auto_gate_each,
 };
 use flowgo_journal::Command;
 use serde::{Deserialize, Serialize};
@@ -104,6 +104,37 @@ pub struct AutoSkipped {
     pub reason: String,
 }
 
+/// A sample whose automatic gate is worth a look.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AutoReview {
+    /// The sample.
+    pub sample: u64,
+    /// Its name.
+    pub name: String,
+    /// The gate, by its population's name.
+    pub gate: String,
+    /// Why it is worth a look.
+    pub reason: String,
+}
+
+/// The reason a gate is worth a look, in words.
+fn reason_of(check: Check, fit: &AutoFit) -> String {
+    let share = 100.0 * fit.inside_events as f64 / fit.parent_events.max(1) as f64;
+    match check {
+        Check::OnDebris => "Most of its events lie where other samples have their debris.".to_owned(),
+        Check::Elsewhere => "Its cells scatter light unlike those of any other sample.".to_owned(),
+        Check::KeepsLess { usual_percent } => {
+            format!(
+                "The gate keeps {share:.0}% of the events, against {usual_percent}% in the middle sample."
+            )
+        }
+        Check::Edge { percent } => {
+            format!("No gap to place the gate in: {percent}% of the events lie at its edge.")
+        }
+        _ => "The gate does not fit the rest of the plate.".to_owned(),
+    }
+}
+
 /// The reply of `gates.auto.plate`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AutoPlateReport {
@@ -116,9 +147,11 @@ pub struct AutoPlateReport {
     /// own somewhere in the series and share the gate fitted to all the
     /// samples together.
     pub shared: usize,
-    /// Of those, the samples whose live gate sits beside a lone cluster,
-    /// with nothing on the far side to place it by. Worth a look.
+    /// Of those, the samples whose live gate was set by the width of the
+    /// live cluster, because the samples fitted together show no dead one.
     pub lone: usize,
+    /// The gates worth a look, sample by sample, and why.
+    pub review: Vec<AutoReview>,
     /// Samples left as they were, and why.
     pub skipped: Vec<AutoSkipped>,
 }
@@ -199,7 +232,8 @@ impl Session {
     ///
     /// Every gate is first fitted to all the samples together and then to
     /// each sample around that result, so a sparse well cannot land on a
-    /// different population than the rest of the plate. A sample is left as
+    /// different population than the rest of the plate. Gates that do not
+    /// fit the rest of the plate all the same are listed for review. A sample is left as
     /// it was, and listed with the reason, when it lacks a parameter, when
     /// its file cannot be read, or when it already has a population at the
     /// top of its tree with the name of the first gate.
@@ -290,6 +324,7 @@ impl Session {
         }
 
         let mut commands: Vec<Box<dyn Command + Send>> = Vec::new();
+        let mut review: Vec<AutoReview> = Vec::new();
         let (mut gated, mut shared, mut lone) = (0, 0, 0);
         for (positions, mut group) in groups {
             let steps: Vec<AutoStep> = named
@@ -297,7 +332,9 @@ impl Session {
                 .zip(&positions)
                 .map(|((name, _, _, kind), (x, y))| {
                     let method = match kind {
-                        AutoKind::Cells => AutoMethod::cluster(AutoMethod::CELLS_LEVEL),
+                        AutoKind::Cells => AutoMethod::Cells {
+                            level: AutoMethod::CELLS_LEVEL,
+                        },
                         AutoKind::SingleCells => AutoMethod::cluster(AutoMethod::SINGLETS_LEVEL),
                         AutoKind::Live => AutoMethod::split(Side::Low),
                     };
@@ -335,6 +372,14 @@ impl Session {
                 gated += 1;
                 shared += usize::from(gates.iter().any(|gate| gate.fit.pooled));
                 lone += usize::from(gates.iter().any(|gate| gate.fit.placement == Placement::Spread));
+                review.extend(gates.iter().filter_map(|gate| {
+                    Some(AutoReview {
+                        sample: ready.sample.id,
+                        name: ready.sample.record.name.clone(),
+                        gate: gate.name.clone(),
+                        reason: reason_of(gate.fit.check?, &gate.fit),
+                    })
+                }));
                 let populations = gates
                     .into_iter()
                     .map(|found| Ok((found.name, NamedRule::gate(found.gate, &ready.sample.names)?)))
@@ -366,6 +411,7 @@ impl Session {
             gated,
             shared,
             lone,
+            review,
             skipped,
         })
     }
