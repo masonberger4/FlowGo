@@ -576,8 +576,26 @@ fn proposed_rows(controls: &[Proposed]) -> Value {
 pub fn propose(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
     let map = text_of(&arguments, "map").map(str::to_owned);
     arguments.remove("map");
+    let mut flag = |key: &str| {
+        arguments
+            .remove(key)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+    };
+    let cells = flag("look_at_cells");
+    let everywhere = flag("look_everywhere");
     let samples: Vec<u64> = pick(session, &mut arguments)?.iter().map(|row| row.id).collect();
-    let proposal = session.comp_propose(&ProposeArgs { samples, map })?;
+    let beside = if cells && everywhere {
+        pick(session, &mut Map::new())?.iter().map(|row| row.id).collect()
+    } else {
+        Vec::new()
+    };
+    let proposal = session.comp_propose(&ProposeArgs {
+        samples,
+        map,
+        cells,
+        beside,
+    })?;
     Ok(json!({
         "source": proposal.source,
         "map": proposal.map,

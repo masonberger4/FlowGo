@@ -41,8 +41,10 @@ export interface ControlDraft {
   detector: string | null;
   /** The control's colour in the chart: 0 to TINTS - 1, or -1 for grey. */
   tint: number;
-  /** Why FlowGo took it, when it came from a control map or the samples' names and not from the person. */
+  /** Why FlowGo took it, when it came from a control map, the samples' names or their cells and not from the person. */
   why?: string;
+  /** The name FlowGo gave its color, when it was found in the cells. Controls of one color have the same. */
+  color?: string;
 }
 
 /**
@@ -51,8 +53,14 @@ export interface ControlDraft {
  */
 export type Target = string;
 
-/** Where the controls are taken from: by hand (""), the samples' names ("names"), or a control map ("map:<name>"). */
+/**
+ * Where the controls are taken from: by hand (""), the samples' names ("names"), a control map ("map:<name>"), or
+ * what the cells show, of the samples to unmix ("cells") or of the whole workspace ("cells-all").
+ */
 export type ControlSource = string;
+
+/** Whether the controls come from a look at the cells, which takes some seconds and is for the person to confirm. */
+export const fromCells = (source: ControlSource): boolean => source === "cells" || source === "cells-all";
 
 export const mapSource = (name: string): ControlSource => `map:${name}`;
 
@@ -134,7 +142,11 @@ export function withControls(
  * The controls after FlowGo proposed some: those the person picked stay as they are, those of an earlier
  * proposal go, and the new ones follow.
  */
-export function withProposed(controls: readonly ControlDraft[], proposed: readonly Proposed[]): ControlDraft[] {
+export function withProposed(
+  controls: readonly ControlDraft[],
+  proposed: readonly Proposed[],
+  cells = false,
+): ControlDraft[] {
   const next = controls.filter((control) => control.why === undefined);
   for (const control of proposed) {
     if (next.some((known) => known.sample === control.sample)) continue;
@@ -145,9 +157,16 @@ export function withProposed(controls: readonly ControlDraft[], proposed: readon
       detector: control.detector ?? null,
       tint: control.use === "unstained" ? -1 : freeTint(next),
       why: control.why,
+      ...(cells && control.stain != null ? { color: control.stain } : {}),
     });
   }
   return next;
+}
+
+/** The controls of the same color as `control` that have another stain name than it. */
+export function otherwiseNamed(controls: readonly ControlDraft[], control: ControlDraft): ControlDraft[] {
+  if (control.color === undefined || control.use !== "stain" || control.stain.trim() === "") return [];
+  return controls.filter((row) => row.use === "stain" && row.color === control.color && row.stain !== control.stain);
 }
 
 /** The controls that are wells of `ids`, as the entries of a control map, and how many are not. */
@@ -328,6 +347,11 @@ export class CompStore {
 
   setUse = (sample: number, use: ControlUse): void => this.change(sample, { use });
   setStain = (sample: number, stain: string): void => this.change(sample, { stain });
+  /** Gives every control of this one's color its stain name. */
+  nameColor = (control: ControlDraft): void => {
+    const others = new Set(otherwiseNamed(this.state.controls, control));
+    this.edited({ controls: this.state.controls.map((row) => (others.has(row) ? { ...row, stain: control.stain } : row)) });
+  };
   setDetector = (sample: number, detector: string | null): void => this.change(sample, { detector });
 
   setMethod = (method: CompMethod): void => this.edited({ method, methodPicked: true });
@@ -368,7 +392,7 @@ export class CompStore {
 
   /**
    * Takes the controls a control map or the samples' names give for the samples being unmixed, in place of
-   * those of an earlier proposal. Reads no events and stores nothing.
+   * those of an earlier proposal. Reads no events, unless it is the cells that are asked, and stores nothing.
    */
   takeControls = async (source: ControlSource): Promise<void> => {
     if (this.state.working !== null && this.state.working !== "propose") return;
@@ -383,7 +407,11 @@ export class CompStore {
     try {
       const reply = await this.main.host.call<Proposal>("comp.propose", {
         samples: this.scoped(),
-        ...(source === "names" ? {} : { map: source.slice(mapSource("").length) }),
+        ...(fromCells(source)
+          ? { cells: true, ...(source === "cells-all" ? { beside: this.samplesOf("all") } : {}) }
+          : source === "names"
+            ? {}
+            : { map: source.slice(mapSource("").length) }),
       });
       proposed = reply.controls;
       notes = reply.notes;
@@ -392,16 +420,18 @@ export class CompStore {
       notes = [errorMessage(error)];
     }
     if (asked !== this.proposing) return;
-    this.edited({ controls: withProposed(this.state.controls, proposed), notes, working: null });
+    this.edited({ controls: withProposed(this.state.controls, proposed, fromCells(source)), notes, working: null });
     await this.loadChannels();
   };
 
   /**
    * Unmixes the plate in one step: builds the matrix from the controls listed, stores it and gives it to the
-   * samples, as one step of undo. With no control listed it first takes those the samples' names give.
+   * samples, as one step of undo. With no control listed it first takes those the samples' names give. What the
+   * cells show is only listed: the person has to look at it before it is used.
    */
   unmix = async (): Promise<void> => {
     if (this.state.working !== null || this.scoped().length === 0) return;
+    if (this.state.controls.length === 0 && fromCells(this.state.source)) return this.takeControls(this.state.source);
     if (this.state.controls.length === 0) await this.takeControls(this.state.source === "" ? "names" : this.state.source);
     else if (this.state.channels === null) await this.loadChannels();
     // What is missing is said beside the lists and the button.

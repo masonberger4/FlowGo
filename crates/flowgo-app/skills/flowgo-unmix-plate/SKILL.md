@@ -10,7 +10,7 @@ Use this when samples need unmixing or compensation. FlowGo grades the controls,
 
 1. Pick the plate: `plate: "<plate>"`, or `name_contains: "<text>"` when several plates carry the same plate name. Below, PICK stands for that argument. `list_samples` shows names and plates.
 2. Call `propose_controls` with PICK. It changes nothing. If the person named a control map, add `map: "<name>"`.
-3. Show the person the proposed controls and what each is for. Ask them to confirm or correct the list. FlowGo proposes from file names and control maps only, so the list may be empty: then ask which wells are controls. They know which wells are:
+3. Show the person the proposed controls and what each is for. Ask them to confirm or correct the list. FlowGo proposes from file names and control maps, so the list may be empty. Then ask which wells are controls. If they do not know, call `propose_controls` again with `look_at_cells: true`, and with `look_everywhere: true` when the controls may be on another plate. That is a guess from the cells: show it, read out its `notes`, and use it only after a yes. The person knows which wells are:
    - unstained: `use: "unstained"`
    - stained with one stain: `use: "stain"` and `stain: "<name>"`. Several wells may carry the same stain. Give them the same name.
    - stained with the live/dead dye only: also `use: "stain"`, all with one name such as "Live/Dead". Without these wells the dye's light ends up in the other stains.

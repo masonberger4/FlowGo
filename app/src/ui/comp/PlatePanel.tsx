@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { type CompState, type CompStore, mapEntries, mapSource } from "../../state/comp";
+import { type CompState, type CompStore, fromCells, mapEntries, mapSource } from "../../state/comp";
 import { groupStore, useGroupState } from "../../state/groups";
 import { useAppState } from "../../state/store";
 import { plateSources } from "../heatmap/plate";
@@ -34,7 +34,7 @@ export function TargetOptions({ comp }: { comp: CompStore }) {
 export function PlatePanel({ comp, state }: { comp: CompStore; state: CompState }) {
   const { scope, source, maps, notes, working } = state;
   const [deleting, setDeleting] = useState<string | null>(null);
-  // A proposal reads no events, so a second choice need not wait for the first.
+  // Nothing is stored by a proposal, so a second choice need not wait for the first.
   const busy = working !== null && working !== "propose";
   const map = maps.find((row) => mapSource(row.name) === source);
   return (
@@ -57,6 +57,8 @@ export function PlatePanel({ comp, state }: { comp: CompStore; state: CompState 
         >
           <option value="">The list below, picked by hand</option>
           <option value="names">The samples' names</option>
+          <option value="cells">What the cells show</option>
+          {scope !== "all" && <option value="cells-all">What the cells show, among all samples</option>}
           {maps.length > 0 && (
             <optgroup label="Control maps">
               {maps.map((row) => (
@@ -92,6 +94,11 @@ export function PlatePanel({ comp, state }: { comp: CompStore; state: CompState 
               Delete this control map…
             </button>
           )}
+        </p>
+      )}
+      {working === "propose" && fromCells(source) && (
+        <p className="comp-found-line" role="status">
+          Looking at the cells. This takes some seconds.
         </p>
       )}
       {notes.map((note) => (

@@ -572,7 +572,7 @@ fn sentence(text: &str) -> String {
 }
 
 /// What went wrong in the compensation code, in the interface's terms.
-fn comp_error(error: &CompError) -> AppError {
+pub(crate) fn comp_error(error: &CompError) -> AppError {
     match error {
         CompError::Invalid(what) | CompError::Singular(what) | CompError::Mismatch(what) => {
             AppError::invalid(sentence(what))

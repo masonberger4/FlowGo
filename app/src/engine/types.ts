@@ -595,7 +595,7 @@ export interface Proposed extends ControlSpec {
 
 /** The reply of `comp.propose`. Nothing is stored by it. */
 export interface Proposal {
-  source: "map" | "names" | "none";
+  source: "map" | "names" | "cells" | "none";
   map: string | null;
   controls: Proposed[];
   notes: string[];

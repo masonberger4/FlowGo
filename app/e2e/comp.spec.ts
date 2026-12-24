@@ -10,6 +10,7 @@ const data = join(scratch, "comp-data");
 const plates = join(scratch, "comp-plates");
 const hidden = join(scratch, "comp-hidden");
 const low = join(scratch, "comp-low");
+const unnamed = join(scratch, "comp-unnamed");
 const workspace = join(scratch, "Compensation test.flowgo");
 
 const NAMES = ["FSC-A", "SSC-A", "B1-A", "B2-A", "B3-A", "B4-A", "B5-A", "B6-A", "Time"];
@@ -142,6 +143,14 @@ test.beforeAll(() => {
   writeControl(join(low, "FITC.fcs"), 50, [0]);
   writeControl(join(low, "Unstained.fcs"), 51, []);
   [0, 400].forEach((lost, at) => writeControl(join(low, `Tube ${at + 1}.fcs`), 52 + at, [], undefined, lost));
+  // A plate with a row of unstained wells and a row with one stain, and nothing about it in the names.
+  mkdirSync(unnamed, { recursive: true });
+  ["A", "B"].forEach((row, at) => {
+    for (let column = 1; column <= 6; column++) {
+      const well = `${row}0${column}`;
+      writeControl(join(unnamed, `${well}.fcs`), 60 + 6 * at + column, at === 0 ? [] : [1], { plate: "P3", well });
+    }
+  });
   // Two plates of one layout whose names say nothing about the controls.
   mkdirSync(plates, { recursive: true });
   ["P1", "P2"].forEach((plate, at) => {
@@ -425,6 +434,32 @@ test("unmixes the next plate with a control map of the first", async ({ page }) 
   await page.getByRole("button", { name: "Unmix plates" }).click();
   await page.getByRole("menuitem", { name: "Close" }).click();
   await expect(page.getByRole("heading", { name: "FlowGo" })).toBeVisible();
+});
+
+test("finds the controls in the cells and leaves them to be confirmed", async ({ page }) => {
+  await newWorkspace(page, join(scratch, "Unnamed controls.flowgo"), unnamed, 12);
+  await openScreen(page);
+  const controls = page.locator(".comp-control");
+  const stained = page.locator('.comp-control[data-use="stain"]');
+  await page.getByLabel("Take controls from").selectOption("cells");
+  await expect(stained).toHaveCount(6);
+  await expect(stained.first()).toContainText("B01.fcs");
+  await expect(stained.first()).toContainText("of its cells show light that is brightest in B2-A");
+  await expect(controls.first()).toContainText("none of the colors that other samples have");
+  await expect(page.locator(".comp-plate")).toContainText("cannot be seen this way, so check that they are unstained");
+
+  // One name for all controls of the color.
+  await page.getByLabel("Stain of B01.fcs").fill("PE-Cy5");
+  await page.getByRole("button", { name: "Name the other 5 controls of this color PE-Cy5 too" }).click();
+  await expect(page.getByLabel("Stain of B06.fcs")).toHaveValue("PE-Cy5");
+
+  // With an empty list the one step only fills it. Nothing is stored before the person has seen it.
+  while ((await controls.count()) > 0) await controls.first().getByRole("button", { name: /^Take / }).click();
+  await page.getByRole("button", { name: "Build and apply" }).click();
+  await expect(stained).toHaveCount(6);
+  await expect(savedRows(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "Build and apply" }).click();
+  await expect(savedRows(page)).toHaveCount(1);
 });
 
 test("says when the samples carry light that no row explains", async ({ page }) => {

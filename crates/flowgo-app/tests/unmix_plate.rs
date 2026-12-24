@@ -329,6 +329,92 @@ fn several_controls_of_one_stain_are_graded_and_pooled() {
 }
 
 #[test]
+fn controls_are_found_in_the_cells_when_the_names_say_nothing() {
+    // A second workspace with one plate: rows A and C unstained, B and D
+    // with the stain, and nothing about it in the names.
+    let p = plates("cells");
+    let mut paths = Vec::new();
+    for at in 0..WELLS {
+        let well = format!("{}{}", char::from(b'A' + (at / 6) as u8), at % 6 + 1);
+        let path = p.dir.join(format!("Next {well}.fcs"));
+        let dye: Option<(&[f64; DETECTORS], f64)> = (at / 6 % 2 == 1).then_some((&GREEN, 15_000.0));
+        write_fcs(&path, "Next", &well, &cells(500 + at as u64, dye));
+        paths.push(path);
+    }
+    let added = p.tool("add_samples", json!({ "paths": paths }))["added"].clone();
+    let ids: Vec<u64> = added
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_u64().unwrap())
+        .collect();
+    let steps = p.steps();
+
+    let names = p.tool("propose_controls", json!({ "plate": "Next" }));
+    assert_eq!(names["source"], "none");
+    assert!(texts(&names["notes"])[0].contains("let FlowGo look for them in the cells"));
+
+    let found = p.tool(
+        "propose_controls",
+        json!({ "plate": "Next", "look_at_cells": true }),
+    );
+    assert_eq!(found["source"], "cells", "{found}");
+    let mut controls = Vec::new();
+    for row in found["controls"]["rows"].as_array().unwrap() {
+        let at = ids.iter().position(|id| row[0] == *id).unwrap();
+        if row[3] == "unstained" {
+            assert_eq!(at / 6 % 2, 0, "{row}");
+            assert_eq!(row[4], Value::Null);
+            controls.push(json!({ "sample": row[0], "use": "unstained" }));
+        } else {
+            assert_eq!(at / 6 % 2, 1, "{row}");
+            // Named after its detector, since the cells cannot say more.
+            assert_eq!(row[4], "B1");
+            assert!(row[6].as_str().unwrap().contains("brightest in B1-A"), "{row}");
+            controls.push(json!({ "sample": row[0], "use": "stain", "stain": row[4] }));
+        }
+    }
+    let stained = controls.iter().filter(|c| c["use"] == "stain").count();
+    assert_eq!(stained, 12);
+    assert!(controls.len() - stained >= 6, "{found}");
+    let notes = texts(&found["notes"]);
+    assert!(
+        notes.iter().any(|n| n.contains("cannot be seen this way")),
+        "{notes:?}"
+    );
+
+    // It is for the person to confirm: unmixing without controls does not
+    // take it by itself, and looking stored nothing.
+    let refused = p.refused("unmix_plate", json!({ "plate": "Next" }));
+    assert!(refused.contains("found no controls"), "{refused}");
+    assert_eq!(p.steps(), steps);
+    let built = p.tool("unmix_plate", json!({ "plate": "Next", "controls": controls }));
+    assert_eq!(built["assigned"], 24);
+    let graded = built["built"]["controls"].as_array().unwrap();
+    assert!(
+        graded
+            .iter()
+            .all(|row| row["outcome"] == "unstained" || row["grade"] == "good"),
+        "{built}"
+    );
+
+    // The unstained row alone shows no difference, unless the others are
+    // looked at too.
+    let row = json!({ "samples": ids[..6], "look_at_cells": true });
+    let alone = p.tool("propose_controls", row);
+    assert_eq!(alone["source"], "none");
+    assert!(
+        texts(&alone["notes"])[0].starts_with("Unsure: no color"),
+        "{alone}"
+    );
+    let wide = p.tool(
+        "propose_controls",
+        json!({ "samples": ids[..6], "look_at_cells": true, "look_everywhere": true }),
+    );
+    assert_eq!(wide["source"], "cells", "{wide}");
+}
+
+#[test]
 fn a_weak_control_is_said_plainly() {
     let p = plates("weak");
     let preview = p.call(

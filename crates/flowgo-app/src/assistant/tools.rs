@@ -73,6 +73,10 @@ fn text(description: &str) -> Value {
     json!({ "type": "string", "description": description })
 }
 
+fn flag(description: &str) -> Value {
+    json!({ "type": "boolean", "description": description })
+}
+
 fn confirmed() -> Value {
     json!({ "type": "boolean", "description": "True only after the person has said yes to this step." })
 }
@@ -597,12 +601,16 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "propose_controls",
             command: "comp.propose",
-            description: "Which of the picked samples (one plate) FlowGo would take as controls, and why: from a control map by well when map is given, else from what the samples' names say. Reads no events and stores nothing. The reply also lists the control maps that are kept. Show the proposal to the person before unmix_plate.",
+            description: "Which of the picked samples (one plate) FlowGo would take as controls, and why: from a control map by well when map is given, else from what the samples' names say. When neither helps, look_at_cells finds samples whose cells share a color that others lack, and those without one. It takes some seconds. What it finds is a guess for the person to confirm: read the notes to them, above all those that say FlowGo is unsure. Stores nothing. The reply also lists the control maps that are kept. Show the proposal to the person before unmix_plate.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(
                 picking(
-                    json!({ "map": text("The name of a control map to go by.") }),
+                    json!({
+                        "map": text("The name of a control map to go by."),
+                        "look_at_cells": flag("Look for the controls in the cells instead of the names."),
+                        "look_everywhere": flag("With look_at_cells: look among all samples of the workspace, for a plate whose controls are on another plate."),
+                    }),
                     "The samples of the plate.",
                 ),
                 &[],

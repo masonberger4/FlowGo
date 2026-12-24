@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CompPreview, MatrixRow, MatrixSpec, SampleRow } from "../src/engine/types";
-import { type ControlDraft, freeTint, freshName, guessUse, mapEntries, notReady, specs, TINTS, withControls, withProposed } from "../src/state/comp";
+import { type ControlDraft, freeTint, freshName, guessUse, mapEntries, notReady, otherwiseNamed, specs, TINTS, withControls, withProposed } from "../src/state/comp";
 import {
   describeMatrix,
   isGlow,
@@ -190,6 +190,23 @@ describe("proposed controls", () => {
       [1, "", 0],
       [3, "APC", 1],
     ]);
+  });
+
+  it("knows which controls were found in the cells with one color", () => {
+    const found = [
+      { ...pe, stain: "B2" },
+      { ...pe, sample: 2, stain: "B2" },
+      { ...pe, sample: 3, stain: "B5" },
+      blank,
+    ];
+    const controls = withProposed([], found, true);
+    expect(controls.map((control) => control.color)).toEqual(["B2", "B2", "B5", undefined]);
+    // The person names one, and the other of its color can follow.
+    const named = controls.map((control) => (control.sample === 1 ? { ...control, stain: "PE" } : control));
+    expect(controls.map((control) => otherwiseNamed(controls, control).length)).toEqual([0, 0, 0, 0]);
+    expect(named.map((control) => otherwiseNamed(named, control).map((row) => row.sample))).toEqual([[2], [1], [], []]);
+    // Names and maps give real stain names, so nothing is offered there.
+    expect(withProposed([], found).some((control) => control.color !== undefined)).toBe(false);
   });
 
   it("keeps only the wells of the plate in a control map", () => {

@@ -327,7 +327,7 @@ pub(crate) struct Look {
     /// The events beyond this lie further than nearly all unstained ones.
     threshold: f64,
     /// Those of the sample that do.
-    stained: Vec<f64>,
+    pub(crate) stained: Vec<f64>,
     /// How far they lie beyond the threshold, all together, over how far
     /// the others lie beyond nearly all unstained ones the other way. Near
     /// 1 for noise, which goes both ways.
