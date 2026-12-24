@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { autoOutcome, rowsProblem, stepsOf, usualRows } from "../src/plot/plateGates";
 
@@ -32,6 +33,19 @@ describe("the gates a plate starts with", () => {
       [false, -1, 2],
     ]);
     expect(stepsOf(rows).map((step) => step.kind)).toEqual(["cells", "single_cells"]);
+  });
+
+  it("agrees with the engine's own rule", () => {
+    interface Case {
+      about: string;
+      parameters: { name: string; label?: string; calculated?: boolean }[];
+      steps: [string, number, number][];
+    }
+    const file = new URL("../../crates/flowgo-app/tests/data/usual-gates.json", import.meta.url);
+    for (const { about, parameters, steps } of JSON.parse(readFileSync(file, "utf8")) as Case[]) {
+      const rows = usualRows(parameters.map((parameter, index) => ({ ...parameter, index }))).filter((row) => row.on);
+      expect(rows.map((row) => [row.kind, row.x, row.y]), about).toEqual(steps);
+    }
   });
 
   it("says what is missing before anything is run", () => {

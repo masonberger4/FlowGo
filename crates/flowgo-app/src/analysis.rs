@@ -22,6 +22,7 @@ use flowgo_gate::{
 use flowgo_journal::{Command, Step};
 use serde::{Deserialize, Serialize};
 
+use crate::auto::ParameterRow;
 use crate::auto_record::{AddAuto, AutoRecord, is_auto};
 use crate::derived::{self, SampleDerived};
 use crate::embed::{self, OutputRecord, SampleEmbedding};
@@ -1235,6 +1236,27 @@ impl Session {
                 })
             })
             .collect()
+    }
+
+    /// Every parameter of a sample by its position: the file's own, then the
+    /// results of its matrix, its derived ones and those of embeddings.
+    pub fn parameter_rows(&self, sample: u64) -> Result<Vec<ParameterRow>, AppError> {
+        let sample = self.sampled(sample)?;
+        Ok(sample
+            .names
+            .iter()
+            .enumerate()
+            .map(|(position, name)| {
+                let (label, range) = sample.described(position);
+                ParameterRow {
+                    position,
+                    name: name.clone(),
+                    label: label.map(str::to_owned),
+                    range: range.is_finite().then_some(range),
+                    calculated: sample.calculated().contains(&position),
+                }
+            })
+            .collect())
     }
 
     /// Sets the axis scale of a parameter, on one sample or on every sample

@@ -34,7 +34,7 @@ pub const EXTRA_FIELDS: [&str; 7] = [
     "missing",
 ];
 
-fn text_of<'a>(arguments: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+pub(super) fn text_of<'a>(arguments: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     arguments
         .get(key)
         .and_then(Value::as_str)
@@ -141,7 +141,7 @@ fn fitting(rows: &mut Vec<Value>, room: usize) {
 
 /// A list that says how many entries it leaves out, for replies that name
 /// samples one by one.
-fn shortened(mut rows: Vec<Value>, room: usize) -> Value {
+pub(super) fn shortened(mut rows: Vec<Value>, room: usize) -> Value {
     let total = rows.len();
     fitting(&mut rows, room);
     if rows.len() < total {
@@ -686,35 +686,6 @@ pub fn show_plot(session: &Session, arguments: Map<String, Value>) -> Result<(Va
     let arguments = serde_json::from_value(Value::Object(arguments))?;
     let frame = session.plot_picture(&arguments)?;
     Ok((frame.header, frame.data))
-}
-
-/// `auto_gate_samples`, on samples picked by id, plate, group or name.
-pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
-    if !picks(&arguments) {
-        return Err(AppError::invalid(
-            "Say which samples: samples, plate, group or name_contains.",
-        ));
-    }
-    let samples: Vec<u64> = pick(session, &mut arguments)?.iter().map(|row| row.id).collect();
-    arguments.insert("samples".to_owned(), json!(samples));
-    let report = session.auto_plate(serde_json::from_value(Value::Object(arguments))?)?;
-    Ok(json!({
-        "done": report.report.done,
-        "label": report.report.label,
-        "gated": report.gated,
-        "populations_added": report.report.ids.len(),
-        "used_a_shared_gate": report.shared,
-        "to_check": {
-            "count": report.review.len(),
-            "gates": shortened(report.review.iter().map(|entry| json!(entry)).collect(), 6_000),
-        },
-        "live_gate_set_by_width": report.lone,
-        "live_gate_set_by_other_samples": report.borrowed,
-        "skipped": {
-            "count": report.skipped.len(),
-            "samples": shortened(report.skipped.iter().map(|sample| json!(sample)).collect(), 6_000),
-        },
-    }))
 }
 
 /// `create_group`, with the number of samples in the new group: a rule that

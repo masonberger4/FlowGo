@@ -35,9 +35,9 @@ fn handle_one(session: &Session, message: Value) -> Option<Value> {
                 .unwrap_or(VERSIONS[0]);
             Ok(json!({
                 "protocolVersion": version,
-                "capabilities": { "tools": { "listChanged": false } },
+                "capabilities": { "tools": { "listChanged": false }, "prompts": { "listChanged": false } },
                 "serverInfo": { "name": "flowgo", "title": "FlowGo", "version": session.config.version },
-                "instructions": "FlowGo's open workspace. Find sample ids with list_samples and parameter positions with sample_parameters. Tools that take samples also take plate, group or name_contains in their place. Long lists come in pages: pass next_offset as offset for the next one. Edits show on screen and are in FlowGo's undo history; wrap a job of several edits in begin_job and end_job so that one undo takes it back. A held-back step needs the person's yes, then confirmed: true."
+                "instructions": "FlowGo's open workspace. Before a whole job, such as unmixing or gating a plate, read its skill with read_skill and follow it. Find sample ids with list_samples and parameter positions with sample_parameters. Tools that take samples also take plate, group or name_contains in their place. Long lists come in pages: pass next_offset as offset for the next one. Edits show on screen and are in FlowGo's undo history; wrap a job of several edits in begin_job and end_job so that one undo takes it back. A held-back step needs the person's yes, then confirmed: true."
             }))
         }
         "ping" => Ok(json!({})),
@@ -57,7 +57,22 @@ fn handle_one(session: &Session, message: Value) -> Option<Value> {
             Ok(json!({ "content": content, "isError": outcome.error }))
         }
         "resources/list" => Ok(json!({ "resources": [] })),
-        "prompts/list" => Ok(json!({ "prompts": [] })),
+        "prompts/list" => Ok(json!({
+            "prompts": super::skills::ALL
+                .iter()
+                .map(|skill| json!({ "name": skill.name, "title": skill.title(), "description": skill.description() }))
+                .collect::<Vec<_>>()
+        })),
+        "prompts/get" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+            match super::skills::find(name) {
+                Some(skill) => Ok(json!({
+                    "description": skill.description(),
+                    "messages": [{ "role": "user", "content": { "type": "text", "text": skill.body() } }]
+                })),
+                None => Err((-32602, format!("FlowGo has no skill {name}."))),
+            }
+        }
         _ => Err((-32601, format!("FlowGo has no method {method}."))),
     };
     Some(match result {

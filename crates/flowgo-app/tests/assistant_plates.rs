@@ -495,3 +495,107 @@ fn a_plot_comes_back_as_a_picture_with_its_gates() {
     assert_eq!(histogram["gates"][0]["drawn"], false);
     p.refused("show_plot", json!({ "sample": sample, "x": 99 }));
 }
+
+/// The steps of the skill flowgo-plate-results, with only the arguments it
+/// names: no parameter positions, no gate shapes and no columns.
+#[test]
+fn the_whole_plate_skill_needs_no_choice_of_axes_or_columns() {
+    let p = plate("skill");
+    let pick = json!({ "plate": "Plate_001" });
+    let with = |more: Value| {
+        let mut arguments = pick.clone();
+        for (key, value) in more.as_object().unwrap() {
+            arguments[key] = value.clone();
+        }
+        arguments
+    };
+    let few = p.tool("list_samples", json!({ "limit": 5 }));
+    let first = ids(&few);
+    let raw = p.tool("check_plate", pick.clone());
+    assert_eq!(raw["nothing_to_look_at"], false);
+    assert_eq!(raw["without_matrix"]["count"], 96);
+    assert_eq!(raw["without_gates"]["count"], 96);
+    assert!(p.refused("results_table", pick.clone()).contains("no gates yet"));
+    let before = p.labels();
+
+    p.tool("propose_controls", pick.clone());
+    p.tool("begin_job", json!({ "label": "Unmix and gate Plate_001" }));
+    let unmixed = p.tool(
+        "unmix_plate",
+        with(json!({ "controls": [
+            { "sample": first[0], "use": "stain", "stain": "CD4" },
+            { "sample": first[1], "use": "stain", "stain": "Live/Dead" },
+            { "sample": first[2], "use": "unstained" },
+        ] })),
+    );
+    assert_eq!(unmixed["assigned"], 96, "{unmixed}");
+
+    // The unmixed stains are in the parameter list, so that an agent can
+    // name them.
+    let parameters = p.tool("sample_parameters", json!({ "sample": first[0] }));
+    let dye = parameters["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["label"] == "Live/Dead")
+        .unwrap_or_else(|| panic!("{parameters}"))
+        .clone();
+    assert_eq!(dye["calculated"], true);
+
+    let gated = p.tool("auto_gate_samples", pick.clone());
+    assert_eq!(gated["gated"], 96, "{gated}");
+    assert_eq!(gated["notes"], json!([]));
+    assert_eq!(
+        gated["steps_placed"],
+        json!([
+            { "kind": "cells", "x": "FSC-A", "y": "SSC-A" },
+            { "kind": "single_cells", "x": "FSC-A", "y": "FSC-H" },
+            { "kind": "live", "x": dye["name"], "y": "SSC-A" },
+        ])
+    );
+    let table = p.tool("results_table", with(json!({ "name": "Plate_001 results" })));
+    assert_eq!(
+        table["populations"],
+        json!(["Cells", "Cells/Single Cells", "Cells/Single Cells/Live"])
+    );
+    assert_eq!(table["stains"].as_array().unwrap().len(), 2, "{table}");
+    assert_eq!(table["columns"], 3 * 2 + 2);
+    p.tool("end_job", json!({}));
+    assert_eq!(p.labels().len(), before.len() + 1);
+
+    // What check_plate lists is what the gating step marked.
+    let checked = p.tool("check_plate", pick.clone());
+    assert_eq!(checked["matrices"][0]["samples"], 96, "{checked}");
+    assert!(checked["matrices"][0]["grade"].is_string());
+    assert_eq!(checked["without_matrix"]["count"], 0);
+    assert_eq!(checked["without_gates"]["count"], 0);
+    assert_eq!(checked["gates_to_look_at"]["count"], gated["to_check"]["count"]);
+    assert_eq!(checked["few_events"]["count"], 0);
+    assert_eq!(checked["problems"]["count"], 0);
+
+    // The rows are the plate's samples alone, without a group for them.
+    let shown = p.tool("preview_table", with(json!({ "id": table["table"] })));
+    let rows = shown["rows"].as_array().unwrap();
+    assert_eq!(rows.iter().filter(|row| row["sample"].is_u64()).count(), 96);
+    assert_eq!(shown["problems"], json!([]), "{shown}");
+    let out = p.dir.join("skill.csv");
+    p.tool("export_table", with(json!({ "id": table["table"], "path": out })));
+    let text = fs::read_to_string(&out).unwrap();
+    assert!(!text.contains("Plate_002"));
+    assert_eq!(text.lines().filter(|line| line.contains("Plate_001")).count(), 96);
+
+    // A second go leaves the gates alone, and a pick must be made.
+    let again = p.tool("auto_gate_samples", pick);
+    assert_eq!(again["gated"], 0);
+    assert_eq!(again["skipped"]["count"], 96);
+    for tool in ["auto_gate_samples", "results_table", "check_plate"] {
+        assert!(p.refused(tool, json!({})).contains("which samples"), "{tool}");
+        assert!(
+            p.refused(tool, json!({ "plate": "nowhere" }))
+                .contains("No sample"),
+            "{tool}"
+        );
+    }
+    p.tool("undo", json!({}));
+    assert_eq!(p.labels(), before);
+}

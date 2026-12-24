@@ -1,6 +1,6 @@
-# AI assistant and tool server (MCP) (PR 67, 70, 90)
+# AI assistant and tool server (MCP) (PR 67, 70, 90, 107)
 
-- User guide: docs/assistant.md. Code: crates/flowgo-app/src/assistant/ (tools.rs: the tool list; plates.rs: the tools for whole plates; mcp.rs, server.rs, client.rs). Commands assistant.get, set, activity, chat, tools; settings in <data_dir>/assistant.json.
+- User guide: docs/assistant.md. Code: crates/flowgo-app/src/assistant/ (tools.rs: the tool list; plates.rs: the tools for whole plates; steps.rs and skills.rs: assistant-skills.md; mcp.rs, server.rs, client.rs). Commands assistant.get, set, activity, chat, tools; settings in <data_dir>/assistant.json.
 - Tool server: MCP Streamable HTTP on the local machine; bearer token required; refuses web pages and other host names; off by default. The Tauri shell and devhost start it with `assistant::server::serve`.
 - Panel modes: agent (default) talks to a local Hermes Agent API server; direct sends the tools to a plain OpenAI-compatible server and runs the tool calls itself, up to 24 rounds per message. Only http:// addresses are allowed.
 - Held until the person says yes (confirmed: true): remove_gates, apply_group_gates, copy_gates without keep, and an export or save that would overwrite a file.
