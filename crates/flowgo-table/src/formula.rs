@@ -59,6 +59,18 @@ pub enum RowRef {
     Relative(i64),
 }
 
+impl RowRef {
+    /// The row meant from row `row`, counted from 0. It may lie below the
+    /// table.
+    fn from(self, row: usize) -> Option<usize> {
+        match self {
+            RowRef::Current => Some(row),
+            RowRef::Absolute(n) => n.checked_sub(1),
+            RowRef::Relative(offset) => row.checked_add_signed(isize::try_from(offset).ok()?),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Expr {
     Number(f64),
@@ -87,6 +99,26 @@ enum Op {
     Modulo,
 }
 
+impl Op {
+    fn sign(self) -> &'static str {
+        match self {
+            Op::Or => "||",
+            Op::And => "&&",
+            Op::Equal => "=",
+            Op::NotEqual => "!=",
+            Op::Less => "<",
+            Op::Greater => ">",
+            Op::LessEqual => "<=",
+            Op::GreaterEqual => ">=",
+            Op::Add => "+",
+            Op::Subtract => "-",
+            Op::Multiply => "*",
+            Op::Divide => "/",
+            Op::Modulo => "%",
+        }
+    }
+}
+
 /// A parsed formula.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Formula {
@@ -112,17 +144,28 @@ impl Formula {
     /// The column headers the formula reads, each once, in order.
     pub fn columns(&self) -> Vec<&str> {
         let mut names = Vec::new();
-        collect(&self.expr, &mut names);
+        for (column, _) in self.cells() {
+            if !names.contains(&column) {
+                names.push(column);
+            }
+        }
         names
+    }
+
+    /// The cells the formula reads, each once, in order.
+    pub fn cells(&self) -> Vec<(&str, RowRef)> {
+        let mut cells = Vec::new();
+        collect(&self.expr, &mut cells);
+        cells
     }
 }
 
-fn collect<'e>(expr: &'e Expr, names: &mut Vec<&'e str>) {
+fn collect<'e>(expr: &'e Expr, names: &mut Vec<(&'e str, RowRef)>) {
     match expr {
         Expr::Number(_) | Expr::Text(_) => {}
-        Expr::Cell { column, .. } => {
-            if !names.contains(&column.as_str()) {
-                names.push(column);
+        Expr::Cell { column, row } => {
+            if !names.contains(&(column, *row)) {
+                names.push((column, *row));
             }
         }
         Expr::Not(inner) | Expr::Negate(inner) => collect(inner, names),
@@ -572,6 +615,21 @@ impl V {
     }
 }
 
+impl V {
+    /// The value as it stands in a formula.
+    fn shown(&self) -> String {
+        match self {
+            V::N(number) if *number < 0.0 => format!("({})", number_text(*number)),
+            V::N(number) => number_text(*number),
+            V::T(text) => format!("'{text}'"),
+        }
+    }
+}
+
+fn value_shown(out: &Out) -> String {
+    out.as_ref().map_or_else(|| "empty".to_owned(), V::shown)
+}
+
 fn truth(flag: bool) -> Out {
     Some(V::N(if flag { 1.0 } else { 0.0 }))
 }
@@ -591,12 +649,7 @@ struct Rows<'r> {
 impl Rows<'_> {
     fn cell(&self, column: &str, row: RowRef) -> Out {
         let index = (self.columns)(column)?;
-        let at = match row {
-            RowRef::Current => Some(self.row),
-            RowRef::Absolute(n) => Some(n - 1),
-            RowRef::Relative(offset) => self.row.checked_add_signed(isize::try_from(offset).ok()?),
-        }?;
-        match self.rows.get(at)?.get(index)? {
+        match self.rows.get(row.from(self.row)?)?.get(index)? {
             Value::Missing => None,
             Value::Number(number) => Some(V::N(*number)),
             Value::Text(text) => Some(V::T(text.clone())),
@@ -604,24 +657,91 @@ impl Rows<'_> {
     }
 }
 
-fn eval(expr: &Expr, rows: &Rows<'_>) -> Out {
+/// One calculation inside a formula, with its values filled in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormulaStep {
+    /// The calculation in the formula's own notation, such as `12 / 5`.
+    pub math: String,
+    /// What it gives. [`Value::Missing`] stands for an empty cell.
+    pub result: Value,
+}
+
+/// The steps of a formula as it is computed, when someone wants them.
+type Trace<'t> = Option<&'t mut Vec<FormulaStep>>;
+
+fn note(trace: &mut Trace<'_>, math: impl FnOnce() -> String, result: &Out) {
+    if let Some(steps) = trace {
+        steps.push(FormulaStep {
+            math: math(),
+            result: value_of(result.clone()),
+        });
+    }
+}
+
+fn value_of(out: Out) -> Value {
+    match out {
+        None => Value::Missing,
+        Some(V::N(number)) => Value::Number(number),
+        Some(V::T(text)) => Value::Text(text),
+    }
+}
+
+/// Computes an expression. Both a table and the steps shown for one of its
+/// cells come from here, so the steps are what was computed.
+fn eval(expr: &Expr, rows: &Rows<'_>, trace: &mut Trace<'_>) -> Out {
     match expr {
         Expr::Number(number) => Some(V::N(*number)),
         Expr::Text(text) => Some(V::T(text.clone())),
         Expr::Cell { column, row } => rows.cell(column, *row),
-        Expr::Negate(inner) => finite(-eval(inner, rows)?.number()?),
-        Expr::Not(inner) => truth(eval(inner, rows)?.number()? == 0.0),
-        Expr::Binary(op, left, right) => binary(*op, eval(left, rows)?, eval(right, rows)?),
+        Expr::Negate(inner) => {
+            let value = eval(inner, rows, trace)?;
+            let result = value.number().and_then(|number| finite(-number));
+            // A negative number written in the formula is not a calculation.
+            if !matches!(**inner, Expr::Number(_)) {
+                note(trace, || format!("-({})", value.shown()), &result);
+            }
+            result
+        }
+        Expr::Not(inner) => {
+            let value = eval(inner, rows, trace)?;
+            let result = value.number().and_then(|number| truth(number == 0.0));
+            note(trace, || format!("!{}", value.shown()), &result);
+            result
+        }
+        Expr::Binary(op, left, right) => {
+            let left = eval(left, rows, trace)?;
+            let right = eval(right, rows, trace)?;
+            let math = trace
+                .is_some()
+                .then(|| format!("{} {} {}", left.shown(), op.sign(), right.shown()));
+            let result = binary(*op, left, right);
+            note(trace, || math.unwrap_or_default(), &result);
+            result
+        }
         Expr::Call(name, arguments) => {
             if name == "ifthen" {
-                let condition = eval(&arguments[0], rows)?.number()?;
-                return eval(&arguments[if condition != 0.0 { 1 } else { 2 }], rows);
+                let condition = eval(&arguments[0], rows, trace)?;
+                let holds = condition.number()? != 0.0;
+                let result = eval(&arguments[if holds { 1 } else { 2 }], rows, trace);
+                let math = || {
+                    let taken = value_shown(&result);
+                    let (yes, no) = if holds { (&*taken, "…") } else { ("…", &*taken) };
+                    format!("{name}({}, {yes}, {no})", condition.shown())
+                };
+                note(trace, math, &result);
+                return result;
             }
             let values = arguments
                 .iter()
-                .map(|argument| eval(argument, rows))
+                .map(|argument| eval(argument, rows, trace))
                 .collect::<Option<Vec<V>>>()?;
-            call(name, &values)
+            let result = call(name, &values);
+            let math = || {
+                let values: Vec<String> = values.iter().map(V::shown).collect();
+                format!("{name}({})", values.join(", "))
+            };
+            note(trace, math, &result);
+            result
         }
     }
 }
@@ -794,6 +914,18 @@ fn call(name: &str, values: &[V]) -> Out {
 
 // ---------------------------------------------------------------- tables
 
+fn labels(definition: &TableDefinition) -> Vec<String> {
+    definition.columns.iter().map(|column| column.label()).collect()
+}
+
+/// The column a formula means by a header.
+fn find(labels: &[String], name: &str) -> Option<usize> {
+    labels
+        .iter()
+        .position(|label| label == name)
+        .or_else(|| labels.iter().position(|label| label.trim() == name.trim()))
+}
+
 /// Fills a table's formula columns.
 ///
 /// `rows` holds one value per column of the definition, hidden ones
@@ -804,13 +936,8 @@ fn call(name: &str, values: &[V]) -> Out {
 /// computed (its cells are then empty), or `None`.
 pub fn fill(definition: &TableDefinition, rows: &mut [Vec<Value>]) -> Vec<Option<FormulaError>> {
     let count = definition.columns.len();
-    let labels: Vec<String> = definition.columns.iter().map(|column| column.label()).collect();
-    let find = |name: &str| {
-        labels
-            .iter()
-            .position(|label| label == name)
-            .or_else(|| labels.iter().position(|label| label.trim() == name.trim()))
-    };
+    let labels = labels(definition);
+    let find = |name: &str| find(&labels, name);
     let mut problems: Vec<Option<FormulaError>> = vec![None; count];
     let mut formulas: Vec<Option<Formula>> = vec![None; count];
     let mut reads: Vec<Vec<usize>> = vec![Vec::new(); count];
@@ -868,11 +995,7 @@ pub fn fill(definition: &TableDefinition, rows: &mut [Vec<Value>]) -> Vec<Option
                     row,
                     columns: &columns,
                 };
-                match eval(&formula.expr, &source) {
-                    None => Value::Missing,
-                    Some(V::N(number)) => Value::Number(number),
-                    Some(V::T(text)) => Value::Text(text),
-                }
+                value_of(eval(&formula.expr, &source, &mut None))
             })
             .collect();
         for (row, value) in rows.iter_mut().zip(computed) {
@@ -915,6 +1038,77 @@ fn visit(
     state[index] = 2;
     order.push(index);
     fine
+}
+
+/// A cell a formula read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormulaInput {
+    /// The column, as an index into the definition's columns.
+    pub column: usize,
+    /// The row, counted from 0, or `None` when it lies outside the table.
+    pub row: Option<usize>,
+    /// The cell's value, in full.
+    pub value: Value,
+}
+
+/// The working of one formula cell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormulaWork {
+    /// The cells the formula reads, each once, in order.
+    pub inputs: Vec<FormulaInput>,
+    /// Its calculations, in the order they are done. They stop at the first
+    /// one that has nothing to work with, which leaves the cell empty.
+    pub steps: Vec<FormulaStep>,
+    /// The cell's value.
+    pub value: Value,
+}
+
+/// Whether any of a table's formulas reads a row other than its own. Then
+/// every row is needed to compute one of them.
+pub fn reads_other_rows(definition: &TableDefinition) -> bool {
+    definition.columns.iter().any(|column| match &column.value {
+        ColumnValue::Formula(text) => Formula::parse(text)
+            .is_ok_and(|formula| formula.cells().iter().any(|(_, row)| *row != RowRef::Current)),
+        _ => false,
+    })
+}
+
+/// The working of one cell of a formula column. `rows` is the table as
+/// [`fill`] takes it, and is filled on the way.
+pub fn explain(
+    definition: &TableDefinition,
+    rows: &mut [Vec<Value>],
+    row: usize,
+    column: usize,
+) -> Result<FormulaWork, FormulaError> {
+    let Some(ColumnValue::Formula(text)) = definition.columns.get(column).map(|c| &c.value) else {
+        return error("the column holds no formula");
+    };
+    if let Some(problem) = fill(definition, rows).swap_remove(column) {
+        return Err(problem);
+    }
+    let formula = Formula::parse(text)?;
+    let labels = labels(definition);
+    let columns = |name: &str| find(&labels, name);
+    let source = Rows {
+        rows,
+        row,
+        columns: &columns,
+    };
+    let inputs = formula
+        .cells()
+        .into_iter()
+        .filter_map(|(name, at)| {
+            Some(FormulaInput {
+                column: columns(name)?,
+                row: at.from(row).filter(|at| *at < rows.len()),
+                value: value_of(source.cell(name, at)),
+            })
+        })
+        .collect();
+    let mut steps = Vec::new();
+    let value = value_of(eval(&formula.expr, &source, &mut Some(&mut steps)));
+    Ok(FormulaWork { inputs, steps, value })
 }
 
 /// Checks a definition's formula columns without computing them: per
@@ -1026,6 +1220,71 @@ mod tests {
             column(4),
             vec![Value::Number(40.0), Value::Number(80.0), Value::Missing]
         );
+    }
+
+    #[test]
+    fn a_cell_s_working_is_what_was_computed() {
+        let table = TableDefinition::new("T")
+            .with(ColumnDefinition::keyword("$A").renamed("A"))
+            .with(ColumnDefinition::formula("<Cell column=\"A\"/> * 2").renamed("Twice"))
+            .with(
+                ColumnDefinition::formula(
+                    "Ifthen(<Cell column=\"A\"/> > 3, round((<Cell column=\"Twice\"/> - <Cell column=\"A\"[1]/>) / 3, 2), -1)",
+                )
+                .renamed("Rest"),
+            );
+        assert!(reads_other_rows(&table));
+        let fresh = || -> Vec<Vec<Value>> {
+            [3.0, 5.0]
+                .iter()
+                .map(|a| vec![Value::Number(*a), Value::Missing, Value::Missing])
+                .chain([vec![Value::Missing; 3]])
+                .collect()
+        };
+        let mut filled = fresh();
+        fill(&table, &mut filled);
+
+        let work = explain(&table, &mut fresh(), 1, 2).unwrap();
+        assert_eq!(work.value, filled[1][2]);
+        let steps: Vec<(&str, Value)> = work
+            .steps
+            .iter()
+            .map(|step| (step.math.as_str(), step.result.clone()))
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                ("5 > 3", Value::Number(1.0)),
+                ("10 - 3", Value::Number(7.0)),
+                ("7 / 3", Value::Number(7.0 / 3.0)),
+                ("round(2.3333333333333335, 2)", Value::Number(2.33)),
+                ("ifthen(1, 2.33, …)", Value::Number(2.33)),
+            ]
+        );
+        let inputs: Vec<(usize, Option<usize>)> = work.inputs.iter().map(|i| (i.column, i.row)).collect();
+        assert_eq!(inputs, [(0, Some(1)), (1, Some(1)), (0, Some(0))]);
+
+        // The other branch, a negative number, and an empty cell.
+        let work = explain(&table, &mut fresh(), 0, 2).unwrap();
+        assert_eq!(work.steps.last().unwrap().math, "ifthen(0, …, (-1))");
+        let work = explain(&table, &mut fresh(), 2, 2).unwrap();
+        assert_eq!((work.value, work.steps.len()), (Value::Missing, 0));
+
+        // A formula that divides by zero says where it stopped.
+        let broken = TableDefinition::new("T").with(ColumnDefinition::formula("1 + 4 / 0"));
+        let work = explain(&broken, &mut [vec![Value::Missing]], 0, 0).unwrap();
+        assert_eq!(
+            work.steps,
+            [FormulaStep {
+                math: "4 / 0".into(),
+                result: Value::Missing
+            }]
+        );
+        assert!(!reads_other_rows(&broken));
+        // One that cannot be computed at all says why.
+        let broken = TableDefinition::new("T").with(ColumnDefinition::formula("1 +"));
+        assert!(explain(&broken, &mut [vec![Value::Missing]], 0, 0).is_err());
+        assert!(explain(&table, &mut fresh(), 0, 0).is_err());
     }
 
     #[test]

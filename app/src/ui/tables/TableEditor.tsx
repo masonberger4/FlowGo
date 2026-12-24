@@ -7,13 +7,16 @@ import {
   tableStat,
   useTablesState,
   type ColumnRecord,
+  type PreviewRow,
   type StarterTable,
   type TableRow,
   type TablesState,
 } from "../../state/tables";
 import { useAppState, useStore } from "../../state/store";
+import type { MathRequest } from "../../state/math";
 import { CloseIcon } from "../icons";
 import { useEscape } from "../keys";
+import { MathNumber } from "../math/MathNumber";
 
 interface Draft {
   kind: "statistic" | "keyword" | "formula";
@@ -134,6 +137,16 @@ export function TableEditor() {
   const table: TableRow | null = state.tables.find((row) => row.id === state.current) ?? null;
   const column = columnOf(draft);
   const idle = busy === null;
+  // The preview shows the columns that are not hidden, in order.
+  const shown = table === null ? [] : table.columns.flatMap((col, at) => (col.hidden ? [] : [at]));
+  /** Opens the math of a cell of the preview. Keywords and empty cells are not calculated. */
+  const mathOf = (row: PreviewRow, visible: number): MathRequest | null => {
+    const at = shown[visible];
+    if (table === null || state.loading || at === undefined || row.cells[visible] === "") return null;
+    if (table.columns[at]?.kind === "keyword") return null;
+    const cell = row.sample === null ? { summary: row.label === "SD" ? "sd" : "mean" } : { sample: row.sample };
+    return { command: "math.table", args: { id: table.id, group: state.group, column: at, ...cell } };
+  };
   const ancestors = draft.path === "" ? [] : draft.path.split("/").slice(0, -1);
 
   return (
@@ -461,12 +474,17 @@ export function TableEditor() {
                           <tr key={at} className={row.sample === null ? "tables-summary" : undefined}>
                             <th scope="row">{row.label}</th>
                             {row.cells.map((cell, i) => (
-                              <td key={i}>{cell}</td>
+                              <td key={i}>
+                                <MathNumber request={mathOf(row, i)}>{cell}</MathNumber>
+                              </td>
                             ))}
                           </tr>
                         ))}
                       </tbody>
                     </table>
+                  )}
+                  {state.preview !== null && state.preview.headers.length > 0 && (
+                    <p className="derived-none">Click a number to see its math.</p>
                   )}
                   {state.preview !== null && state.preview.problems.length > 0 && (
                     <details className="derived-hint">

@@ -15,6 +15,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `app-compare.md`: a control in grey behind the plot
 - `app-plot-drawing.md`: plot types and gate drawing
 - `app-panels.md`: gating tree and statistics panels
+- `show-math.md`: numbers that open to their math
 - `app-save-bisector.md`: save prompt and bisector gate
 - `app-branding.md`: logos
 - `app-updates.md`: update check, versions and releases

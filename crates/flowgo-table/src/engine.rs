@@ -208,6 +208,53 @@ impl Summary {
     }
 }
 
+/// How a column's Mean and SD are written. A mean of counts is not a count,
+/// so it is rounded like any number.
+fn summary_kind(column: &ColumnDefinition) -> ValueKind {
+    match column.value_kind() {
+        ValueKind::Count => ValueKind::Plain,
+        kind => kind,
+    }
+}
+
+/// A number of a column as the table writes it: the cell, and the number
+/// the column's Mean and SD rows count, which is the rounded one in
+/// FlowJo's number style.
+pub fn written(value: f64, column: &ColumnDefinition, style: NumberStyle) -> (Cell, Option<f64>) {
+    let shown = show_number(value, column.value_kind(), style);
+    (shown.cell, shown.number)
+}
+
+/// What is behind a column's Mean and SD rows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SummaryWork {
+    /// How many numbers the column has.
+    pub count: u64,
+    /// Their sum.
+    pub sum: f64,
+    /// The sum of their squared distances from the mean.
+    pub squares: f64,
+    /// The mean, and its cell.
+    pub mean: Option<(f64, Cell)>,
+    /// The standard deviation, and its cell.
+    pub sd: Option<(f64, Cell)>,
+}
+
+/// The working of a column's Mean and SD rows, from the numbers its cells
+/// show ([`written`]).
+pub fn explain_summary(numbers: &[f64], column: &ColumnDefinition, style: NumberStyle) -> SummaryWork {
+    let mut summary = Summary::default();
+    numbers.iter().for_each(|number| summary.add(*number));
+    let cell = |value: f64| (value, show_number(value, summary_kind(column), style).cell);
+    SummaryWork {
+        count: summary.count,
+        sum: summary.sum,
+        squares: summary.squares,
+        mean: summary.mean().map(cell),
+        sd: summary.sd().map(cell),
+    }
+}
+
 /// A summary row: its label, and what it shows of a column.
 type SummaryRow = (&'static str, fn(&Summary) -> Option<f64>);
 
@@ -402,13 +449,8 @@ impl<'d, K: TableSink> TableRun<'d, K> {
                 self.cells.clear();
                 self.cells.push(Cell::Text(label.to_owned()));
                 for (column, summary) in self.columns.iter().zip(&self.summaries) {
-                    // A mean of counts is not a count, so it is rounded like any number.
-                    let kind = match column.value_kind() {
-                        ValueKind::Count => ValueKind::Plain,
-                        kind => kind,
-                    };
                     let cell = statistic(summary).map_or(Cell::Empty, |number| {
-                        show_number(number, kind, self.options.numbers).cell
+                        show_number(number, summary_kind(column), self.options.numbers).cell
                     });
                     self.cells.push(cell);
                 }
@@ -469,6 +511,26 @@ mod tests {
         assert_eq!(out.rows[1][1].text(), "2.004");
         assert_eq!(out.rows[3][1].text(), "2.5");
         assert!(matches!(out.rows[4][1], Cell::Number { value, .. } if (value - 0.701_449).abs() < 1e-6));
+    }
+
+    #[test]
+    fn the_summary_rows_can_be_worked_out_again() {
+        let column = ColumnDefinition::statistic("Cells", StatisticKind::FreqOfParent);
+        let table = TableDefinition::new("T").with(column.clone());
+        let values = [81.25, 64.04, 7.777, 99.96];
+        let options = TableOptions::default();
+        let mut run = TableRun::start(&table, options, MemoryTable::default()).unwrap();
+        let mut numbers = Vec::new();
+        for value in values {
+            run.add_row("A", &[Value::Number(value)]).unwrap();
+            numbers.extend(written(value, &column, options.numbers).1);
+        }
+        assert_eq!(numbers, [81.2, 64.0, 7.78, 100.0]);
+        let rows = run.finish().unwrap().rows;
+        let work = explain_summary(&numbers, &column, options.numbers);
+        assert_eq!((work.count, work.mean.unwrap().1), (4, rows[5][1].clone()));
+        assert_eq!(work.sd.unwrap().1, rows[6][1]);
+        assert_eq!(work.sum, 81.2 + 64.0 + 7.78 + 100.0);
     }
 
     #[test]

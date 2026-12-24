@@ -1,0 +1,141 @@
+/* The math behind a number: the numbers that open it, and its window
+   (src/ui/math). The veil and the sheet are those of flowjo.css. */
+
+.math-number {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: inherit;
+  text-decoration: underline dotted transparent;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.math-number:hover,
+.math-number:focus-visible {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}
+
+/* Over the window the number is in, such as the table editor. */
+.fj-veil.math-veil {
+  z-index: 45;
+}
+
+.fj-sheet.math-sheet {
+  width: min(620px, 100%);
+  height: auto;
+  max-height: 100%;
+}
+
+.fj-head.math-head {
+  align-items: center;
+  gap: 8px;
+}
+
+.math-head h2 {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.math-place {
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.math-body {
+  min-height: 0;
+  padding: 14px 20px 18px;
+  overflow: auto;
+}
+
+.math-body h3 {
+  margin: 0 0 4px;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.math-body section {
+  margin-bottom: 14px;
+}
+
+.math-formula {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.math-inputs {
+  max-height: 260px;
+  margin: 0;
+  overflow: auto;
+}
+
+.math-inputs > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.math-inputs dt {
+  color: var(--text-soft);
+  overflow-wrap: anywhere;
+}
+
+.math-inputs dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.math-inputs .math-number {
+  text-decoration-color: currentColor;
+}
+
+.math-steps {
+  margin: 0;
+  padding-left: 20px;
+}
+
+.math-steps li {
+  padding: 3px 0;
+}
+
+.math-what {
+  display: block;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.math-line {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.math-equals {
+  color: var(--text-faint);
+}
+
+.math-result p {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.math-note {
+  margin: 0 0 6px;
+  color: var(--text-soft);
+  font-size: 12px;
+}

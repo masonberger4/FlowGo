@@ -216,6 +216,11 @@ preference of the computer and not part of a workspace. The copy button
 puts the numbers on the clipboard in full, tab-separated. Statistics are
 not stored in the workspace, so they do not reach table export.
 
+A derived number is shown inside `MathNumber` (`src/ui/math`): a click opens
+its math, the formula with the actual inputs and each step, from the
+engine's `math.*` commands. `memory/show-math.md` says how to add it to
+another kind of number.
+
 What the panels show is worked out in `src/ui/gateTree.ts` and
 `src/ui/statistics.ts`, without React, and covered by the unit tests. The
 panels' styles are in `src/styles/panels.css`, which the panels import

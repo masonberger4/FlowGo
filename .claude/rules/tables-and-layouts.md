@@ -21,6 +21,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 
 - `table-export.md`, `flowjo-table-export.md`: table export and FlowJo's format
 - `app-tables.md`, `app-tables-formulas.md`, `app-tables-tableau.md`: the table editor, formulas and Tableau
+- `show-math.md`: the math behind a table cell, and the pattern for other numbers
 - `layout-engine.md`: drawing and exporting layouts
 - `app-layouts.md`: the layouts screen
 - `app-heatmap.md`: plate heat maps
