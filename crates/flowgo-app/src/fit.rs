@@ -31,6 +31,21 @@ const TAIL: f64 = 0.001;
 pub(crate) const VALUES: usize = 262_144;
 /// How many samples of a plate set its default scatter axes.
 pub(crate) const MATES: usize = 4;
+/// How many samples of a plate set the default axes of its unmixed dyes.
+/// They are taken from all over it, because the rows of a plate often hold
+/// different cells, and some spread much more than others.
+pub(crate) const SPREAD: usize = 8;
+/// How wide the straight part of an unmixed dye's axis is, in standard
+/// deviations of the cells around zero. From one deviation on, a bell of
+/// values has one peak on the axis; a narrower part gives it two.
+const STRAIGHT: f64 = 1.5;
+/// The most times wider than the detector's own the straight part gets.
+/// Beyond it dim cells would no longer be told from unstained ones.
+const WIDER: f64 = 10.0;
+/// The fewest values below zero that say how far cells spread around it.
+const BELOW: usize = 50;
+/// The share of the values that must lie below zero for the same.
+const BELOW_SHARE: f64 = 0.02;
 /// The most decades a fitted log axis covers.
 const LOG_DECADES: f64 = 8.0;
 /// The part of a fitted biexponential axis given to its linear part, the
@@ -102,6 +117,90 @@ pub fn fit(kind: FitKind, mut values: Vec<f64>) -> Result<ScaleSpec, AppError> {
         FitKind::Log => log(&values),
         FitKind::Biex => Ok(biex(&values)),
     }
+}
+
+/// Which samples of a plate of `count` set the axes of its unmixed dyes:
+/// up to [`SPREAD`] of them at even steps, the first and last included.
+pub(crate) fn spread(count: usize) -> Vec<usize> {
+    if count <= SPREAD {
+        return (0..count).collect();
+    }
+    (0..SPREAD)
+        .map(|at| (at * (count - 1) + (SPREAD - 1) / 2) / (SPREAD - 1))
+        .collect()
+}
+
+/// Up to which value a biexponential axis is about straight: it is as
+/// dense at zero as an inverse hyperbolic sine axis with this cofactor that
+/// has the same decades. Nothing for another axis.
+fn straight(spec: &ScaleSpec) -> Option<f64> {
+    if !matches!(spec, ScaleSpec::Biex { .. }) {
+        return None;
+    }
+    let scale = spec.scale().ok()?;
+    let step = 1.0 / 256.0;
+    let zero = scale.position(0.0);
+    let at_zero = (scale.value_at(zero + step) - scale.value_at(zero - step)) / (2.0 * step);
+    let decades = (scale.value_at(1.0) / scale.value_at(1.0 - step)).ln() / step;
+    let straight = at_zero / decades;
+    (straight.is_finite() && straight > 0.0).then_some(straight)
+}
+
+/// How wide the straight part of the axis of an unmixed dye should be for
+/// these values, or zero when they do not say.
+///
+/// Unmixed values of cells without the dye lie around zero, half of them
+/// below it, so the values below zero show how far they spread. Values far
+/// below it belong to cells that another stain has driven off the
+/// instrument's range, and are left out.
+pub(crate) fn straight_part(declared: &ScaleSpec, values: &[f64]) -> f64 {
+    let Some(own) = straight(declared) else {
+        return 0.0;
+    };
+    let furthest = 3.0 * WIDER * own;
+    let mut below: Vec<f64> = values
+        .iter()
+        .filter(|value| **value < 0.0 && **value > -furthest)
+        .map(|value| -value)
+        .collect();
+    if below.len() < BELOW || (below.len() as f64) < BELOW_SHARE * values.len() as f64 {
+        return 0.0;
+    }
+    below.sort_unstable_by(f64::total_cmp);
+    // Of a bell around zero, 68% lie within one standard deviation.
+    STRAIGHT * quantile(&below, 0.6827)
+}
+
+/// The biexponential axis `declared` with a straight part that reaches
+/// `wanted`, and the same top and width basis. It is never narrower than
+/// the declared one, and at most [`WIDER`] times as wide.
+///
+/// Fewer positive decades under the same top widen the straight part: one
+/// decade less makes it ten times as wide.
+pub(crate) fn around_zero(declared: &ScaleSpec, wanted: f64) -> ScaleSpec {
+    let (
+        Some(own),
+        &ScaleSpec::Biex {
+            pos,
+            neg,
+            width_basis,
+            max_range,
+        },
+    ) = (straight(declared), declared)
+    else {
+        return *declared;
+    };
+    if wanted <= own {
+        return *declared;
+    }
+    let fewer = (wanted / own).min(WIDER).log10();
+    let fitted = ScaleSpec::Biex {
+        pos: (((pos - fewer) * 100.0).round() / 100.0).max(BIEX_POS.min(pos)),
+        neg,
+        width_basis,
+        max_range,
+    };
+    if fitted.scale().is_ok() { fitted } else { *declared }
 }
 
 /// The value that `share` of the sorted values lie below.
@@ -295,6 +394,78 @@ mod tests {
             scale.position(quantile(&sorted, TAIL)),
             scale.position(quantile(&sorted, 1.0 - TAIL)),
         )
+    }
+
+    /// How deep the deepest dip between two peaks of the values is on the
+    /// axis, as a share of the lower peak.
+    fn dip(spec: &ScaleSpec, values: &[f64]) -> f64 {
+        let scale = spec.scale().unwrap();
+        let mut bins = vec![0.0f64; 64];
+        for value in values {
+            bins[(scale.position(*value) * 64.0).clamp(0.0, 63.0) as usize] += 1.0;
+        }
+        (1..63)
+            .map(|at| {
+                let left = bins[..at].iter().copied().fold(0.0, f64::max);
+                let right = bins[at + 1..].iter().copied().fold(0.0, f64::max);
+                let lower = left.min(right);
+                // A few events beyond the rest are no peak.
+                if lower < 0.01 * values.len() as f64 {
+                    0.0
+                } else {
+                    1.0 - bins[at] / lower
+                }
+            })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn unmixed_cells_around_zero_stay_one_group() {
+        let declared = ScaleSpec::default_for("B5 (575)-A", 2_147_483_648.0, Some("FACSDiscover A8"));
+        let own = straight(&declared).unwrap();
+        assert!((5.0e3..5.3e3).contains(&own), "{own}");
+
+        let cells = bell(0.0, 2.0e4, 20_000);
+        assert!(dip(&declared, &cells) > 0.2, "{}", dip(&declared, &cells));
+        let mut all = cells.clone();
+        // Cells that another stain has driven far below zero.
+        all.extend(bell(-3.0e6, 2.0e5, 5_000));
+        let wanted = straight_part(&declared, &all);
+        let fitted = around_zero(&declared, wanted);
+        let straight_now = straight(&fitted).unwrap();
+        assert!(
+            (straight_now / wanted - 1.0).abs() < 0.05,
+            "{straight_now} for {wanted}"
+        );
+        assert!((2.0e4..4.0e4).contains(&straight_now), "{straight_now}");
+        assert!(dip(&fitted, &cells) < 0.05, "{}", dip(&fitted, &cells));
+        survives_a_workspace(&fitted);
+
+        // Cells that spread little keep the detector's own axis, and so do
+        // too few values and values that are all above zero.
+        for values in [
+            bell(0.0, 500.0, 20_000),
+            bell(0.0, 2.0e4, 60),
+            spread(1.0, 1.0e5, 1_000),
+        ] {
+            assert_eq!(
+                around_zero(&declared, straight_part(&declared, &values)),
+                declared
+            );
+        }
+        // However far they spread, dim cells keep some room.
+        let widest = around_zero(&declared, 1.0e9);
+        let times = straight(&widest).unwrap() / own;
+        assert!((9.5..10.5).contains(&times), "{times}");
+        let linear = ScaleSpec::Linear { min: 0.0, max: 1.0 };
+        assert_eq!(around_zero(&linear, 1.0e9), linear);
+    }
+
+    #[test]
+    fn the_samples_that_set_an_axis_come_from_all_over_the_plate() {
+        assert_eq!(super::spread(3), [0, 1, 2]);
+        assert_eq!(super::spread(96), [0, 14, 27, 41, 54, 68, 81, 95]);
+        assert!(super::spread(0).is_empty());
     }
 
     /// A fitted scale is written to a workspace and read back as itself.

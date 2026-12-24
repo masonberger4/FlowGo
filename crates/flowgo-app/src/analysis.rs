@@ -12,7 +12,7 @@ use flowgo_analysis::{
     AddPopulation, Batch, CacheSource, CopyTree, Held, NamedRule, RemovePopulation, RenamePopulation,
     Resolved, SetRule, SetScale, TreeDef, Unresolved, created_populations, gate_parameters,
 };
-use flowgo_cache::SourceId;
+use flowgo_cache::{SourceId, ValueType};
 use flowgo_comp::Unmixer;
 use flowgo_fcs::FcsFile;
 use flowgo_fcs::scale::flowjo_rescale;
@@ -253,6 +253,10 @@ pub(crate) struct Sampled {
     /// The files of the first samples of the plate with the same
     /// parameters, whose events set the default scatter axes of all of it.
     mates: Vec<String>,
+    /// The files of samples from all over the plate with the same
+    /// parameters, whose events set the default axes of its unmixed dyes.
+    /// Empty when the sample's matrix is not a spectral one.
+    spread: Vec<String>,
     revision: u64,
     /// The stored populations and scales, when the sample has any.
     pub(crate) def: Option<TreeDef>,
@@ -290,6 +294,7 @@ impl Sampled {
         // fit the sample adds none, and a gate on one of its results then
         // says why it has no count.
         let (mut unmixer, mut derived, mut matrix_problem) = (None, Vec::new(), None);
+        let mut spectral = false;
         if let Some(matrix) = open.model.matrix_of(&key).and_then(|id| open.model.matrix(id)) {
             let own: Vec<&str> = names.iter().map(String::as_str).collect();
             match Unmixer::new(matrix, &own) {
@@ -309,21 +314,28 @@ impl Sampled {
                     }
                     names.extend(ready.output_names().iter().cloned());
                     unmixer = Some(ready);
+                    spectral = matrix.spectral;
                 }
                 Err(error) => matrix_problem = Some(error.to_string()),
             }
         }
-        let mates = open
-            .samples
-            .values()
-            .filter(|other| {
+        let plate = || {
+            open.samples.values().filter(|other| {
                 other.panel == record.panel
                     && other.plate() == record.plate()
                     && other.cytometer() == record.cytometer()
             })
-            .take(fit::MATES)
-            .map(|other| other.path.clone())
-            .collect();
+        };
+        let mates = plate().take(fit::MATES).map(|other| other.path.clone()).collect();
+        let spread = if spectral {
+            let plate: Vec<&SampleRecord> = plate().collect();
+            fit::spread(plate.len())
+                .into_iter()
+                .map(|at| plate[at].path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         // Derived parameters come last, so that a formula can use the
         // results of the matrix.
         let matrix_end = names.len();
@@ -347,6 +359,7 @@ impl Sampled {
             matrix_problem,
             rescale,
             mates,
+            spread,
         })
     }
 
@@ -587,7 +600,13 @@ impl Session {
     /// the plate set it for every sample of the plate, so that they can be
     /// compared, and samples added later do not move it. When no file can
     /// be read the axis is the parameter's own range.
+    ///
+    /// An unmixed dye gets the axis of the detector it is named after, with
+    /// a part around zero that is wide enough for the plate's cells.
     fn default_spec(&self, sample: &Sampled, position: usize) -> ScaleSpec {
+        if !sample.spread.is_empty() && (sample.file_parameters()..sample.matrix_end()).contains(&position) {
+            return self.unmixed_specs(sample)[position - sample.file_parameters()];
+        }
         let declared = sample.declared_spec(position);
         if position >= sample.file_parameters() || !declared.is_beyond_events(&sample.names[position]) {
             return declared;
@@ -616,17 +635,75 @@ impl Session {
         }
     }
 
+    /// The default scales of the results of a sample's spectral matrix, in
+    /// their order: fitted together, since a file is unmixed into all of
+    /// them at once.
+    fn unmixed_specs(&self, sample: &Sampled) -> Arc<[ScaleSpec]> {
+        let own = sample.file_parameters();
+        let positions: Vec<usize> = (own..sample.matrix_end()).collect();
+        let declared: Vec<ScaleSpec> = positions.iter().map(|at| sample.declared_spec(*at)).collect();
+        let Some(unmixer) = &sample.unmixer else {
+            return declared.into();
+        };
+        // Another matrix gives the same events other amounts.
+        let matrix: Vec<_> = (0..positions.len())
+            .map(|output| unmixer.column_key(output, ValueType::F32))
+            .collect();
+        let key = (sample.spread.clone(), format!("{matrix:?}"));
+        let mut fitted = self.unmixed_scales.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(specs) = fitted.get(&key) {
+            return specs.clone();
+        }
+        let mut widths = vec![Vec::new(); positions.len()];
+        let mut read = false;
+        for path in &sample.spread {
+            let Ok(Some(mut source)) = self.file_source(sample, Path::new(path), Some(unmixer), &positions)
+            else {
+                continue;
+            };
+            for (at, position) in positions.iter().enumerate() {
+                if let Ok(values) = plot::values(&mut source, *position, None, fit::VALUES / fit::SPREAD) {
+                    read = true;
+                    widths[at].push(fit::straight_part(&declared[at], &values));
+                }
+            }
+        }
+        let specs: Arc<[ScaleSpec]> = declared
+            .iter()
+            .zip(&widths)
+            .map(|(spec, widths)| fit::around_zero(spec, widths.iter().copied().fold(0.0, f64::max)))
+            .collect();
+        if read {
+            fitted.insert(key, specs.clone());
+        }
+        specs
+    }
+
     /// Values of the file parameter at `position` in a file that has the
     /// same parameters as `sample`.
     fn file_values(&self, sample: &Sampled, path: &Path, position: usize) -> Result<Vec<f64>, AppError> {
+        match self.file_source(sample, path, None, &[position])? {
+            Some(mut source) => plot::values(&mut source, position, None, fit::VALUES / fit::MATES),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The events of a file for the parameters `wanted` of `sample`, or
+    /// nothing when the file has other parameters.
+    fn file_source(
+        &self,
+        sample: &Sampled,
+        path: &Path,
+        unmixer: Option<&Unmixer>,
+        wanted: &[usize],
+    ) -> Result<Option<CacheSource>, AppError> {
         let file = FcsFile::open(path).map_err(|e| AppError::fcs(path, &e))?;
         if file.parameters().len() != sample.file_parameters() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let id = SourceId::of(&file)?;
-        let mut source =
-            CacheSource::for_sample(&self.cache()?, &file, id, None, &[position], sample.rescale)?;
-        plot::values(&mut source, position, None, fit::VALUES / fit::MATES)
+        let source = CacheSource::for_sample(&self.cache()?, &file, id, unmixer, wanted, sample.rescale)?;
+        Ok(Some(source))
     }
 
     /// The scale the parameter at `position` is shown on, and whether it is

@@ -143,8 +143,22 @@ test("gates every sample of the plate with gates of its own, as one step", async
   expect(new Set(outlines).size).toBe(3);
 
   // One undo takes them all away again.
+  const usual = (await tree(page, ids[1] ?? 0)).find((population) => population.name === "Cells")?.count ?? 0;
   await page.getByRole("button", { name: "Undo" }).click();
   for (const id of ids) {
     expect((await tree(page, id)).filter((population) => population.name !== "Small cells")).toEqual([]);
   }
+
+  // Tighter outlines keep fewer events.
+  await page.getByRole("button", { name: "Auto gate plate" }).click();
+  await expect(box.getByLabel("Outlines")).toHaveValue("usual");
+  await box.getByLabel("Outlines").selectOption("Tight");
+  await expect(box.getByText("Keeps only the dense middle of each cluster.")).toBeVisible();
+  await box.getByRole("button", { name: "Auto gate 3 samples" }).click();
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveAttribute("title", /Auto gate 3 samples/);
+  const tight = (await tree(page, ids[1] ?? 0)).find((population) => population.name === "Cells")?.count ?? 0;
+  expect(tight).toBeGreaterThan(0.5 * usual);
+  expect(tight).toBeLessThan(usual);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(async () => (await tree(page, ids[1] ?? 0)).length).toBe(0);
 });

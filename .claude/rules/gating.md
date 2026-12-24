@@ -19,6 +19,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `show-math.md`: the math behind a statistic, and the pattern for other numbers
 - `flowjo-gate-docs.md`: other statistics and gate types, from documentation
 - `axis-transforms.md`, `flowjo-transforms.md`: axis scales
+- `app-unmixed-axis.md`: the default axis of an unmixed dye
 - `gating-analysis.md`: gating through the cache
 - `gate-journal.md`: undoable gate edits
 - `app-gating-plots.md`, `app-axis-autoscale.md`, `app-ux-review.md`: the app commands and default axes

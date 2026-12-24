@@ -360,6 +360,9 @@ fn now_unix_ms() -> u64 {
         .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// The files the axes of unmixed dyes were fitted to, and the matrix.
+type UnmixedKey = (Vec<String>, String);
+
 /// One running FlowGo. Every method can be called from any thread.
 ///
 /// The session owns the memory budget, so everything that loads event data
@@ -377,6 +380,9 @@ pub struct Session {
     /// The default scatter axes fitted so far, by the files they were
     /// fitted to and the parameter's position.
     pub(crate) fitted_scales: Mutex<HashMap<(Vec<String>, usize), ScaleSpec>>,
+    /// The default axes of unmixed dyes fitted so far, by the files they
+    /// were fitted to and the matrix.
+    pub(crate) unmixed_scales: Mutex<HashMap<UnmixedKey, Arc<[ScaleSpec]>>>,
     /// The t-SNE, UMAP or FlowSOM run in progress.
     pub(crate) jobs: crate::embed::Jobs,
     /// The open workspace's last qFACS run.
@@ -403,6 +409,7 @@ impl Session {
             evaluations,
             default_scales: Mutex::new(HashMap::new()),
             fitted_scales: Mutex::new(HashMap::new()),
+            unmixed_scales: Mutex::new(HashMap::new()),
             jobs: crate::embed::Jobs::default(),
             last_qfacs: Mutex::new(None),
             last_legendplex: Mutex::new(None),

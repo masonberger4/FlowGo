@@ -186,10 +186,31 @@ fn a_plate_is_gated_as_one_step_of_undo() {
     call(&s, "history.redo", json!({}));
     assert_eq!(populations(&s, id).len(), 2);
 
-    // Nothing to place, or the same parameter twice, is refused.
+    // Every tightness is taken. These events have no sparse edge, so the
+    // outline is much the same.
+    let cells = |tightness: &str| {
+        call(&s, "history.undo", json!({}));
+        let step = json!({ "kind": "cells", "x": linear[0], "y": linear[1], "tightness": tightness });
+        call(
+            &s,
+            "gates.auto.plate",
+            json!({ "like": id, "samples": [id], "steps": [step] }),
+        );
+        populations(&s, id)[0]["count"].as_u64().unwrap()
+    };
+    let (loose, usual, tight) = (cells("loose"), cells("usual"), cells("tight"));
+    assert!(
+        loose >= usual && usual >= tight && tight > 0,
+        "{loose} {usual} {tight}"
+    );
+
+    // Nothing to place, or the same parameter twice, is refused, and so is
+    // a live gate asked to be tighter.
     for bad in [
         json!({ "like": id, "samples": [id], "steps": [] }),
         json!({ "like": id, "samples": [id], "steps": [{ "kind": "cells", "x": linear[0], "y": linear[0] }] }),
+        json!({ "like": id, "samples": [id], "steps": [
+            { "kind": "live", "x": biex[0], "y": linear[0], "tightness": "tight" }] }),
     ] {
         let error = dispatch(&s, "gates.auto.plate", bad).expect_err("refused");
         assert_eq!(error.code, "invalid");

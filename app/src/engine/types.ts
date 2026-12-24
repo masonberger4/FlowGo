@@ -255,12 +255,16 @@ export interface AutoPreview {
 /** What a step of `gates.auto.plate` looks for. */
 export type AutoKind = "cells" | "single_cells" | "live";
 
+/** How tight the outline of an automatic gate is. The live gate has no such setting. */
+export type AutoTightness = "loose" | "usual" | "tight";
+
 /** One gate of the series `gates.auto.plate` places. `x` and `y` are positions in the sample in focus. */
 export interface AutoStepSpec {
   kind: AutoKind;
   name?: string;
   x: number;
   y: number;
+  tightness?: AutoTightness;
 }
 
 /** The reply of `gates.auto.plate`. */

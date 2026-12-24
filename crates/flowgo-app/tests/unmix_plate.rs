@@ -137,6 +137,12 @@ struct Plates {
 /// something else, A06 and B01 are unstained and say so in their names,
 /// and the rest are stained samples.
 fn plates(name: &str) -> Plates {
+    plates_at(name, 1.0)
+}
+
+/// The same plates read by detectors with this much more gain, which
+/// spreads the unstained cells that much further around zero.
+fn plates_at(name: &str, gain: f32) -> Plates {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
         "flowgo-unmix-{name}-{}-{}",
@@ -156,7 +162,11 @@ fn plates(name: &str) -> Plates {
                 _ => ("sample", Some((&GREEN, 15_000.0))),
             };
             let path = dir.join(format!("{plate}_{well}_{kind}.fcs"));
-            write_fcs(&path, plate, &well, &cells(paths.len() as u64 + 1, dye));
+            let mut columns = cells(paths.len() as u64 + 1, dye);
+            for value in columns[3..3 + DETECTORS].iter_mut().flatten() {
+                *value *= gain;
+            }
+            write_fcs(&path, plate, &well, &columns);
             paths.push(path);
         }
     }
@@ -767,4 +777,68 @@ fn a_plate_whose_light_is_explained_gets_no_warning() {
             .any(|note| note.contains("were not checked for light")),
         "{reply}"
     );
+}
+
+#[test]
+fn unmixed_dyes_get_one_axis_for_the_plate_that_holds_the_cells_around_zero() {
+    let p = plates_at("axis", 8.0);
+    let shown = |sample: u64, name: &str| -> (Value, bool) {
+        let rows = p.call("scales.list", json!({ "sample": sample }));
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+            .clone();
+        (row["scale"].clone(), row["stored"].as_bool().unwrap())
+    };
+    let detector = shown(p.first[0], "B1-A").0;
+    let unmix = |controls: Value, method: &str| {
+        p.call(
+            "comp.unmix",
+            json!({ "samples": p.first, "controls": controls, "method": method }),
+        );
+    };
+    // A compensated detector is shown as the detector is, like in FlowJo.
+    unmix(p.controls(&p.first, &[0, 1, 2]), "compensation");
+    assert_eq!(shown(p.first[0], "Comp-B1-A").0, detector);
+    unmix(p.controls(&p.first, &[0, 1, 2]), "spectral");
+
+    // Every sample of the plate has the same axis, and none is stored.
+    let (dye, stored) = shown(p.first[0], "Comp-B1-A");
+    assert!(!stored);
+    for sample in &p.first {
+        assert_eq!(shown(*sample, "Comp-B1-A"), (dye.clone(), false));
+    }
+    // It ends where the detector's own does and gives zero at least as
+    // much room.
+    assert_eq!(dye["type"], "biex");
+    assert_eq!(dye["max_range"], detector["max_range"]);
+    let decades = |scale: &Value| scale["pos"].as_f64().unwrap();
+    assert!(decades(&dye) < decades(&detector), "{dye} {detector}");
+    assert!(decades(&dye) >= decades(&detector) - 1.0, "{dye} {detector}");
+    // The detectors keep theirs, and so do the samples without the matrix.
+    assert_eq!(shown(p.first[0], "B1-A").0, detector);
+
+    // The first gate stores the axis it is drawn on. Another matrix may
+    // change the default of the other samples, and never that one.
+    let at = |sample: u64, name: &str| {
+        p.call("scales.list", json!({ "sample": sample }))
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|row| row["name"] == name)
+            .unwrap()
+    };
+    p.call(
+        "gates.add",
+        json!({ "sample": p.first[0], "name": "Bright", "parent": null, "gate": {
+            "type": "rectangle", "x": at(p.first[0], "Comp-B1-A"), "y": at(p.first[0], "SSC-A"),
+            "x_range": { "min": 2.0e3, "max": 1.0e5 }, "y_range": { "min": 0.0, "max": 2.0e5 } } }),
+    );
+    assert_eq!(shown(p.first[0], "Comp-B1-A"), (dye.clone(), true));
+    assert_eq!(shown(p.first[1], "Comp-B1-A"), (dye.clone(), false));
+    unmix(p.controls(&p.first, &[0, 2]), "spectral");
+    assert_eq!(shown(p.first[0], "Comp-B1-A"), (dye, true));
 }

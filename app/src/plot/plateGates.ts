@@ -1,7 +1,7 @@
 // What "Auto gate plate" starts with: the usual first gates of a plate and
 // the parameters each is usually placed on, guessed from their names.
 
-import type { AutoKind, AutoPlateReport, AutoStepSpec } from "../engine/types";
+import type { AutoKind, AutoPlateReport, AutoStepSpec, AutoTightness } from "../engine/types";
 import { plural } from "../ui/gateTree";
 
 /** One gate the plate can be given, as the dialog shows it. */
@@ -66,10 +66,23 @@ export function rowsProblem(rows: readonly AutoRow[]): string | null {
   return null;
 }
 
-/** The rows that are switched on, as the engine takes them. */
-export function stepsOf(rows: readonly AutoRow[]): AutoStepSpec[] {
-  return rows.filter((row) => row.on).map(({ kind, name, x, y }) => ({ kind, name, x, y }));
+/**
+ * The rows that are switched on, as the engine takes them, with outlines
+ * this tight. The live gate lies in the gap between live and dead cells and
+ * has no outline to widen.
+ */
+export function stepsOf(rows: readonly AutoRow[], tightness: AutoTightness = "usual"): AutoStepSpec[] {
+  return rows
+    .filter((row) => row.on)
+    .map(({ kind, name, x, y }) => (kind === "live" ? { kind, name, x, y } : { kind, name, x, y, tightness }));
 }
+
+/** How tight the outlines can be, and what each choice does. */
+export const TIGHTNESS: readonly { value: AutoTightness; name: string; hint: string }[] = [
+  { value: "loose", name: "Loose", hint: "Keeps more of the sparse events around each cluster." },
+  { value: "usual", name: "Usual", hint: "Sits about where hand-drawn gates do." },
+  { value: "tight", name: "Tight", hint: "Keeps only the dense middle of each cluster." },
+];
 
 /** The gates to look at that the outcome lists before it only counts them. */
 const LISTED = 40;

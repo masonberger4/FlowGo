@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use flowgo_analysis::{AddChain, CacheSource, NamedRule};
 use flowgo_gate::{
     AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, Check, EventSource, GateError, OWN_FIT_EVENTS,
-    ParameterId, Placement, PopulationId, Scales, auto_gate, auto_gate_each,
+    ParameterId, Placement, PopulationId, Scales, Tightness, auto_gate, auto_gate_each,
 };
 use flowgo_journal::Command;
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,29 @@ pub enum AutoKind {
     Live,
 }
 
+/// How tight the outline of a gate of `gates.auto.plate` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoTightness {
+    /// With more of the sparse events around the cluster.
+    Loose,
+    /// Where hand-drawn gates usually sit.
+    #[default]
+    Usual,
+    /// Only the dense middle of the cluster.
+    Tight,
+}
+
+impl From<AutoTightness> for Tightness {
+    fn from(tightness: AutoTightness) -> Tightness {
+        match tightness {
+            AutoTightness::Loose => Tightness::Loose,
+            AutoTightness::Usual => Tightness::Usual,
+            AutoTightness::Tight => Tightness::Tight,
+        }
+    }
+}
+
 /// One gate of the series `gates.auto.plate` places.
 #[derive(Debug, Deserialize)]
 pub struct AutoStepSpec {
@@ -79,6 +102,10 @@ pub struct AutoStepSpec {
     pub x: usize,
     /// The parameter on the y axis, by its position in the sample `like`.
     pub y: usize,
+    /// How tight the outline is. The live gate is no outline: it lies in
+    /// the gap between live and dead cells and takes only the usual.
+    #[serde(default)]
+    pub tightness: AutoTightness,
 }
 
 /// The arguments of `gates.auto.plate`.
@@ -275,7 +302,7 @@ impl Session {
         }
         // What each step is called and which parameters it is on, by name.
         let like = self.sampled(arguments.like)?;
-        let mut named: Vec<(String, String, String, AutoKind)> = Vec::new();
+        let mut named: Vec<(String, String, String, AutoMethod)> = Vec::new();
         for step in &arguments.steps {
             like.check(step.x)?;
             like.check(step.y)?;
@@ -284,10 +311,15 @@ impl Session {
                     "An automatic gate needs two different parameters.",
                 ));
             }
-            let usual = match step.kind {
-                AutoKind::Cells => "Cells",
-                AutoKind::SingleCells => "Single Cells",
-                AutoKind::Live => "Live",
+            let (usual, method) = match step.kind {
+                AutoKind::Cells => ("Cells", AutoMethod::cells(step.tightness.into())),
+                AutoKind::SingleCells => ("Single Cells", AutoMethod::single_cells(step.tightness.into())),
+                AutoKind::Live if step.tightness == AutoTightness::Usual => ("Live", AutoMethod::Live),
+                AutoKind::Live => {
+                    return Err(AppError::invalid(
+                        "The live gate lies in the gap between live and dead cells, so it cannot be made looser or tighter.",
+                    ));
+                }
             };
             let name = step
                 .name
@@ -299,7 +331,7 @@ impl Session {
                 name.to_owned(),
                 like.names[step.x].clone(),
                 like.names[step.y].clone(),
-                step.kind,
+                method,
             ));
         }
 
@@ -373,18 +405,9 @@ impl Session {
             let steps: Vec<AutoStep> = named
                 .iter()
                 .zip(&positions)
-                .map(|((name, _, _, kind), (x, y))| {
-                    let method = match kind {
-                        AutoKind::Cells => AutoMethod::Cells {
-                            level: AutoMethod::CELLS_LEVEL,
-                        },
-                        AutoKind::SingleCells => AutoMethod::cluster(AutoMethod::SINGLETS_LEVEL),
-                        AutoKind::Live => AutoMethod::Live,
-                    };
-                    AutoStep {
-                        size,
-                        ..AutoStep::new(name, *x, *y, method)
-                    }
+                .map(|((name, _, _, method), (x, y))| AutoStep {
+                    size,
+                    ..AutoStep::new(name, *x, *y, method.clone())
                 })
                 .collect();
             let fitted: Result<Vec<Vec<AutoGate>>, GateError> = {
