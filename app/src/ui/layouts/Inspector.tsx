@@ -135,6 +135,10 @@ export function PlotInspector({ layouts, plot }: { layouts: LayoutStore; plot: P
           <input type="checkbox" checked={plot.legend} onChange={(event) => change({ legend: event.target.checked }, event.target.checked ? "Show legend of layout plot" : "Hide legend of layout plot")} />
           <span>Show the legend</span>
         </label>
+        <label className="layout-check" title="The gates drawn out of the population shown, on these parameters, with their percent of it as in the gating tree.">
+          <input type="checkbox" checked={plot.gates === true} onChange={(event) => change({ gates: event.target.checked }, event.target.checked ? "Show gates of layout plot" : "Hide gates of layout plot")} />
+          <span>Show gates and percentages</span>
+        </label>
         <div className="layout-box-fields">
           {(["x", "y", "width", "height"] as const).map((field) => (
             <label key={field}>

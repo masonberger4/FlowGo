@@ -47,6 +47,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::Sampled;
 use crate::error::AppError;
+use crate::gating::TreeReply;
 use crate::plot::{Axis, Frame};
 use crate::session::{Open, Session, WorkspaceState, run};
 
@@ -903,6 +904,7 @@ impl Session {
         &self,
         plot: &PlotItem,
         samples: &mut BTreeMap<u64, Option<Sampled>>,
+        trees: &mut BTreeMap<u64, Option<TreeReply>>,
         warnings: &mut Vec<String>,
     ) -> PlotScene {
         let density = plot.y_param.is_some();
@@ -1033,6 +1035,7 @@ impl Session {
         } else if x_axis.is_none() {
             note = Some("Nothing to draw".to_owned());
         }
+        let x_axis_drawn = x_axis.is_some();
         let x_axis = x_axis.as_ref().map_or_else(
             || AxisScene {
                 title: plot.x_param.clone(),
@@ -1069,6 +1072,11 @@ impl Session {
                 mode: plot.y_mode,
             },
         };
+        let outlines = if plot.gates && x_axis_drawn {
+            self.plot_gates(plot, shown, samples, trees)
+        } else {
+            Vec::new()
+        };
         PlotScene {
             x: plot.x,
             y: plot.y,
@@ -1077,7 +1085,7 @@ impl Session {
             x_axis,
             body,
             legend: plot.legend,
-            outlines: Vec::new(),
+            outlines,
             note,
         }
     }
@@ -1086,11 +1094,14 @@ impl Session {
     pub fn layout_scene(&self, layout: &LayoutRecord) -> (Scene, Vec<String>) {
         let mut warnings = Vec::new();
         let mut samples = BTreeMap::new();
+        let mut trees = BTreeMap::new();
         let items = layout
             .items
             .iter()
             .map(|item| match &item.kind {
-                ItemKind::Plot(plot) => SceneItem::Plot(self.plot_scene(plot, &mut samples, &mut warnings)),
+                ItemKind::Plot(plot) => {
+                    SceneItem::Plot(self.plot_scene(plot, &mut samples, &mut trees, &mut warnings))
+                }
                 ItemKind::Text(text) => SceneItem::Text(TextScene {
                     x: text.x,
                     y: text.y,
@@ -1115,7 +1126,8 @@ impl Session {
     }
 
     /// The picture of a layout for the editor: a frame whose data is a PNG
-    /// and whose header has its `width`, `height` and `warnings`.
+    /// and whose header has its `width`, `height` and `warnings`, and how many
+    /// plots have gates drawn on them (`plots_with_gates`).
     pub fn render_layout(&self, arguments: &RenderArgs) -> Result<Frame, AppError> {
         let layout = self.layout(arguments.id)?;
         let scale = arguments.scale.unwrap_or(PREVIEW_SCALE);
@@ -1133,6 +1145,11 @@ impl Session {
         };
         let (scene, mut warnings) = self.layout_scene(&layout.0);
         warnings.splice(0..0, layout.1);
+        let gated = scene
+            .items
+            .iter()
+            .filter(|item| matches!(item, SceneItem::Plot(plot) if !plot.outlines.is_empty()))
+            .count();
         let mut data = Vec::new();
         let done = render_png(
             &scene,
@@ -1149,6 +1166,7 @@ impl Session {
                 "layout": arguments.id,
                 "width": done.width,
                 "height": done.height,
+                "plots_with_gates": gated,
                 "warnings": warnings,
             }),
             data,

@@ -396,7 +396,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "show_layout",
             command: "layouts.render",
-            description: "A picture of a layout's page as it will be exported, and what could not be drawn. Look at it after make_layout.",
+            description: "A picture of a layout's page as it will be exported, how many plots have gates on them (plots_with_gates), and what could not be drawn. Look at it after make_layout.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(
@@ -941,7 +941,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "make_layout",
             command: "layouts.create",
-            description: "Makes a layout page of plots of one population, as one step of undo: overlay (histograms of up to 12 samples in one plot), grid (one plot per sample, side by side) or plate (one plot per sample, each at the place of its well). FlowGo sets sizes and places. Look at it with show_layout and write it with export_layout.",
+            description: "Makes a layout page of plots of one population, as one step of undo: overlay (histograms of up to 12 samples in one plot), grid (one plot per sample, side by side) or plate (one plot per sample, each at the place of its well). FlowGo sets sizes and places. The gates drawn out of that population on the same parameters are shown with their percent of it, as gating_tree gives it. Look at it with show_layout and write it with export_layout.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(
@@ -953,7 +953,8 @@ pub fn tools() -> Vec<Tool> {
                         "y": text("The y parameter's name or label; leave out for histograms."),
                         "arrange": { "type": "string", "enum": ["overlay", "grid", "plate"], "description": "Left out: overlay for histograms of up to 12 samples, otherwise grid." },
                         "columns": id("The plots in a row of a grid; FlowGo picks when left out."),
-                        "count_axis": { "type": "string", "enum": ["percent_of_max", "count"], "description": "The y axis of histograms: percent_of_max (default) compares samples of different sizes." }
+                        "count_axis": { "type": "string", "enum": ["percent_of_max", "count"], "description": "The y axis of histograms: percent_of_max (default) compares samples of different sizes." },
+                        "gates": { "type": "boolean", "description": "Show the gates and their percentages. True when left out." }
                     }),
                     "The samples to draw.",
                 ),

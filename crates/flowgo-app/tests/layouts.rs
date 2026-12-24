@@ -552,3 +552,188 @@ fn a_layout_is_repeated_over_a_group() {
     assert!(files[0]["path"].as_str().unwrap().ends_with("pages-1-a.jpg"));
     assert_eq!(files[0]["width"], 612);
 }
+
+/// The gates on each plot of a page: name, shares and whether dashed. With a
+/// `sample`, the first layers without a population show that sample instead.
+fn gates_on(session: &Session, id: u64, sample: Option<u64>) -> Vec<Vec<(String, Vec<String>, bool)>> {
+    let mut layout = session
+        .layouts()
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == id)
+        .unwrap()
+        .layout;
+    if let Some(sample) = sample {
+        for item in &mut layout.items {
+            if let flowgo_layout::ItemKind::Plot(plot) = &mut item.kind {
+                if plot.layers[0].population.is_none() {
+                    plot.layers[0].sample = sample;
+                }
+            }
+        }
+    }
+    let (scene, warnings) = session.layout_scene(&layout);
+    assert_eq!(warnings, Vec::<String>::new());
+    scene
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            flowgo_layout::SceneItem::Plot(plot) => Some(plot),
+            flowgo_layout::SceneItem::Text(_) => None,
+        })
+        .map(|plot| {
+            plot.outlines
+                .iter()
+                .map(|gate| {
+                    let shares = gate.shares.iter().map(|share| share.text.clone()).collect();
+                    (gate.label.clone(), shares, gate.dashed)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn gates_are_drawn_with_the_shares_of_the_gating_tree() {
+    let (dir, s, ids, names) = workspace("gates");
+    let add = |sample: u64, name: &str, parent: Option<u64>, gate: Value| -> u64 {
+        let made = call(
+            &s,
+            "gates.add",
+            json!({ "sample": sample, "name": name, "parent": parent, "gate": gate }),
+        );
+        made["ids"][0].as_u64().unwrap()
+    };
+    let half = |split: f64| json!({ "type": "range", "x": 0, "range": { "min": split, "max": null } });
+    let window = |edge: f64| {
+        json!({ "type": "rectangle", "x": 0, "y": 1,
+            "x_range": { "min": edge, "max": null }, "y_range": { "min": null, "max": null } })
+    };
+    let split = 60_000.0;
+    let a = add(ids[0], "Cells", None, window(split));
+    add(ids[0], "High", None, half(split));
+    // Below Cells: not on a plot of all events, and the only gate on its own.
+    add(ids[0], "Inner", Some(a), half(split * 1.5));
+    // The same gate at the same place, and one that sits elsewhere.
+    add(ids[1], "High", None, half(split));
+    add(ids[2], "High", None, half(split * 1.2));
+
+    let share = |sample: u64, name: &str| -> f64 {
+        let tree = call(&s, "gates.tree", json!({ "sample": sample }));
+        let rows = tree["populations"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["name"] == name).unwrap();
+        row["of_parent"].as_f64().unwrap()
+    };
+    let near = |text: &str, percent: f64| {
+        let shown: f64 = text.trim_end_matches('%').parse().unwrap();
+        assert!(
+            percent > 0.005 && (shown - percent).abs() <= 0.5001,
+            "{text} for {percent}"
+        );
+        assert!(
+            percent >= 99.95 || (shown - percent).abs() <= 0.0501,
+            "{text} for {percent}"
+        );
+    };
+
+    let layer = |sample: u64, population: Option<u64>, color: &str| json!({ "sample": sample, "population": population, "color": color });
+    let with_gates = |mut item: Value| {
+        item["gates"] = true.into();
+        item
+    };
+    let items = json!([
+        with_id(
+            1,
+            with_gates(plot(
+                60.0,
+                40.0,
+                &names[0],
+                Some(&names[1]),
+                json!([layer(ids[0], None, "#112233")])
+            ))
+        ),
+        with_id(
+            2,
+            with_gates(plot(
+                340.0,
+                40.0,
+                &names[0],
+                None,
+                json!([layer(ids[0], Some(a), "#112233")])
+            ))
+        ),
+        with_id(
+            3,
+            with_gates(plot(
+                60.0,
+                300.0,
+                &names[0],
+                None,
+                json!([layer(ids[0], None, "#cc0000"), layer(ids[1], None, "#0000cc")])
+            ))
+        ),
+        with_id(
+            4,
+            with_gates(plot(
+                340.0,
+                300.0,
+                &names[0],
+                None,
+                json!([layer(ids[0], None, "#cc0000"), layer(ids[2], None, "#0000cc")])
+            ))
+        ),
+        // Without the switch, as every page stored before it.
+        with_id(
+            5,
+            plot(
+                60.0,
+                540.0,
+                &names[0],
+                None,
+                json!([layer(ids[0], None, "#112233")])
+            )
+        ),
+    ]);
+    let made = call(&s, "layouts.create", json!({ "name": "Gated" }));
+    let id = made["ids"][0].as_u64().unwrap();
+    let page = made["layouts"][0]["page"].clone();
+    let stored = call(
+        &s,
+        "layouts.update",
+        json!({ "id": id, "layout": { "name": "Gated", "page": page, "items": items } }),
+    );
+    let kept = &stored["layouts"][0]["items"];
+    assert_eq!(
+        (&kept[0]["gates"], &kept[4]["gates"]),
+        (&json!(true), &Value::Null)
+    );
+
+    let found = gates_on(&s, id, None);
+    // The range gate is a band on the plot of two parameters.
+    let labels: Vec<&str> = found[0].iter().map(|gate| gate.0.as_str()).collect();
+    assert_eq!(labels, ["Cells", "High"]);
+    near(&found[0][0].1[0], share(ids[0], "Cells"));
+    assert_eq!(found[1].len(), 1);
+    assert_eq!(found[1][0].0, "Inner");
+    near(&found[1][0].1[0], share(ids[0], "Inner"));
+    // One line for both samples, with a share for each.
+    assert_eq!((found[2].len(), found[2][0].1.len()), (1, 2));
+    near(&found[2][0].1[0], share(ids[0], "High"));
+    near(&found[2][0].1[1], share(ids[1], "High"));
+    // Two lines where the gate differs.
+    assert_eq!((found[3].len(), found[3][1].1.len()), (2, 2));
+    near(&found[3][1].1[1], share(ids[2], "High"));
+    assert!(found[4].is_empty());
+    // Another sample brings its own gates, as on the pages of a batch.
+    let other = gates_on(&s, id, Some(ids[2]));
+    near(&other[0][0].1[0], share(ids[2], "High"));
+
+    let (header, png) = picture(&s, json!({ "id": id, "scale": 2.0 }));
+    assert_eq!(header["plots_with_gates"], 4);
+    if let Ok(folder) = std::env::var("FLOWGO_TEST_PICTURES") {
+        fs::write(Path::new(&folder).join("gates.png"), png).unwrap();
+    }
+    for name in ["gates.svg", "gates.pdf", "gates.jpg"] {
+        call(&s, "layouts.export", json!({ "id": id, "path": dir.join(name) }));
+    }
+}

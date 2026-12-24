@@ -38,6 +38,7 @@ interface Layout {
     width: number;
     height: number;
     x_param: string;
+    gates?: boolean;
     text?: string;
     color?: string;
     border?: string | null;
@@ -111,6 +112,14 @@ test("a new layout takes an overlay of the selected samples, drawn by the engine
   expect(plot?.kind).toBe("plot");
   expect(plot?.x_param).toBe("FSC-A");
   expect(plot?.layers.map((layer) => layer.sample)).toEqual(samples.map((row) => row.id));
+
+  // A new plot shows its gates; the check box takes them off and puts them back.
+  const gates = page.getByLabel("Show gates and percentages");
+  await expect(gates).toBeChecked();
+  await gates.click();
+  await expect.poll(async () => (await plotNow(page))?.gates === true).toBe(false);
+  await gates.click();
+  await expect.poll(async () => (await plotNow(page))?.gates).toBe(true);
 });
 
 test("a plot is dragged and resized on the page", async ({ page }) => {

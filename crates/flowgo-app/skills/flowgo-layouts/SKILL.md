@@ -13,9 +13,9 @@ Use this when the person wants plots on a page, histograms laid over each other,
    - Compare a few samples in one plot: `arrange: "overlay"`. It holds up to 12 samples and only histograms, so give no `y`.
    - One plot for each sample, side by side: `arrange: "grid"`.
    - The whole plate, each plot at the place of its well: `arrange: "plate"`.
-3. Call `make_layout` with PICK, `arrange`, `name`, and `x` as the parameter's name or label, such as `x: "PE"`. Add `y` for a dot plot. Add `population` as the whole path, such as `population: "Cells/Single Cells/Live"`, as `plate_gates` shows it. Keep the number it gives as `layout`.
+3. Call `make_layout` with PICK, `arrange`, `name`, and `x` as the parameter's name or label, such as `x: "PE"`. Add `y` for a dot plot. Add `population` as the whole path, such as `population: "Cells/Single Cells/Live"`, as `plate_gates` shows it. The plots show the gates drawn out of that population on the same parameters, with the percentages of the gating tree. So to show how a gate was drawn, give the population above it: `population: "Cells"` shows the Single Cells gate. Add `gates: false` only when the person wants plain plots. Keep the number it gives as `layout`.
 4. Read `without_the_population`: those samples are not on the page. Tell the person which.
-5. Call `show_layout` with `id: <layout>` and read `warnings`. If you can see pictures, check that every plot has events in it.
+5. Call `show_layout` with `id: <layout>` and read `warnings` and `plots_with_gates`. If the person wanted gates and it is 0, the population has no gates on those parameters: check `plate_gates` for the population above the gate and its parameters. If you can see pictures, check that every plot has events in it.
 6. To save it, ask for the path unless the person gave one, and call `export_layout` with `id: <layout>` and `path`, a full path ending in `.pdf`, `.png`, `.svg`, `.jpg` or `.pptx`.
 
 ## Steps for a heat map

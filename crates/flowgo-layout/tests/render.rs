@@ -485,3 +485,62 @@ fn a_jpeg_at_any_quality_decodes() {
     }
     assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2], "{sizes:?}");
 }
+
+#[test]
+fn a_gate_is_drawn_with_its_name_clear_of_its_events() {
+    use flowgo_layout::{OutlineScene, ShareScene};
+    let gate = |low: f64, high: f64| OutlineScene {
+        label: "Cells".to_owned(),
+        points: vec![[low, low], [high, low], [high, high], [low, high]],
+        closed: true,
+        color: [255, 0, 0],
+        dashed: false,
+        shares: vec![ShareScene {
+            text: "12.3%".to_owned(),
+            color: [0, 0, 255],
+        }],
+    };
+    let draw_with = |outlines: Vec<OutlineScene>| {
+        let mut plot = density(60.0, 60.0);
+        if let Body::Density { layer, .. } = &mut plot.body {
+            layer.counts.iter_mut().for_each(|count| *count = 0);
+        }
+        plot.outlines = outlines;
+        let (left, bottom, side) = (plot.x, plot.y + plot.height, plot.width.min(plot.height));
+        assert_eq!(plot.width, plot.height, "the test reads a square plot");
+        let scene = Scene {
+            width: 400.0,
+            height: 400.0,
+            items: vec![SceneItem::Plot(plot)],
+        };
+        let (file, _) = draw(&scene, 72.0, 1 << 20);
+        let (info, pixels) = decode(&file);
+        let channels = info.line_size / info.width as usize;
+        move |from: [f64; 2], to: [f64; 2], blue: bool| {
+            let mut found = 0;
+            for row in (bottom - to[1] * side) as usize..(bottom - from[1] * side) as usize {
+                for column in (left + from[0] * side) as usize..(left + to[0] * side) as usize {
+                    let at = &pixels[row * info.line_size + column * channels..][..3];
+                    let ink = if blue { [at[2], at[0]] } else { [at[0], at[2]] };
+                    found += usize::from(ink[0] > ink[1].saturating_add(50));
+                }
+            }
+            found
+        }
+    };
+    // A large gate: a red line on its side, and the blue words inside.
+    let large = draw_with(vec![gate(0.1, 0.9)]);
+    assert!(large([0.05, 0.4], [0.15, 0.6], false) > 5);
+    assert!(large([0.11, 0.5], [0.89, 0.89], true) > 5);
+    // A small one: nothing but its line inside, and the words above.
+    let small = draw_with(vec![gate(0.4, 0.5)]);
+    assert_eq!(small([0.41, 0.41], [0.49, 0.49], true), 0);
+    assert!(small([0.35, 0.51], [0.95, 0.65], true) > 5);
+    // Two at one place: the second's words have a line of their own.
+    let two = draw_with(vec![gate(0.1, 0.9), gate(0.1, 0.9)]);
+    let (one, both) = (
+        large([0.11, 0.5], [0.89, 0.89], true),
+        two([0.11, 0.5], [0.89, 0.89], true),
+    );
+    assert!(both > one * 3 / 2, "{one} then {both}");
+}

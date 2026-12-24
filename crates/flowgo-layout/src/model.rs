@@ -121,6 +121,11 @@ pub struct PlotItem {
     /// Whether the list of layers is drawn under the plot.
     #[serde(default = "yes")]
     pub legend: bool,
+    /// Whether the gates drawn out of the populations shown are on the plot,
+    /// each with its share of its parent. Pages stored without this field
+    /// have no gates.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gates: bool,
     /// The populations, the first drawn first (at the back).
     #[serde(default)]
     pub layers: Vec<Layer>,
@@ -345,6 +350,7 @@ mod tests {
             y_param: None,
             y_mode: YMode::Modal,
             legend: true,
+            gates: true,
             layers: vec![Layer {
                 sample: 3,
                 population: Some(9),

@@ -251,6 +251,7 @@ pub fn make(session: &Session, mut arguments: Map<String, Value>) -> Result<Valu
         None | Some("percent_of_max") => YMode::Modal,
         Some(_) => return Err(AppError::invalid("count_axis is percent_of_max or count.")),
     };
+    let gates = arguments.get("gates").and_then(Value::as_bool).unwrap_or(true);
     if arrange == Arrange::Overlay && y_param.is_some() {
         return Err(AppError::invalid(
             "An overlay is of histograms: leave y out, or use arrange: grid.",
@@ -289,6 +290,7 @@ pub fn make(session: &Session, mut arguments: Map<String, Value>) -> Result<Valu
         y_param: y_param.clone(),
         y_mode,
         legend: arrange == Arrange::Overlay,
+        gates,
         layers,
     };
     let mut page = Page::default();
@@ -408,6 +410,7 @@ pub fn show(session: &Session, arguments: &Map<String, Value>) -> Result<(Value,
             "name": row.layout.name,
             "width": frame.header["width"],
             "height": frame.header["height"],
+            "plots_with_gates": frame.header["plots_with_gates"],
             "warnings": { "count": warnings.len(), "list": shortened(warnings, 4_000) },
         }),
         frame.data,
