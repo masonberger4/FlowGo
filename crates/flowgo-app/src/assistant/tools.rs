@@ -33,7 +33,7 @@ pub enum Confirm {
     IfWorkspaceOpen,
     /// When the samples' gates would lose a parameter to the new matrix.
     /// The tool finds that out itself, once it has the matrix, and answers
-    /// with a [`HELD`] error.
+    /// with an error of code `held`.
     IfGatesLost,
 }
 

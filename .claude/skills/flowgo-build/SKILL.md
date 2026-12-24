@@ -8,7 +8,7 @@ description: Use when building, fixing or changing FlowGo code, from finding the
 1. **Find the notes.** Read the notes that the rule for your files names, and search `memory/` for the rest (see `CLAUDE.md`).
 2. **Build.** Branch from the latest main. Touch only what the task needs.
 3. **Test what you changed**, with quiet output: the crates you touched, and in `app/` the unit tests and the browser specs for that screen (`npx playwright test e2e/NAME.spec.ts`, after `npm run build`). CI runs everything, so don't run the whole suite again locally. After a failure, run only what failed.
-4. **Before pushing:** `cargo fmt --all --check`, clippy for the crates you touched, and `npm run build`, which type-checks the browser tests too.
+4. **Before pushing:** `cargo fmt --all --check`, clippy for the crates you touched, `RUSTDOCFLAGS="-D warnings" cargo doc -q --no-deps -p CRATE` (a public doc comment must not link a private item), and `npm run build`, which type-checks the browser tests too.
 5. **Update the notes in the same pull request** (below).
 6. **Open the pull request** after merging main into the branch. CI takes 15 to 25 minutes, so wait for its event instead of polling. Merge when every job has passed. If it conflicts, see `memory/lessons-merging.md`.
 
