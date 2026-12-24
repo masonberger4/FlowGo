@@ -139,13 +139,24 @@ fn quantile(values: &mut [f64], p: f64) -> f64 {
 
 /// The space the autofluorescence signatures span, as perpendicular unit
 /// vectors.
-struct Glow(Vec<Vec<f64>>);
+#[derive(Clone, Debug)]
+pub(crate) struct Glow(Vec<Vec<f64>>);
 
 impl Glow {
-    fn of(model: &AfModel) -> Glow {
-        let mut basis: Vec<Vec<f64>> = Vec::new();
-        for signature in model.signatures() {
-            let Some(row) = unit(signature.signal.clone()) else {
+    pub(crate) fn of(model: &AfModel) -> Glow {
+        Glow(Vec::new()).with(
+            model
+                .signatures()
+                .iter()
+                .map(|signature| signature.signal.as_slice()),
+        )
+    }
+
+    /// The space of this glow and of `more` signatures together.
+    pub(crate) fn with<'a>(&self, more: impl Iterator<Item = &'a [f64]>) -> Glow {
+        let mut basis = self.0.clone();
+        for signal in more {
+            let Some(row) = unit(signal.to_vec()) else {
                 continue;
             };
             let mut left = row;
@@ -163,6 +174,13 @@ impl Glow {
             }
         }
         Glow(basis)
+    }
+
+    /// What the glow cannot make up of `signal`.
+    pub(crate) fn beyond(&self, signal: &[f64]) -> Vec<f64> {
+        let mut left = signal.to_vec();
+        self.take_out(&mut left);
+        left
     }
 
     /// Takes out of `event` what the glow can explain.
@@ -216,9 +234,7 @@ impl Glow {
 /// What the autofluorescence signatures of `model` cannot make up of
 /// `signal`, a value for each of the model's detectors.
 pub fn beyond_glow(model: &AfModel, signal: &[f64]) -> Vec<f64> {
-    let mut left = signal.to_vec();
-    Glow::of(model).take_out(&mut left);
-    left
+    Glow::of(model).beyond(signal)
 }
 
 /// The mean of `r rᵀ` over events, where `r` is what the glow leaves of an

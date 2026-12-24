@@ -18,3 +18,4 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `comp-screen.md`: the screen
 - `unmix-plate.md`: grading and pooling controls, unmixing a plate in one step, control maps
 - `dim-stain.md`: a live/dead dye or other dim stain every cell carries
+- `dyed-controls.md`: stain controls that also carry the dye, agreement beyond the glow, two stains of one colour

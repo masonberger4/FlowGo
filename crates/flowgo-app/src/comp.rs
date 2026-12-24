@@ -28,7 +28,7 @@ use flowgo_comp::auto::{self, Analysis, AutoOptions, Channels, Control, Detector
 use flowgo_comp::autofluor::{AfModel, AfOptions, UnstainedEvents};
 use flowgo_comp::carried::CarriedOptions;
 use flowgo_comp::controls::BuildOptions;
-use flowgo_comp::quality::{self, Grade, PoolOptions, Pooled};
+use flowgo_comp::quality::{self, Grade, PoolOptions, Pooled, Reason};
 use flowgo_comp::{CompError, Output, SpilloverMatrix};
 use flowgo_fcs::FcsFile;
 use flowgo_journal::{Command, CommandError, Edit, Step};
@@ -295,6 +295,15 @@ pub struct Preview {
     pub quality: Option<Quality>,
 }
 
+/// Controls of one stain that show only another stain's light.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowsOnly {
+    /// The stain whose light they show.
+    pub stain: String,
+    /// How many controls.
+    pub controls: usize,
+}
+
 /// One stain of a matrix and how far its signature can be trusted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StainRow {
@@ -323,6 +332,10 @@ pub struct StainRow {
     /// What is doubtful about the signature, as sentences.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasons: Vec<String>,
+    /// The controls left out because they show another stain's light and
+    /// none of this one's, by that other stain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shows_only: Vec<ShowsOnly>,
     /// The row of the matrix most like this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nearest: Option<String>,
@@ -813,6 +826,20 @@ fn quality_of(
             let row = rows.get(at);
             let nearest = row.and_then(|row| row.nearest);
             let behind = background.and_then(|(outputs, _)| outputs.get(at));
+            let mut shows_only: Vec<ShowsOnly> = Vec::new();
+            for control in pooled.controls.iter().filter(|control| control.stain == at) {
+                for reason in &control.reasons {
+                    if let Reason::ShowsOnly(other) = reason {
+                        match shows_only.iter_mut().find(|known| known.stain == *other) {
+                            Some(known) => known.controls += 1,
+                            None => shows_only.push(ShowsOnly {
+                                stain: other.clone(),
+                                controls: 1,
+                            }),
+                        }
+                    }
+                }
+            }
             StainRow {
                 stain: stain.label.clone(),
                 detector: matrix
@@ -827,6 +854,7 @@ fn quality_of(
                 best: picked[stain.best].id,
                 agreement: stain.agreement.and_then(|value| rounded(value, 3)),
                 reasons: stain.reasons.iter().map(|r| sentence(&r.to_string())).collect(),
+                shows_only,
                 nearest: nearest.and_then(|(other, _)| name_of(other)),
                 similarity: nearest.and_then(|(_, alike)| rounded(alike, 3)),
                 spread_factor: row.and_then(|row| row.spread).and_then(|v| rounded(v, 2)),
@@ -876,19 +904,37 @@ fn stain_notes(quality: &Quality) -> Vec<String> {
             _ => {}
         }
         if stain.controls > 1 {
-            let left = stain.controls - stain.used.len();
+            // Those that show another stain's light, then the rest.
+            let mut left_out: Vec<String> = stain
+                .shows_only
+                .iter()
+                .map(|other| {
+                    format!(
+                        "{} {} only the light of {} and none of {}",
+                        other.controls,
+                        if other.controls == 1 { "shows" } else { "show" },
+                        other.stain,
+                        stain.stain
+                    )
+                })
+                .collect();
+            let other: usize = stain.shows_only.iter().map(|other| other.controls).sum();
+            let left = stain.controls.saturating_sub(stain.used.len() + other);
+            if left > 0 {
+                left_out.push(format!(
+                    "{left} {} left out for being weaker or of another shape",
+                    if left == 1 { "was" } else { "were" }
+                ));
+            }
             notes.push(format!(
                 "{}: {} of {} controls went into the signature{}",
                 stain.stain,
                 stain.used.len(),
                 stain.controls,
-                if left == 0 {
+                if left_out.is_empty() {
                     ".".to_owned()
                 } else {
-                    format!(
-                        "; {left} {} left out for being weaker or of another shape.",
-                        if left == 1 { "was" } else { "were" }
-                    )
+                    format!("; {}.", left_out.join("; "))
                 }
             ));
         }
@@ -1049,9 +1095,16 @@ impl Session {
                             events: events.len() as u64,
                             explained: found.explained(),
                         });
-                        let missing = pooled
-                            .add_carried(&analysis, &controls, &events, &found, &CarriedOptions::default())
-                            .map_err(|e| comp_error(&e))?;
+                        let (beyond, missing) = quality::pool_beyond_glow(
+                            &analysis,
+                            &controls,
+                            &events,
+                            &found,
+                            &PoolOptions::default(),
+                            &CarriedOptions::default(),
+                        )
+                        .map_err(|e| comp_error(&e))?;
+                        pooled = beyond;
                         notes.extend(missing.iter().map(|(stain, why)| {
                             format!("{stain} could not be found by its color either: {why}.")
                         }));

@@ -511,6 +511,8 @@ export interface StainQuality {
   used: number[];
   best: number;
   reasons?: string[];
+  /** Controls left out because they show only another stain's light. */
+  shows_only?: { stain: string; controls: number }[];
   /** How much wider the other rows make this stain's results (1 is no wider). */
   spread_factor?: number;
   /** Where the unstained controls land in this stain after unmixing. */

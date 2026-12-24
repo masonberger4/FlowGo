@@ -1,6 +1,6 @@
 # A dim stain every cell carries: live/dead (viability) dye in the unmixing matrix
 
-- Engine: `flowgo_comp::carried` (method in the module doc) and `Pooled::add_carried` in `quality.rs`. `comp.run`, and so `comp.unmix` and unmix_plate, calls it by itself for a spectral matrix with autofluorescence on.
+- Engine: `flowgo_comp::carried` (method in the module doc), called from `quality::pool_beyond_glow`. `comp.run`, and so `comp.unmix` and unmix_plate, calls it by itself for a spectral matrix with autofluorescence on.
 - What triggers it: controls given as `stain` with a stain name, where the ordinary way (brighter than the unstained control in one detector) gives that stain no row or a poor one. The person gives the dye-only wells under one name; nothing else to set.
 - Method: take the autofluorescence signatures out of every event, find the direction in which dye-only events have the most light more than unstained ones, keep the wells whose directions agree (cosine 0.97), pool them.
 
@@ -18,9 +18,9 @@
 - Made-up plates: `crates/flowgo-app/tests/unmix_plate.rs`, one with a dim dye and one with unstained wells called a dye.
 
 ## Traps
-- Stained wells usually carry the dye as well. When no stained well is bright, the pooled "stain" can take the dye's color: the row then peaks in the dye's detector and the notes say the two look alike. Not solved; brighter controls are the way out.
+- Stained wells usually carry the dye as well, and the dim ones then show only the dye. Solved for a stain that has a few bright wells: dyed-controls.md.
 - Wells with an isotype control and the dye, given as that stain, can be found "by color" as the stain while the light is the dye's. Giving the dye-only wells too makes FlowGo notice (same color).
 
 ## Not built
 - A dead-cell control (heat-killed cells) as a bright dye control needs nothing new: it is an ordinary stain.
-- Taking the dye's light out of the stained controls before their signature is made.
+- Dye-only wells as the unstained events for stained wells: dyed-controls.md.
