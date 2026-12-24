@@ -21,6 +21,8 @@ interface Named {
   index: number;
   name: string;
   label?: string | null;
+  /** True for a compensated, unmixed or derived parameter. */
+  calculated?: boolean;
 }
 
 /** Forward scatter and side scatter, as BD (FSC, SSC) and the ZE5 (FS00, SS01) name them. */
@@ -36,6 +38,9 @@ const ends = (name: string, letter: string) => new RegExp(`-${letter}$`, "i").te
  * and live cells on a viability dye. A gate whose parameters cannot be
  * found by name starts switched off, and so does the live gate unless a
  * parameter is named or labelled as a viability dye.
+ *
+ * The assistant's tool starts from the same rule (`usual_steps` in
+ * crates/flowgo-app/src/auto.rs); one file of cases holds both to it.
  */
 export function usualRows(parameters: readonly Named[]): AutoRow[] {
   const find = (test: (parameter: Named) => boolean) => parameters.find(test)?.index ?? -1;
@@ -45,9 +50,11 @@ export function usualRows(parameters: readonly Named[]): AutoRow[] {
   const stem = forwardName.replace(/-A$/i, "");
   const partner = (letter: string) => find((p) => forward >= 0 && p.name.toLowerCase() === `${stem}-${letter}`.toLowerCase());
   const narrow = partner("W") >= 0 ? partner("W") : partner("H");
-  const dye = find(
-    (p) => !FORWARD.test(p.name) && !SIDE.test(p.name) && ends(p.name, "A") && (VIABILITY.test(p.label ?? "") || VIABILITY.test(p.name)),
-  );
+  const dyed = (p: Named) =>
+    !FORWARD.test(p.name) && !SIDE.test(p.name) && ends(p.name, "A") && (VIABILITY.test(p.label ?? "") || VIABILITY.test(p.name));
+  // Where a matrix gives the dye's own amount, that is used in place of the detector.
+  const unmixed = find((p) => p.calculated === true && dyed(p));
+  const dye = unmixed >= 0 ? unmixed : find(dyed);
   return [
     { kind: "cells", name: "Cells", hint: "The main cluster, without debris", on: forward >= 0 && side >= 0, x: forward, y: side },
     { kind: "single_cells", name: "Single Cells", hint: "The main band, without doublets", on: forward >= 0 && narrow >= 0, x: forward, y: narrow },

@@ -408,7 +408,47 @@ pub struct GateMathArgs {
     pub population: u64,
 }
 
+/// An automatic gate that was marked as worth a look when it was placed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AutoMark {
+    /// The population.
+    pub population: u64,
+    /// Its name.
+    pub gate: String,
+    /// Why it was marked, in words.
+    pub reason: String,
+    /// Whether the gate was moved or reshaped since.
+    pub changed: bool,
+}
+
 impl Session {
+    /// The automatic gates of a sample that were marked as worth a look.
+    pub fn auto_marks(&self, sample: u64) -> Result<Vec<AutoMark>, AppError> {
+        let guard = self.lock();
+        let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+        let sample = Sampled::of(open, sample)?;
+        let mut marks = Vec::new();
+        for (id, stored) in sample.def.iter().flat_map(|def| def.populations()) {
+            let Some(bytes) = open.file.get(AUTO_GATE_KIND, &population_key(&sample.key, id))? else {
+                continue;
+            };
+            // A record this FlowGo cannot read says nothing here; math.gate
+            // says that it is damaged.
+            let Ok(record) = serde_json::from_slice::<AutoRecord>(&bytes) else {
+                continue;
+            };
+            if let Some(reason) = record.fit.as_ref().and_then(|fit| fit.review.clone()) {
+                marks.push(AutoMark {
+                    population: id.0,
+                    gate: stored.name.clone(),
+                    reason,
+                    changed: !record.still(stored),
+                });
+            }
+        }
+        Ok(marks)
+    }
+
     /// Why an automatic gate is where it is: its rule, the settings, what it
     /// was fitted to and what it keeps now.
     pub fn gate_math(&self, arguments: &GateMathArgs) -> Result<Math, AppError> {

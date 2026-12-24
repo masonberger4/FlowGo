@@ -33,6 +33,8 @@ export interface AssistantView {
   claude_code_command: string;
   claude_desktop_config: string;
   tools: number;
+  /** The skills that come with FlowGo: written procedures for whole jobs. */
+  skills: { name: string; title: string; description: string }[];
 }
 
 export interface Activity {
@@ -173,6 +175,18 @@ export class AssistantStore {
       this.set({ waiting: false });
       this.schedule();
       await this.main.sync().catch(() => {});
+    }
+  };
+
+  /** Writes FlowGo's skills as SKILL.md files into a folder the person picks. */
+  saveSkills = async (): Promise<void> => {
+    try {
+      const folder = await this.main.host.pickFolder({ title: "Save FlowGo's skill files in this folder" });
+      if (folder === null) return;
+      const saved = await this.main.host.call<{ folder: string; skills: number }>("assistant.skills_save", { folder });
+      this.main.toast("info", `Saved ${saved.skills} skills in ${saved.folder}.`);
+    } catch (error) {
+      this.main.toast("error", errorMessage(error));
     }
   };
 

@@ -104,6 +104,8 @@
 //! | `assistant.set` | [`SettingsChange`](crate::assistant::SettingsChange) | `AssistantView` |
 //! | `assistant.activity` | `after` | tool calls since `after`, and the tool server's state |
 //! | `assistant.chat` | [`ChatArgs`](crate::assistant::ChatArgs) | [`ChatReply`](crate::assistant::ChatReply) |
+//! | `assistant.skills` | | the skills that come with FlowGo: [`SkillRow`](crate::assistant::skills::SkillRow) |
+//! | `assistant.skills_save` | `folder` | [`Saved`](crate::assistant::skills::Saved): the skills as SKILL.md files |
 //! | `assistant.tools` | | the assistant's tools, as MCP lists them |
 //!
 //! Gates, scales and statistics name a parameter by its position in the
@@ -306,6 +308,8 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "assistant.set" => json(crate::assistant::change(session, args(arguments)?)?),
         "assistant.activity" => json(crate::assistant::activity(session, &args(arguments)?)),
         "assistant.chat" => json(crate::assistant::chat(session, args(arguments)?)?),
+        "assistant.skills" => json(crate::assistant::skills::rows()),
+        "assistant.skills_save" => json(crate::assistant::skills::save(session, &args(arguments)?)?),
         "assistant.tools" => json(crate::assistant::tools::mcp_list()),
         other => Err(AppError::invalid(format!("FlowGo has no command named {other}."))),
     }

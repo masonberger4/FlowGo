@@ -1,0 +1,34 @@
+---
+name: flowgo-unmix-plate
+description: Unmix or compensate a plate from its control wells.
+---
+# Unmix a plate
+
+Use this when samples need unmixing or compensation. FlowGo grades the controls, builds the matrix and gives it to the samples in one undo step.
+
+## Steps
+
+1. Pick the plate: `plate: "<plate>"`, or `name_contains: "<text>"` when several plates carry the same plate name. Below, PICK stands for that argument. `list_samples` shows names and plates.
+2. Call `propose_controls` with PICK. It changes nothing. If the person named a control map, add `map: "<name>"`.
+3. Show the person the proposed controls and what each is for. Ask them to confirm or correct the list. FlowGo proposes from file names and control maps only, so the list may be empty: then ask which wells are controls. They know which wells are:
+   - unstained: `use: "unstained"`
+   - stained with one stain: `use: "stain"` and `stain: "<name>"`. Several wells may carry the same stain. Give them the same name.
+   - stained with the live/dead dye only: also `use: "stain"`, all with one name such as "Live/Dead". Without these wells the dye's light ends up in the other stains.
+4. Call `unmix_plate` with PICK, and `controls` as confirmed or `map`. Add `save_map: "<name>"` if the next plate has the same layout, so that it needs only the map's name.
+5. Read `notes` and the grades in the reply.
+
+## What the reply means
+
+- `good`: use it.
+- `weak`: use it, and tell the person the reason.
+- `poor`: tell the person that results in this stain should not be trusted, and what control would fix it: a brighter one, or more cells.
+- `unexplained_light`: many samples carry light that no control accounts for, such as a dye without a control. Tell the person first, because every stain is off in those samples. Ask whether there is a dye that was not named.
+- `left_out`: samples that did not get the matrix, because they lack its detectors.
+
+## Do not
+
+- Do not use a well with several stains as the control of one stain.
+- Do not guess what a well holds. Ask.
+- Do not run it a second time to get a better grade without telling the person what you changed.
+
+One Undo takes the matrix back. Next: `flowgo-gate-plate`.

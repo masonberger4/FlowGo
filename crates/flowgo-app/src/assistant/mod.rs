@@ -20,6 +20,8 @@ pub mod client;
 pub mod mcp;
 pub mod plates;
 pub mod server;
+pub mod skills;
+pub mod steps;
 pub mod tools;
 
 use std::collections::VecDeque;
@@ -313,6 +315,8 @@ pub struct AssistantView {
     pub claude_desktop_config: String,
     /// The number of tools.
     pub tools: usize,
+    /// The skills that come with FlowGo.
+    pub skills: Vec<skills::SkillRow>,
 }
 
 /// `assistant.get`.
@@ -351,6 +355,7 @@ pub fn view(session: &Session) -> AssistantView {
         claude_code_command,
         claude_desktop_config,
         tools: tools::tools().len(),
+        skills: skills::rows(),
     }
 }
 
@@ -454,6 +459,7 @@ pub struct ChatReply {
 
 const SYSTEM_PROMPT: &str = "You are the assistant inside FlowGo, a flow cytometry analysis app that works like FlowJo. \
 You work on the workspace the person has open, only through FlowGo's tools (in an agent they may be named with a flowgo prefix). \
+Before a whole job, such as unmixing or gating a plate, read its skill with read_skill and follow it step by step. \
 Get sample ids from list_samples and parameter positions from sample_parameters before you gate or compute. \
 Never invent numbers: get them with compute_stats or preview_table. \
 Every edit you make shows on screen and is in the undo history. \

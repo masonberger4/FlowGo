@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde_json::{Map, Value, json};
 
-use super::plates;
+use super::{plates, skills, steps};
 use crate::{AppError, Reply, Session, dispatch};
 
 /// The longest tool reply sent to a model, in characters.
@@ -136,6 +136,17 @@ pub fn tools() -> Vec<Tool> {
     let sample = || id("The sample's id, from list_samples.");
     vec![
         Tool {
+            name: "read_skill",
+            command: "assistant.skills",
+            description: skills::tool_description(),
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({ "name": { "type": "string", "enum": skills::names(), "description": "The skill." } }),
+                &["name"],
+            ),
+        },
+        Tool {
             name: "workspace_state",
             command: "workspace.state",
             description: "Whether a workspace is open, its name, its number of samples and events, and what undo and redo would do.",
@@ -182,9 +193,17 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "check_plate",
+            command: "gates.tree",
+            description: "What a person should look at on a plate, in one reply: the grade of its matrix and light no row explains, samples without a matrix or gates, automatic gates marked as worth a look with the reason, innermost populations with too few events, and files or gates with a problem. Changes nothing. Use it after unmixing and gating, and before reporting results.",
+            edits: false,
+            confirm: Confirm::Never,
+            schema: object(picking(json!({}), "The samples to check."), &[]),
+        },
+        Tool {
             name: "sample_parameters",
-            command: "panel.get",
-            description: "A sample's parameters with their positions. Gates, statistics and scales name a parameter by its position.",
+            command: "scales.list",
+            description: "A sample's parameters with their positions. Gates, statistics and scales name a parameter by its position. Those with calculated true are compensated, unmixed or derived: use them in place of the raw detector.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(json!({ "sample": sample() }), &["sample"]),
@@ -304,11 +323,14 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "preview_table",
             command: "tables.preview",
-            description: "A table's values: one row per sample of the group, or of the workspace.",
+            description: "A table's values: one row per picked sample, or per sample of the workspace when none are picked.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(
-                json!({ "id": id("The table's id."), "group": id("The group whose samples are the rows; leave out for all samples.") }),
+                picking(
+                    json!({ "id": id("The table's id.") }),
+                    "The samples that are the rows.",
+                ),
                 &["id"],
             ),
         },
@@ -456,15 +478,17 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "auto_gate_samples",
             command: "gates.auto.plate",
-            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x against a scatter area on y). Each step is placed inside the one before. to_check in the reply lists the gates that do not fit the rest of the plate, with the reason: look at those with show_plot. Pick the samples with samples, plate, group or name_contains.",
+            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x against a scatter area on y). Each step is placed inside the one before. to_check in the reply lists the gates that do not fit the rest of the plate, with the reason: look at those with show_plot. Pick the samples with samples, plate, group or name_contains. Leave like and steps out and FlowGo places its usual gates (Cells, Single Cells, and Live where a viability dye is found by name) on the parameters it picks itself; the reply says which.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(
                 picking(
                     json!({
-                        "like": id("The sample whose parameter positions the steps use."),
+                        "tightness": { "type": "string", "enum": ["loose", "usual", "tight"], "description": "How tight the usual gates' outlines are, when steps is left out; usual when this is left out too." },
+                        "like": id("The sample whose parameter positions the steps use. Only with steps."),
                         "steps": {
                             "type": "array",
+                            "description": "The gates, outermost first; leave out for the usual ones.",
                             "items": object(json!({
                                 "kind": { "type": "string", "enum": ["cells", "single_cells", "live"] },
                                 "name": text("The population's name."),
@@ -476,7 +500,7 @@ pub fn tools() -> Vec<Tool> {
                     }),
                     "The samples to gate.",
                 ),
-                &["like", "steps"],
+                &[],
             ),
         },
         Tool {
@@ -646,6 +670,23 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "results_table",
+            command: "tables.create",
+            description: "Makes the usual results table for gated samples in one call: the count and percent of parent of every population, and one statistic of every unmixed or compensated stain in the innermost populations. Pick the samples with samples, plate, group or name_contains. Use create_table only when the person wants other columns.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                picking(
+                    json!({
+                        "name": text("The table's name."),
+                        "stat": { "type": "string", "enum": ["median", "geometric_mean", "mean"], "description": "The statistic of the stains; median when left out." }
+                    }),
+                    "The samples the table is for.",
+                ),
+                &[],
+            ),
+        },
+        Tool {
             name: "update_table",
             command: "tables.update",
             description: "Replaces a table with a changed copy: read it with list_tables, change it, send it whole.",
@@ -679,7 +720,10 @@ pub fn tools() -> Vec<Tool> {
             edits: true,
             confirm: Confirm::IfFileExists,
             schema: object(
-                json!({ "id": id("The table."), "group": id("The group whose samples are the rows."), "path": text("The file to write."), "layout": { "type": "string", "enum": ["flowjo", "tableau"], "description": "flowjo (default) or tableau: a long table, one row per sample and statistic, for a Tableau data connection." }, "math": { "type": "boolean", "description": "Adds a sheet with the formula, inputs and steps of every number. Only for .xlsx in the flowjo layout." }, "confirmed": confirmed() }),
+                picking(
+                    json!({ "id": id("The table."), "path": text("The file to write."), "layout": { "type": "string", "enum": ["flowjo", "tableau"], "description": "flowjo (default) or tableau: a long table, one row per sample and statistic, for a Tableau data connection." }, "math": { "type": "boolean", "description": "Adds a sheet with the formula, inputs and steps of every number. Only for .xlsx in the flowjo layout." }, "confirmed": confirmed() }),
+                    "The samples that are the rows; with none picked, every sample of the workspace.",
+                ),
                 &["id", "path"],
             ),
         },
@@ -780,7 +824,29 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
             image = Some(png);
             header
         }),
-        "auto_gate_samples" => plates::auto_gate(session, arguments),
+        "auto_gate_samples" => steps::auto_gate(session, arguments),
+        "results_table" => steps::results_table(session, arguments),
+        "check_plate" => steps::check_plate(session, arguments),
+        "read_skill" => skills::read(plates::text_of(&arguments, "name").unwrap_or_default()),
+        "preview_table" | "export_table" => {
+            // The rows may be picked like the samples of any other step.
+            if ["samples", "plate", "name_contains"]
+                .iter()
+                .any(|key| arguments.get(*key).is_some_and(|v| !v.is_null()))
+            {
+                let rows: Vec<u64> = plates::pick(session, &mut arguments)?
+                    .iter()
+                    .map(|row| row.id)
+                    .collect();
+                if rows.is_empty() {
+                    return Err(AppError::invalid(
+                        "No sample matches, so the table would have no rows.",
+                    ));
+                }
+                arguments.insert("samples".into(), json!(rows));
+            }
+            run(session, tool.command, arguments)
+        }
         "create_group" => plates::create_group(session, arguments),
         "begin_job" => {
             let label = session
@@ -858,28 +924,7 @@ fn parameters(session: &Session, arguments: &Map<String, Value>) -> Result<Value
         .get("sample")
         .and_then(Value::as_u64)
         .ok_or_else(|| AppError::invalid("sample must be a sample id from list_samples."))?;
-    let samples = run(session, "samples.list", Map::new())?;
-    let panel = samples
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|row| row.get("id").and_then(Value::as_u64) == Some(sample))
-        .and_then(|row| row.get("panel").cloned())
-        .ok_or_else(|| AppError::not_found(format!("The workspace has no sample {sample}.")))?;
-    let mut request = Map::new();
-    request.insert("id".into(), panel);
-    let record = run(session, "panel.get", request)?;
-    let rows: Vec<Value> = record
-        .get("parameters")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .map(|(position, p)| {
-            json!({ "position": position, "name": p.get("name"), "label": p.get("label"), "range": p.get("range") })
-        })
-        .collect();
-    Ok(json!({ "sample": sample, "parameters": rows }))
+    Ok(json!({ "sample": sample, "parameters": session.parameter_rows(sample)? }))
 }
 
 /// Keeps, in each list of the reply, the entries that hold `filter`.

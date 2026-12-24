@@ -97,6 +97,13 @@
   font-size: 12px;
 }
 
+.assistant-skills {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
 .assistant-input {
   border-top: 1px solid var(--line);
   padding: 8px 10px;

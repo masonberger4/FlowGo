@@ -36,6 +36,19 @@ const CLIENTS: Record<
 
 /** What each tool's step is called in the panel. */
 const STEP_NAMES: Record<string, string> = {
+  read_skill: "Read how to do the job",
+  plate_gates: "Looked at the plate's gates",
+  compensation_channels: "Read the detectors",
+  propose_controls: "Looked for the controls",
+  preview_compensation: "Tried out a matrix",
+  apply_compensation: "Applied a matrix",
+  unmix_plate: "Unmixed the plate",
+  assign_compensation: "Changed the samples' matrix",
+  show_plot: "Looked at a plot",
+  results_table: "Made the results table",
+  check_plate: "Checked the plate",
+  begin_job: "Started a job",
+  end_job: "Finished the job",
   workspace_state: "Looked at the workspace",
   list_samples: "Listed the samples",
   sample_parameters: "Read a sample's parameters",
@@ -305,6 +318,25 @@ function Settings({ view, assistant }: { view: AssistantView; assistant: Assista
           </button>
           <button type="button" className="button quiet" onClick={() => void assistant.change({ new_token: true })}>
             New token
+          </button>
+        </div>
+      </section>
+      <section>
+        <h3>Skills</h3>
+        <p className="assistant-hint">
+          FlowGo comes with written procedures for whole jobs. A connected agent reads them by itself. If yours keeps its
+          skills in a folder, as Hermes Agent does, save them as files and put them there.
+        </p>
+        <ul className="assistant-skills">
+          {view.skills.map((skill) => (
+            <li key={skill.name}>
+              <strong>{skill.title}</strong> {skill.description}
+            </li>
+          ))}
+        </ul>
+        <div className="assistant-actions">
+          <button type="button" className="button quiet" onClick={() => void assistant.saveSkills()}>
+            Save skill files…
           </button>
         </div>
       </section>

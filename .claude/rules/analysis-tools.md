@@ -9,6 +9,7 @@ paths:
   - "crates/flowgo-qfacs/**"
   - "crates/flowgo-app/src/{embed,cellcycle,proliferation,kinetics,images,legendplex,qfacs,derived,keywords,export,binned,math_fit,math_cellcycle,math_proliferation,math_kinetics}.rs"
   - "crates/flowgo-app/src/assistant/**"
+  - "crates/flowgo-app/skills/**"
   - "app/src/ui/{assistant,cellcycle,cells,derived,embed,keywords,legendplex,platforms,qfacs}/**"
 ---
 
@@ -24,6 +25,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `app-qfacs.md`: qFACS
 - `show-math.md`: the math behind a derived value and the qFACS and LEGENDplex numbers
 - `app-assistant.md`: the AI assistant
+- `assistant-skills.md`: its skills and the tools that do a whole plate step
 - `app-derived-params.md`: derived parameters
 - `app-keywords.md`: keyword editing
 - `app-event-export.md`: FCS and CSV export

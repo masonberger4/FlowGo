@@ -24,6 +24,28 @@ with the same layout needs only the map's name. If your samples carry a
 live/dead dye, name the wells that have only that dye as well, so that its
 light is kept out of the other stains.
 
+## Skills
+
+FlowGo comes with written procedures for whole jobs, so that a small local
+model can do them too:
+
+- **Raw plate to results**: unmix, gate, table, check, export.
+- **Unmix a plate** from its control wells.
+- **Gate a plate**: cells, single cells and live cells.
+- **Build a results table**.
+- **Check a plate**: what a person should look at, with the reasons.
+
+In them the agent runs the steps and FlowGo makes the choices, such as the
+axes of each gate and the columns of the table. The same plate then gives the
+same numbers whichever model did the work. A connected agent finds the skills
+by itself (the `read_skill` tool, or MCP prompts in clients that show them).
+If your agent keeps its skills in a folder, use **Assistant → Settings →
+Save skill files…**. FlowGo writes a folder `flowgo-skills-<version>`. For
+Hermes Agent, copy the folders inside it to `~/.hermes/skills/`, on the
+computer Hermes runs on. Save them again after updating FlowGo.
+
+## What an agent sees
+
 The agent never gets events. Its tools hand out counts, statistics, names,
 ids and pictures of plots, so a local model's context stays small.
 
@@ -112,7 +134,8 @@ work best.
 ## For developers
 
 The engine side is `crates/flowgo-app/src/assistant`: `tools.rs` (the tool
-list), `plates.rs` (the tools for whole plates), `mcp.rs` (MCP's JSON-RPC
+list), `plates.rs` (the tools for whole plates), `steps.rs` (the tools that do one
+whole step of a plate), `skills.rs` (serves `crates/flowgo-app/skills`), `mcp.rs` (MCP's JSON-RPC
 messages), `server.rs` (MCP over HTTP: POST `/mcp`, JSON replies, bearer
 token, refuses web-page origins and other host names), `client.rs` (the
 panel's HTTP client) and `mod.rs` (settings in `assistant.json`, the activity

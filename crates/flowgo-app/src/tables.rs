@@ -465,6 +465,9 @@ pub struct RunTable {
     /// the workspace, in the order of the sample list.
     #[serde(default)]
     pub group: Option<u64>,
+    /// The samples that are the rows, in this order. Not with a group.
+    #[serde(default)]
+    pub samples: Option<Vec<u64>>,
     /// Where to write the export: a path ending in `.xlsx` or `.csv`.
     #[serde(default)]
     pub path: Option<PathBuf>,
@@ -797,15 +800,21 @@ impl Session {
                 .remove(&arguments.id)
                 .ok_or_else(|| no_table(arguments.id))?
         };
-        let samples = match arguments.group {
-            Some(group) => {
+        let samples = match (arguments.group, &arguments.samples) {
+            (Some(_), Some(_)) => {
+                return Err(AppError::invalid(
+                    "A table's rows are a group or a list of samples, not both.",
+                ));
+            }
+            (None, Some(samples)) => samples.clone(),
+            (Some(group), None) => {
                 self.groups()?
                     .into_iter()
                     .find(|row| row.id == group)
                     .ok_or_else(|| AppError::not_found(format!("The workspace has no group {group}.")))?
                     .members
             }
-            None => self.samples()?.into_iter().map(|row| row.id).collect(),
+            (None, None) => self.samples()?.into_iter().map(|row| row.id).collect(),
         };
         Ok((table, samples))
     }

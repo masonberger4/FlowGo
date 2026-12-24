@@ -807,6 +807,7 @@ impl Session {
         let run = RunTable {
             id: arguments.id,
             group: arguments.group,
+            samples: None,
             path: None,
             summary_rows: None,
             layout: None,

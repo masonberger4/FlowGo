@@ -1,0 +1,41 @@
+[
+  {
+    "about": "scatter area, width and a labelled viability dye",
+    "parameters": [
+      { "name": "Time" }, { "name": "FSC-A" }, { "name": "FSC-H" }, { "name": "FSC-W" }, { "name": "SSC (Violet)-A" },
+      { "name": "B1 (530)-A", "label": "CD3" }, { "name": "V7 (780)-A", "label": "Live Dead" }
+    ],
+    "steps": [["cells", 1, 4], ["single_cells", 1, 3], ["live", 6, 4]]
+  },
+  {
+    "about": "height where there is no width, the ZE5's scatter names, and no viability dye",
+    "parameters": [{ "name": "FS00-A" }, { "name": "FS00-H" }, { "name": "SS01-A" }, { "name": "FL12-A", "label": "GFP" }],
+    "steps": [["cells", 0, 2], ["single_cells", 0, 1]]
+  },
+  {
+    "about": "the unmixed amount of the dye in place of its detector",
+    "parameters": [
+      { "name": "FSC-A" }, { "name": "SSC-A" }, { "name": "V7-A", "label": "Zombie" }, { "name": "B1-A" },
+      { "name": "Comp-B1-A", "label": "CD3", "calculated": true }, { "name": "Comp-V7-A", "label": "Zombie", "calculated": true }
+    ],
+    "steps": [["cells", 0, 1], ["live", 5, 1]]
+  },
+  {
+    "about": "letters inside other words are no viability dye, and neither is a height",
+    "parameters": [
+      { "name": "FSC-A" }, { "name": "SSC-A" }, { "name": "B2-A", "label": "PIK3" }, { "name": "B3-A", "label": "OLDER" },
+      { "name": "B4-H", "label": "DAPI" }
+    ],
+    "steps": [["cells", 0, 1]]
+  },
+  {
+    "about": "PI as a word of its own",
+    "parameters": [{ "name": "FSC-A" }, { "name": "SSC-A" }, { "name": "B2-A", "label": "PI" }],
+    "steps": [["cells", 0, 1], ["live", 2, 1]]
+  },
+  {
+    "about": "no scatter at all",
+    "parameters": [{ "name": "B530-A" }, { "name": "R670-A" }],
+    "steps": []
+  }
+]

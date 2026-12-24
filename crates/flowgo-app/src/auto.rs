@@ -58,7 +58,7 @@ pub struct AutoPreview {
 }
 
 /// What a step of `gates.auto.plate` looks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoKind {
     /// The main cluster, without debris: cells on two scatter areas.
@@ -94,7 +94,7 @@ impl From<AutoTightness> for Tightness {
 }
 
 /// One gate of the series `gates.auto.plate` places.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AutoStepSpec {
     /// What to look for.
     pub kind: AutoKind,
@@ -203,6 +203,83 @@ fn pulse_of(name: &str) -> Option<Pulse> {
     } else {
         name.ends_with("-H").then_some(Pulse::Height)
     }
+}
+
+/// A sample's parameter as [`usual_steps`] reads it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ParameterRow {
+    /// Its position in the sample.
+    pub position: usize,
+    /// Its short name.
+    pub name: String,
+    /// Its longer label.
+    pub label: Option<String>,
+    /// One more than the largest value it can hold, where that is known.
+    pub range: Option<f64>,
+    /// Whether FlowGo works it out: a compensated, unmixed or derived one.
+    pub calculated: bool,
+}
+
+/// Whether a name or label is that of a viability dye.
+fn viability(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    let word = |word: &str| {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|part| part == word)
+    };
+    [
+        "live", "dead", "viab", "zombie", "fvs", "fvd", "l/d", "7aad", "7-aad", "dapi", "sytox", "draq7",
+    ]
+    .iter()
+    .any(|mark| text.contains(mark))
+        || word("ld")
+        || word("pi")
+}
+
+/// The gates a plate usually starts with, on the parameters their names
+/// give away: cells on forward against side scatter area, single cells on
+/// forward scatter area against its width or else its height, and live cells
+/// on a viability dye against side scatter area. A gate whose parameters are
+/// not found is left out. Where a matrix gives the dye's own amount, that is
+/// used in place of the detector.
+///
+/// The "Auto gate plate" box starts from the same rule (`usualRows` in
+/// `app/src/plot/plateGates.ts`); `tests/data/usual-gates.json` holds both to
+/// the same answers.
+pub fn usual_steps(parameters: &[ParameterRow], tightness: AutoTightness) -> Vec<AutoStepSpec> {
+    let find = |test: &dyn Fn(&ParameterRow) -> bool| parameters.iter().find(|p| test(p)).map(|p| p.position);
+    let named = |name: String| find(&|p| p.name.eq_ignore_ascii_case(&name));
+    let forward = parameters.iter().find(|p| scatter_area(&p.name) == Some(true));
+    let side = find(&|p| scatter_area(&p.name) == Some(false));
+    let narrow = forward.and_then(|area| {
+        let stem = &area.name[..area.name.len() - 2];
+        named(format!("{stem}-W")).or_else(|| named(format!("{stem}-H")))
+    });
+    let dyed = |p: &ParameterRow| {
+        let name = p.name.to_ascii_uppercase();
+        name.ends_with("-A")
+            && scatter_area(&name).is_none()
+            && (viability(&p.name) || p.label.as_deref().is_some_and(viability))
+    };
+    let dye = find(&|p| p.calculated && dyed(p)).or_else(|| find(&dyed));
+    let forward = forward.map(|p| p.position);
+    let step = |kind, x: Option<usize>, y: Option<usize>, tightness| {
+        Some(AutoStepSpec {
+            kind,
+            name: None,
+            x: x?,
+            y: y?,
+            tightness,
+        })
+    };
+    [
+        step(AutoKind::Cells, forward, side, tightness),
+        step(AutoKind::SingleCells, forward, narrow, tightness),
+        step(AutoKind::Live, dye, side, AutoTightness::Usual),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The reply of `gates.auto.plate`.
@@ -521,8 +598,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use super::{pulse_of, scatter_area};
-    use flowgo_gate::Pulse;
+    use super::*;
 
     #[test]
     fn widths_and_heights_are_known_by_name() {
@@ -533,6 +609,40 @@ mod tests {
             ("SSC-A", None),
         ] {
             assert_eq!(pulse_of(name), pulse, "{name}");
+        }
+    }
+
+    /// The interface's own rule is held to the same file.
+    #[test]
+    fn the_usual_gates_are_found_by_name() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/data/usual-gates.json")).unwrap();
+        for case in cases.as_array().unwrap() {
+            let parameters: Vec<ParameterRow> = case["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(position, p)| ParameterRow {
+                    position,
+                    name: p["name"].as_str().unwrap().to_owned(),
+                    label: p["label"].as_str().map(str::to_owned),
+                    range: None,
+                    calculated: p["calculated"] == true,
+                })
+                .collect();
+            let steps: Vec<serde_json::Value> = usual_steps(&parameters, AutoTightness::Usual)
+                .iter()
+                .map(|step| {
+                    let kind = match step.kind {
+                        AutoKind::Cells => "cells",
+                        AutoKind::SingleCells => "single_cells",
+                        AutoKind::Live => "live",
+                    };
+                    serde_json::json!([kind, step.x, step.y])
+                })
+                .collect();
+            assert_eq!(serde_json::json!(steps), case["steps"], "{}", case["about"]);
         }
     }
 

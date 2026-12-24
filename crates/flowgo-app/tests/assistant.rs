@@ -470,3 +470,103 @@ fn tools_meet_claudes_rules() {
         assert!(!tool["description"].as_str().unwrap().is_empty(), "{name}");
     }
 }
+
+/// A skill may only name tools and arguments that exist, and fits the
+/// limits of the agents that read it as a file.
+#[test]
+fn skills_match_the_tools() {
+    use flowgo_app::assistant::{skills, tools};
+    let list = tools::tools();
+    let mut words: Vec<String> = Vec::new();
+    for tool in &list {
+        words.push(tool.name.to_owned());
+        if let Some(properties) = tool.schema["properties"].as_object() {
+            words.extend(properties.keys().cloned());
+        }
+    }
+    for skill in skills::ALL {
+        assert!(skill.text.starts_with(&format!("---\nname: {}\n", skill.name)));
+        let description = skill.description();
+        // Hermes Agent shows the first 60 characters in its index.
+        assert!((10..=60).contains(&description.len()), "{description}");
+        assert!(skill.text.len() < 8_000, "{} is long", skill.name);
+        assert!(skill.title() != skill.name);
+        // Every tool it says to call, and every skill it points to.
+        for part in skill.body().split('`').skip(1).step_by(2) {
+            if part.starts_with("flowgo-") {
+                assert!(skills::find(part).is_some(), "{}: {part}", skill.name);
+            }
+        }
+        for called in skill.body().split("all `").skip(1) {
+            let name = called.split('`').next().unwrap();
+            assert!(
+                list.iter().any(|tool| tool.name == name),
+                "{}: no tool {name}",
+                skill.name
+            );
+        }
+        // Every argument written as `name: value`.
+        for part in skill.body().split('`').skip(1).step_by(2) {
+            if let Some((name, _)) = part.split_once(": ")
+                && !["use", "stain", "calculated"].contains(&name)
+                && !part.contains('\n')
+            {
+                assert!(
+                    words.iter().any(|word| word == name),
+                    "{}: no argument {part}",
+                    skill.name
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn skills_are_served_and_saved_as_files() {
+    use flowgo_app::assistant::{call_tool, mcp, skills};
+    let (session, _sample, dir) = workspace("skills");
+    let ask = |method: &str, params: Value| {
+        mcp::handle(
+            &session,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }),
+        )
+        .unwrap()
+    };
+    let prompts = ask("prompts/list", json!({}));
+    let prompts = prompts["result"]["prompts"].as_array().unwrap();
+    assert_eq!(prompts.len(), skills::ALL.len());
+    for prompt in prompts {
+        let name = prompt["name"].as_str().unwrap();
+        let got = ask("prompts/get", json!({ "name": name }));
+        let text = got["result"]["messages"][0]["content"]["text"].as_str().unwrap();
+        assert!(text.starts_with("# "), "{text}");
+        let read = call_tool(&session, "mcp", "read_skill", json!({ "name": name }));
+        assert!(!read.error);
+        let read: Value = serde_json::from_str(&read.text).unwrap();
+        assert_eq!(read["procedure"], text);
+    }
+    assert_eq!(
+        ask("prompts/get", json!({ "name": "none" }))["error"]["code"],
+        -32602
+    );
+    assert!(!call_tool(&session, "mcp", "read_skill", json!({ "name": "gate-plate" })).error);
+    let unknown = call_tool(&session, "mcp", "read_skill", json!({}));
+    assert!(unknown.error && unknown.text.contains("flowgo-gate-plate"));
+
+    let out = dir.join("out");
+    let saved = call(&session, "assistant.skills_save", json!({ "folder": out }));
+    assert_eq!(saved["skills"], skills::ALL.len());
+    let folder = PathBuf::from(saved["folder"].as_str().unwrap());
+    let file = folder.join("flowgo-gate-plate").join("SKILL.md");
+    assert!(
+        fs::read_to_string(&file)
+            .unwrap()
+            .starts_with("---\nname: flowgo-gate-plate\n")
+    );
+    // Saving again is fine, unless a file was edited in between.
+    call(&session, "assistant.skills_save", json!({ "folder": out }));
+    fs::write(&file, "mine").unwrap();
+    let error = dispatch(&session, "assistant.skills_save", json!({ "folder": out })).unwrap_err();
+    assert!(error.message.contains("was changed"), "{}", error.message);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "mine");
+}
