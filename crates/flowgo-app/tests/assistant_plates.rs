@@ -572,6 +572,9 @@ fn the_whole_plate_skill_needs_no_choice_of_axes_or_columns() {
     assert_eq!(checked["without_matrix"]["count"], 0);
     assert_eq!(checked["without_gates"]["count"], 0);
     assert_eq!(checked["gates_to_look_at"]["count"], gated["to_check"]["count"]);
+    let groups = checked["gates_to_look_at"]["groups"].as_array().unwrap();
+    let in_groups: u64 = groups.iter().map(|group| group["count"].as_u64().unwrap()).sum();
+    assert_eq!(checked["gates_to_look_at"]["count"], in_groups);
     assert_eq!(checked["few_events"]["count"], 0);
     assert_eq!(checked["problems"]["count"], 0);
 
@@ -580,6 +583,16 @@ fn the_whole_plate_skill_needs_no_choice_of_axes_or_columns() {
     let rows = shown["rows"].as_array().unwrap();
     assert_eq!(rows.iter().filter(|row| row["sample"].is_u64()).count(), 96);
     assert_eq!(shown["problems"], json!([]), "{shown}");
+    assert_eq!(shown["next_offset"], Value::Null);
+    // A page has the same rows, and the Mean of the whole table.
+    let part = p.tool(
+        "preview_table",
+        with(json!({ "id": table["table"], "offset": 90, "limit": 4 })),
+    );
+    assert_eq!(part["rows"].as_array().unwrap()[..], rows[90..94]);
+    assert_eq!(part["next_offset"], 94);
+    assert_eq!(part["summary_of_all_rows"], shown["summary_of_all_rows"]);
+    assert_eq!(part["summary_of_all_rows"][0]["label"], "Mean");
     let out = p.dir.join("skill.csv");
     p.tool("export_table", with(json!({ "id": table["table"], "path": out })));
     let text = fs::read_to_string(&out).unwrap();

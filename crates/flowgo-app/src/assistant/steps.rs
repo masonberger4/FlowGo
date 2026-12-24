@@ -9,10 +9,10 @@ use flowgo_comp::autofluor::{AF_INDEX_OUTPUT, AF_OUTPUT};
 use flowgo_comp::{Output, is_autofluorescence};
 use serde_json::{Map, Value, json};
 
-use super::plates::{pick, picks, shortened};
+use super::plates::{ROOM, fitting, page, pick, picks, shortened};
 use crate::auto::{AutoStepSpec, AutoTightness, ParameterRow, usual_steps};
 use crate::comp::MatrixArgs;
-use crate::tables::{ColumnRecord, ColumnSpec, CreateTable};
+use crate::tables::{ColumnRecord, ColumnSpec, CreateTable, TablePreview};
 use crate::{AppError, SampleRow, Session};
 
 /// A population with fewer events than this gives shaky statistics.
@@ -21,6 +21,9 @@ const FEW_EVENTS: u64 = 100;
 
 /// The most columns `results_table` makes.
 const MAX_COLUMNS: usize = 120;
+
+/// The rows of a table page, unless the caller asks for fewer or more.
+pub(super) const TABLE_PAGE: usize = 300;
 
 /// The samples a step is for, which the caller must have named.
 fn picked(session: &Session, arguments: &mut Map<String, Value>) -> Result<Vec<SampleRow>, AppError> {
@@ -285,8 +288,135 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
             })
             .collect::<Vec<_>>(),
         "notes": notes,
-        "next": "Read it with preview_table or write it with export_table: give this table as id and pick the same samples.",
+        "next": "Read it with preview_table, page by page, or write it with export_table: give this table as id and pick the same samples.",
     }))
+}
+
+/// `preview_table`: one page of a table's rows. The Mean and SD rows stand
+/// apart and always cover the whole table, so every page is computed from
+/// all of it.
+pub fn table_page(preview: TablePreview, arguments: &Map<String, Value>) -> Value {
+    let (rows, summary): (Vec<_>, Vec<_>) = preview.rows.into_iter().partition(|row| row.sample.is_some());
+    let total = rows.len();
+    let (rows, offset) = page(rows, arguments, TABLE_PAGE);
+    let mut rows: Vec<Value> = rows.iter().map(|row| json!(row)).collect();
+    let summary: Vec<Value> = summary
+        .iter()
+        .map(|row| json!({ "label": row.label, "cells": row.cells }))
+        .collect();
+    let headers = json!(preview.headers);
+    let taken = headers.to_string().len() + json!(summary).to_string().len();
+    fitting(&mut rows, ROOM.saturating_sub(taken));
+    let end = offset + rows.len();
+    let mut reply = json!({
+        "samples": preview.samples,
+        "offset": offset,
+        "next_offset": (end < total).then_some(end),
+        "headers": headers,
+        "rows": rows,
+        "summary_of_all_rows": summary,
+        "problems": preview.problems,
+    });
+    if preview.cut {
+        reply["note"] = json!(format!(
+            "Only the first {total} samples can be read here, and the summary covers only those. export_table writes them all."
+        ));
+    }
+    reply
+}
+
+/// A gate marked as worth a look, as `check_plate` groups it.
+struct Marked {
+    sample: u64,
+    name: String,
+    /// The well, or the sample's name where wells do not tell samples apart.
+    place: String,
+    population: u64,
+    gate: String,
+    reason: String,
+}
+
+/// A reason without its percentages, and those percentages: two gates are
+/// marked for the same reason when only these differ. Works on the sentence
+/// because that is what a gate's record keeps.
+fn percentages(reason: &str) -> (Vec<&str>, Vec<u64>) {
+    let (mut texts, mut numbers) = (Vec::new(), Vec::new());
+    let (mut from, mut at) = (0, 0);
+    while let Some(sign) = reason[at..].find('%').map(|found| at + found) {
+        at = sign + 1;
+        let start = reason[from..sign]
+            .rfind(|c: char| !c.is_ascii_digit())
+            .map_or(from, |last| {
+                from + last + reason[from + last..].chars().next().map_or(1, char::len_utf8)
+            });
+        if let Ok(number) = reason[start..sign].parse() {
+            texts.push(&reason[from..start]);
+            numbers.push(number);
+            from = sign;
+        }
+    }
+    texts.push(&reason[from..]);
+    (texts, numbers)
+}
+
+/// The marked gates by gate and reason, the largest group first. Each group
+/// names up to three gates to open: those with the lowest, the middle and
+/// the highest percentage in the reason.
+fn by_reason(marked: &[Marked]) -> Vec<Value> {
+    type Group<'a> = ((&'a str, Vec<&'a str>), Vec<(&'a Marked, Vec<u64>)>);
+    let mut groups: Vec<Group<'_>> = Vec::new();
+    for mark in marked {
+        let (texts, numbers) = percentages(&mark.reason);
+        let key = (mark.gate.as_str(), texts);
+        match groups.iter_mut().find(|(known, _)| *known == key) {
+            Some((_, members)) => members.push((mark, numbers)),
+            None => groups.push((key, vec![(mark, numbers)])),
+        }
+    }
+    groups.sort_by_key(|(_, members)| std::cmp::Reverse(members.len()));
+    let room = 3_500 / groups.len().max(1);
+    groups
+        .iter()
+        .map(|((gate, texts), members)| {
+            let mut reason = String::new();
+            for (at, text) in texts.iter().enumerate() {
+                reason.push_str(text);
+                let values = || members.iter().filter_map(|(_, numbers)| numbers.get(at));
+                if let (Some(low), Some(high)) = (values().min(), values().max()) {
+                    reason.push_str(&low.to_string());
+                    if low < high {
+                        reason.push_str(&format!(" to {high}"));
+                    }
+                }
+            }
+            let mut order: Vec<&(&Marked, Vec<u64>)> = members.iter().collect();
+            order.sort_by_key(|(_, numbers)| numbers.first().copied());
+            let mut open = vec![0, order.len() / 2, order.len() - 1];
+            open.dedup();
+            json!({
+                "gate": gate,
+                "reason": reason,
+                "count": members.len(),
+                "look_at": open
+                    .iter()
+                    .map(|&at| {
+                        let mark = order[at].0;
+                        json!({
+                            "sample": mark.sample, "name": mark.name,
+                            "population": mark.population, "reason": mark.reason,
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+                "all": shortened(
+                    members
+                        .iter()
+                        .map(|(mark, _)| json!([mark.sample, mark.place, mark.population]))
+                        .collect(),
+                    room,
+                ),
+            })
+        })
+        .collect()
 }
 
 /// `check_plate`: what of the picked samples a person should look at.
@@ -336,6 +466,10 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
         matrices.push(reply);
     }
 
+    let mut wells: Vec<&str> = rows.iter().filter_map(|row| row.well.as_deref()).collect();
+    wells.sort_unstable();
+    wells.dedup();
+    let by_well = wells.len() == rows.len();
     let (mut marked, mut moved) = (Vec::new(), 0);
     let (mut ungated, mut few, mut problems) = (Vec::new(), Vec::new(), Vec::new());
     for row in &rows {
@@ -354,10 +488,18 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
             if mark.changed {
                 moved += 1;
             } else {
-                marked.push(json!({
-                    "sample": row.id, "name": row.name, "population": mark.population,
-                    "gate": mark.gate, "reason": mark.reason,
-                }));
+                marked.push(Marked {
+                    sample: row.id,
+                    name: row.name.clone(),
+                    place: row
+                        .well
+                        .clone()
+                        .filter(|_| by_well)
+                        .unwrap_or_else(|| row.name.clone()),
+                    population: mark.population,
+                    gate: mark.gate,
+                    reason: mark.reason,
+                });
             }
         }
         let tree = session.gate_tree(row.id)?;
@@ -398,9 +540,121 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
         "matrices": matrices,
         "without_matrix": list(bare, 1_500),
         "without_gates": list(ungated, 1_500),
-        "gates_to_look_at": list(marked, 7_000),
+        "gates_to_look_at": {
+            "count": marked.len(),
+            "groups": shortened(by_reason(&marked), 8_000),
+            "all_lists": ["sample", if by_well { "well" } else { "name" }, "population"],
+        },
         "marked_gates_changed_since": moved,
         "few_events": { "fewer_than": FEW_EVENTS, "count": few.len(), "list": shortened(few, 4_000) },
         "problems": list(problems, 3_000),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tables::PreviewRow;
+
+    fn marked(sample: u64, gate: &str, reason: &str) -> Marked {
+        Marked {
+            sample,
+            name: format!("Sample {sample}"),
+            place: format!("A{sample}"),
+            population: 10 * sample,
+            gate: gate.to_owned(),
+            reason: reason.to_owned(),
+        }
+    }
+
+    #[test]
+    fn marked_gates_group_by_gate_and_reason() {
+        let keeps =
+            |share: u64| format!("The gate keeps {share}% of the events, against 80% in the middle sample.");
+        let groups = by_reason(&[
+            marked(
+                1,
+                "Cells",
+                "Its cells scatter light unlike those of any other sample.",
+            ),
+            marked(2, "Cells", &keeps(30)),
+            marked(3, "Cells", &keeps(9)),
+            marked(4, "Live", &keeps(20)),
+            marked(5, "Cells", &keeps(41)),
+            marked(6, "Cells", &keeps(12)),
+        ]);
+        let counts: Vec<_> = groups
+            .iter()
+            .map(|group| group["count"].as_u64().unwrap())
+            .collect();
+        assert_eq!(counts, [4, 1, 1]);
+        assert_eq!(
+            groups[0]["reason"],
+            "The gate keeps 9 to 41% of the events, against 80% in the middle sample."
+        );
+        // The lowest, the middle and the highest; every one is in the list.
+        let open: Vec<_> = groups[0]["look_at"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|gate| gate["sample"].as_u64().unwrap())
+            .collect();
+        assert_eq!(open, [3, 2, 5]);
+        assert_eq!(
+            groups[0]["all"],
+            json!([[2, "A2", 20], [3, "A3", 30], [5, "A5", 50], [6, "A6", 60]])
+        );
+        // A reason alone keeps its own words, and is named once.
+        assert_eq!(groups[1]["look_at"].as_array().unwrap().len(), 1);
+        assert_eq!(groups[2]["reason"], keeps(20));
+    }
+
+    #[test]
+    fn only_percentages_are_taken_out_of_a_reason() {
+        let odd = "é5% of Peak 2 has fewer than 100 events, % and 12%";
+        assert_eq!(
+            percentages(odd),
+            (
+                vec!["é", "% of Peak 2 has fewer than 100 events, % and ", "%"],
+                vec![5, 12]
+            )
+        );
+    }
+
+    #[test]
+    fn a_wide_table_comes_in_pages_that_are_never_cut() {
+        let cells = |at: usize| vec![format!("{at}.123456"); 120];
+        let preview = || TablePreview {
+            headers: vec!["Cells/Single Cells/Live | Median (PE)".to_owned(); 120],
+            rows: (0..96)
+                .map(|at| PreviewRow {
+                    sample: Some(at as u64),
+                    label: format!("Sample {at}"),
+                    cells: cells(at),
+                })
+                .chain(["Mean", "SD"].map(|label| PreviewRow {
+                    sample: None,
+                    label: label.to_owned(),
+                    cells: cells(1),
+                }))
+                .collect(),
+            samples: 96,
+            cut: false,
+            problems: Vec::new(),
+        };
+        let (mut seen, mut offset, mut pages) = (Vec::new(), json!(0), 0);
+        while !offset.is_null() {
+            let arguments = Map::from_iter([("offset".to_owned(), offset)]);
+            let reply = table_page(preview(), &arguments);
+            assert!(reply.to_string().len() < 20_000, "{}", reply.to_string().len());
+            assert_eq!(reply["summary_of_all_rows"][0]["label"], "Mean");
+            for row in reply["rows"].as_array().unwrap() {
+                seen.push(row["sample"].as_u64().unwrap());
+            }
+            offset = reply["next_offset"].clone();
+            pages += 1;
+        }
+        assert_eq!(seen, (0..96).collect::<Vec<u64>>());
+        assert!(pages > 1);
+    }
 }

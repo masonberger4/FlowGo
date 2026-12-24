@@ -195,7 +195,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "check_plate",
             command: "gates.tree",
-            description: "What a person should look at on a plate, in one reply: the grade of its matrix and light no row explains, samples without a matrix or gates, automatic gates marked as worth a look with the reason, innermost populations with too few events, and files or gates with a problem. Changes nothing. Use it after unmixing and gating, and before reporting results.",
+            description: "What a person should look at on a plate, in one reply: the grade of its matrix and light no row explains, samples without a matrix or gates, automatic gates marked as worth a look, grouped by gate and reason with up to three to open for each, innermost populations with too few events, and files or gates with a problem. Changes nothing. Use it after unmixing and gating, and before reporting results.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(picking(json!({}), "The samples to check."), &[]),
@@ -323,13 +323,16 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "preview_table",
             command: "tables.preview",
-            description: "A table's values: one row per picked sample, or per sample of the workspace when none are picked.",
+            description: "A table's values, page by page: one row per picked sample, or per sample of the workspace when none are picked. When next_offset is a number there are more rows: call again with it as offset. The Mean and SD in summary_of_all_rows cover every row, not the page.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(
-                picking(
-                    json!({ "id": id("The table's id.") }),
-                    "The samples that are the rows.",
+                paging(
+                    picking(
+                        json!({ "id": id("The table's id.") }),
+                        "The samples that are the rows.",
+                    ),
+                    steps::TABLE_PAGE,
                 ),
                 &["id"],
             ),
@@ -987,7 +990,12 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
                 }
                 arguments.insert("samples".into(), json!(rows));
             }
-            run(session, tool.command, arguments)
+            if tool.name == "export_table" {
+                run(session, tool.command, arguments)
+            } else {
+                let table = serde_json::from_value(Value::Object(arguments.clone()))?;
+                Ok(steps::table_page(session.preview_table(&table)?, &arguments))
+            }
         }
         "create_group" => plates::create_group(session, arguments),
         "begin_job" => {

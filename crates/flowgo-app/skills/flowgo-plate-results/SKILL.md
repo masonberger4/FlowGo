@@ -29,7 +29,7 @@ Use this when the person wants a plate worked from start to finish. FlowGo makes
 In this order, in plain words:
 
 1. What was done: how many samples were unmixed and gated, and where the table is.
-2. What is doubtful: every matrix grade that is not `good` and its reasons, light no row explains, and the gates to look at with their reasons. Say how many there are and name the first few.
+2. What is doubtful: every matrix grade that is not `good` and its reasons, light no row explains, and the gates to look at. FlowGo groups them by reason: for each group say the gate, the reason, how many there are and the wells in its `look_at`.
 3. That one Undo takes back the matrix, the gates and the table together. An exported file stays.
 
 Do not call results final while `check_plate` lists something the person has not seen.
