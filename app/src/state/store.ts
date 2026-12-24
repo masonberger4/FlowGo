@@ -483,12 +483,13 @@ export class Store {
   /**
    * Adds a gate to the sample in focus, on the population the plot shows.
    * Resolves to the ids of the new populations: four for a quadrant, none
-   * when the gate was refused.
+   * when the gate was refused. `auto` is the point an automatic outline was
+   * asked for with, which is kept with the gate.
    */
-  async addGate(gate: GateSpec, name?: string): Promise<number[]> {
+  async addGate(gate: GateSpec, name?: string, auto?: [number, number]): Promise<number[]> {
     const { focus, view } = this.state;
     if (focus === null) return [];
-    const report = await this.edit("gates.add", { sample: focus, name, parent: view, gate });
+    const report = await this.edit("gates.add", { sample: focus, name, parent: view, gate, auto });
     const ids = report?.ids ?? [];
     if (ids.length === 1) this.set({ picked: ids[0] ?? null });
     return ids;

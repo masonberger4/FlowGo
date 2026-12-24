@@ -124,6 +124,7 @@
 mod auto;
 mod axis;
 mod codec;
+mod doublets;
 mod error;
 mod gate;
 mod grid;
@@ -138,10 +139,11 @@ mod viability;
 mod work;
 
 pub use auto::{
-    AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, Check, OWN_FIT_EVENTS, Placement, Side, Tightness,
-    auto_gate, auto_gate_chain, auto_gate_each,
+    AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, Check, LiveLine, OWN_FIT_EVENTS, Placement, Pulse,
+    Side, Tightness, auto_gate, auto_gate_chain, auto_gate_each,
 };
 pub use axis::{AxisSettings, LinearSettings, WspTransform};
+pub use doublets::DoubletLimit;
 pub use error::{GateError, SourceError};
 pub use gate::{Gate, Interval, ParameterId, PreparedGate, Scales, Shape};
 pub use grid::in_flowjo_polygon;

@@ -66,6 +66,7 @@
 //! | `math.heatmap` | [`HeatmapMathArgs`](crate::plate::HeatmapMathArgs) | [`Math`](crate::math::Math): the math behind one sample's number in a `plate.heatmap` reply |
 //! | `math.table` | [`TableMathArgs`](crate::math::TableMathArgs) | [`Math`](crate::math::Math): the math behind one cell of a table |
 //! | `math.event` | [`EventMathArgs`](crate::math::EventMathArgs) | [`Math`](crate::math::Math): the math behind one event's compensated, unmixed or derived value |
+//! | `math.gate` | [`GateMathArgs`](crate::auto_record::GateMathArgs) | [`Math`](crate::math::Math): why an automatic gate is where it is |
 //! | `math.qfacs` | [`QfacsMathArgs`](crate::math_qfacs::QfacsMathArgs) | [`Math`](crate::math::Math): the math behind one number of the last qFACS run |
 //! | `math.legendplex` | [`LegendplexMathArgs`](crate::math_legendplex::LegendplexMathArgs) | [`Math`](crate::math::Math): the math behind one number of the last LEGENDplex run |
 //! | `embed.run` | [`RunArgs`](crate::embed::RunArgs) | [`RunReport`](crate::embed::RunReport) |
@@ -249,6 +250,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "math.heatmap" => json(session.heatmap_math(&args(arguments)?)?),
         "math.table" => json(session.table_math(&args(arguments)?)?),
         "math.event" => json(session.event_math(&args(arguments)?)?),
+        "math.gate" => json(session.gate_math(&args(arguments)?)?),
         "math.qfacs" => json(session.qfacs_math(&args(arguments)?)?),
         "math.legendplex" => json(session.legendplex_math(&args(arguments)?)?),
         "embed.run" => json(session.run_embedding(args(arguments)?)?),

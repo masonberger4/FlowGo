@@ -52,7 +52,8 @@ export function AutoPlate({ parameters, count, where, onRun, onClose }: AutoPlat
       <h3>Auto gate plate</h3>
       <p className="auto-note">
         Each gate is placed inside the one before it and fitted to every sample's own events. They are ordinary gates
-        afterwards: move, reshape or remove them, or undo the whole step.
+        afterwards: move, reshape or remove them, or undo the whole step. Right-click one in the gating tree and choose
+        "Why the gate is here" to see the rule and settings that placed it.
       </p>
       {rows.map((row, at) => (
         <fieldset key={row.kind} className="auto-row">

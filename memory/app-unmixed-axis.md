@@ -13,5 +13,6 @@
 
 ## Checked
 - Private unmixed plates of an A8, single cells of each well: the share of wells with a dip near zero fell from about 2 in 5 to 1 in 6 on the viability dye, and from about 1 in 4 to 1 in 20 on the stain. The rest are wider than the limit, or hold two real groups.
-- Not measured: whether dim positive cells are harder to see. On a wider axis they lie closer to zero.
+- The price: dim positive cells are harder to see. Measured on private unmixed plates of an A8 by adding a made-up dim group (3 in 10 cells, shifted by a known amount) to the real single cells of 653 wells and finding the dimmest one that shows as a peak of its own. In wells whose cells lie close to zero it rose from about 7,000 to 20,000 on the stain (511 wells) and from 20,000 to 30,000 on the viability dye (221 wells). Such cells still lie to the right of the others, but as a shoulder. Counts, medians and gates do not depend on it.
+- Kept all the same: the axis is one for the plate and fits its widest wells, which on those plates are the isotype controls, so a signal it hides is one the controls reach too. Letting the third widest of the eight samples set it instead would bring the stain's 20,000 down to 10,000, for 37 wells with a false dip instead of 21 (82 on the detector's axis). To look for dim cells, set the axis by hand.
 - Autofluorescence results often stay in two groups: their amounts lie far from zero on both sides.
