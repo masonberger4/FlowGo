@@ -98,6 +98,20 @@ function UnexplainedLight({ quality }: { quality: CompQuality | null | undefined
   );
 }
 
+/** The stains that got no row for their color when the matrix was built. */
+function WrongColor({ quality }: { quality: CompQuality | null | undefined }) {
+  return (quality?.wrong_color ?? []).map((found) => (
+    <p className="comp-banner" key={found.stain}>
+      <WarningIcon />
+      <span>
+        {found.stain} has no result here. Its controls had the wrong color: brightest in {found.detector}
+        {found.expected !== undefined && `, while ${found.dye} shines in ${found.expected}`}. Build the matrix again with a
+        brighter control.
+      </span>
+    </p>
+  ));
+}
+
 /** The samples whose cells read below zero when the matrix was built. A preview's notes already say it in words. */
 function ReadsLow({ quality, said = false }: { quality: CompQuality | null | undefined; said?: boolean }) {
   const { samples } = useAppState();
@@ -263,6 +277,7 @@ function Stored({ comp, state, stored }: { comp: CompStore; state: CompState; st
           Close
         </button>
       </div>
+      <WrongColor quality={stored.setup?.quality} />
       <UnexplainedLight quality={stored.setup?.quality} />
       <ReadsLow quality={stored.setup?.quality} />
       <StainGrades quality={stored.setup?.quality} />

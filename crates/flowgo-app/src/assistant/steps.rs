@@ -516,13 +516,21 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
                         })
                     })
                 });
-                doubtful += usize::from(quality.grade != "good" || light.is_some() || low.is_some());
+                doubtful += usize::from(
+                    quality.grade != "good"
+                        || light.is_some()
+                        || low.is_some()
+                        || !quality.wrong_color.is_empty(),
+                );
                 reply["grade"] = json!(quality.grade);
                 reply["stains"] = quality
                     .stains
                     .iter()
                     .map(|stain| json!({ "stain": stain.stain, "grade": stain.grade, "reasons": stain.reasons }))
                     .collect();
+                if !quality.wrong_color.is_empty() {
+                    reply["refused_for_wrong_color"] = json!(quality.wrong_color);
+                }
                 reply["light_no_row_explains"] = json!(light);
                 reply["detectors_below_zero"] = json!(low);
                 reply["checked_for_unexplained_light"] = json!(quality.samples_checked.is_some());

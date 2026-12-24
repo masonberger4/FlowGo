@@ -100,6 +100,48 @@ pub struct Detector {
     /// The stain the instrument says this detector is for, from `$PnS`,
     /// such as "PE". `None` when the file only repeats the detector's name.
     pub fluorochrome: Option<String>,
+    /// The light it collects, when the file says so.
+    pub light: Option<Light>,
+}
+
+/// The light a detector collects, in nanometres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Light {
+    /// The laser's wavelength, from `$PnL`, when that is one.
+    pub laser: Option<u16>,
+    /// The middle of the detector's band, from `$PnF` such as
+    /// "BP/574/16" or else from a name such as "B5 (575)-A".
+    pub emission: u16,
+}
+
+impl Light {
+    /// What `$PnL`, `$PnF` and the parameter's name say. Some instruments
+    /// write other things there, such as a power or the place of a filter:
+    /// only numbers that can be wavelengths are taken.
+    fn of(laser: Option<&str>, filter: Option<&str>, name: &str) -> Option<Light> {
+        let numbers = |text: &str| -> Vec<u16> {
+            text.split(|c: char| !c.is_ascii_digit())
+                .filter_map(|digits| digits.parse().ok())
+                .collect()
+        };
+        let visible = |value: &u16| (350..=900).contains(value);
+        let laser = laser.and_then(|text| numbers(text).into_iter().find(|v| (320..=850).contains(v)));
+        let banded = filter.and_then(|text| {
+            let text = text.trim().to_ascii_uppercase();
+            let band = text.starts_with("BP") || text.starts_with(|c: char| c.is_ascii_digit());
+            band.then(|| numbers(&text).first().copied().filter(visible))
+                .flatten()
+        });
+        let named = || {
+            let (_, rest) = name.split_once('(')?;
+            let (inside, _) = rest.split_once(')')?;
+            inside.trim().parse().ok().filter(visible)
+        };
+        Some(Light {
+            laser,
+            emission: banded.or_else(named)?,
+        })
+    }
 }
 
 impl Detector {
@@ -108,6 +150,7 @@ impl Detector {
         Detector {
             name: name.into(),
             fluorochrome: None,
+            light: None,
         }
     }
 }
@@ -229,14 +272,16 @@ impl Channels {
         };
         self.detectors
             .iter()
-            .filter_map(|at| file.parameters().get(*at))
-            .map(|parameter| {
+            .filter_map(|at| Some((*at, file.parameters().get(*at)?)))
+            .map(|(at, parameter)| {
                 let fluorochrome = parameter.label.as_deref().map(without_suffix).filter(|stain| {
                     !stain.is_empty() && !stain.eq_ignore_ascii_case(&without_suffix(&parameter.name))
                 });
+                let said = |suffix| file.parameter_keyword(at, suffix).ok().flatten();
                 Detector {
                     name: parameter.name.clone(),
                     fluorochrome,
+                    light: Light::of(said("L").as_deref(), said("F").as_deref(), &parameter.name),
                 }
             })
             .collect()
@@ -1486,6 +1531,18 @@ mod tests {
 
     fn detectors(names: &[&str]) -> Vec<Detector> {
         names.iter().map(|name| Detector::new(*name)).collect()
+    }
+
+    #[test]
+    fn the_light_of_a_detector_is_read_from_the_file() {
+        let of = |laser, filter, name| Light::of(laser, filter, name).map(|l| (l.laser, l.emission));
+        let a8 = of(Some("488"), Some("BP/574/16/BP/600/68"), "B5 (575)-A");
+        assert_eq!(a8, Some((Some(488), 574)));
+        assert_eq!(of(None, None, "B5 (575)-A"), Some((None, 575)));
+        assert_eq!(of(Some("405"), Some("525/50"), "V2-A"), Some((Some(405), 525)));
+        // Some instruments write a power and the place of a filter there.
+        assert_eq!(of(Some("50"), Some("C07B"), "FL12-A"), None);
+        assert_eq!(of(None, None, "PE (2)-A"), None);
     }
 
     fn stain_of(control: &ControlReport) -> &Stain {

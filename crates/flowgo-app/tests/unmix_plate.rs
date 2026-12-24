@@ -17,6 +17,9 @@ const NAMES: [&str; 10] = [
     "FSC-A", "FSC-H", "SSC-A", "B1-A", "B2-A", "B3-A", "B4-A", "B5-A", "B6-A", "Time",
 ];
 const DETECTORS: usize = 6;
+/// The middle of each detector's band in nanometres. The last but one is
+/// where PE shines.
+const BANDS: [u32; DETECTORS] = [500, 510, 520, 525, 576, 675];
 const EVENTS: usize = 3_000;
 /// What the cells look like on their own.
 const GLOW: [f64; DETECTORS] = [0.5, 0.6, 1.0, 0.8, 0.3, 0.1];
@@ -99,6 +102,9 @@ fn write_fcs(path: &Path, plate: &str, well: &str, columns: &[Vec<f32>]) {
         for (at, name) in NAMES.iter().enumerate() {
             let n = at + 1;
             text.push_str(&format!("$P{n}B|32|$P{n}E|0,0|$P{n}N|{name}|$P{n}R|262144|"));
+            if let Some(band) = at.checked_sub(3).and_then(|detector| BANDS.get(detector)) {
+                text.push_str(&format!("$P{n}L|488|$P{n}F|BP/{band}/16|"));
+            }
         }
         text
     };
@@ -803,6 +809,116 @@ fn unmix_third(plates: &Plates, samples: &[u64], controls: Value) -> Value {
         "comp.unmix",
         json!({ "samples": samples, "controls": controls, "method": "spectral" }),
     )
+}
+
+/// Controls of FITC and PE among the wells of the first plate, with its two
+/// unstained ones. "PE" in a well of the green stain is the wrong color;
+/// A05 shines where PE does.
+fn green_and_pe(p: &Plates, fitc: &[usize], pe: &[usize]) -> Value {
+    let mut controls = p.controls(&p.first, &[]);
+    for (stain, wells) in [("FITC", fitc), ("CD4 PE", pe)] {
+        for at in wells {
+            controls
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "sample": p.first[*at], "use": "stain", "stain": stain }));
+        }
+    }
+    controls
+}
+
+#[test]
+fn a_stain_with_the_wrong_color_gets_no_row() {
+    let p = plates("wrong-color");
+    let reply = unmix_third(&p, &p.first, green_and_pe(&p, &[0, 1, 2], &[7, 8]));
+    let preview = &reply["preview"];
+    let labels: Vec<&str> = preview["matrix"]["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|output| output["label"].as_str())
+        .collect();
+    assert!(labels.contains(&"FITC"), "{labels:?}");
+    assert!(!labels.contains(&"CD4 PE"), "{labels:?}");
+    assert_eq!(
+        preview["wrong_color"],
+        json!([{
+            "stain": "CD4 PE",
+            "dye": "PE",
+            "detector": "B1-A",
+            "expected": "B5-A",
+            "controls": [p.first[7], p.first[8]],
+            "brighter": [p.first[4]],
+        }])
+    );
+    // Said before anything else, with the well that would do.
+    let notes = texts(&preview["notes"]);
+    assert!(
+        notes[0].starts_with("CD4 PE has no result: its controls have the wrong color.")
+            && notes[0].contains("while PE shines in B5-A")
+            && notes[0].contains("Plate_001_A05"),
+        "{notes:?}"
+    );
+    let control = |sample: u64| {
+        let rows = preview["controls"].as_array().unwrap();
+        rows.iter().find(|row| row["sample"] == sample).unwrap()
+    };
+    assert_eq!(control(p.first[7])["used"], false);
+    assert!(
+        texts(&control(p.first[7])["notices"])
+            .iter()
+            .any(|note| note.contains("wrong color")),
+        "{}",
+        control(p.first[7])
+    );
+    // It is kept with the matrix, and the check of the plate tells.
+    let stored = p.call("comp.get", json!({ "id": reply["report"]["matrix"] }));
+    assert_eq!(stored["setup"]["quality"]["wrong_color"], preview["wrong_color"]);
+    let check = p.tool("check_plate", json!({ "plate": "Plate_001" }));
+    assert_eq!(
+        check["matrices"][0]["refused_for_wrong_color"][0]["stain"], "CD4 PE",
+        "{}",
+        check["matrices"]
+    );
+
+    // With the well it names, the stain has its row, and the wells of the
+    // wrong color do not spoil it.
+    let better = unmix_third(&p, &p.first, green_and_pe(&p, &[0, 1, 2], &[7, 8, 4]));
+    let preview = &better["preview"];
+    assert!(preview.get("wrong_color").is_none(), "{}", preview["wrong_color"]);
+    let stains = preview["quality"]["stains"].as_array().unwrap();
+    let pe = stains.iter().find(|row| row["stain"] == "CD4 PE").unwrap();
+    assert_eq!(pe["detector"], "B5-A", "{pe}");
+    assert_eq!(pe["used"], json!([p.first[4]]), "{pe}");
+}
+
+#[test]
+fn nothing_is_unmixed_when_the_only_stain_has_the_wrong_color() {
+    let p = plates("only-wrong-color");
+    let steps = p.steps();
+    let refused = p.refused(
+        "unmix_plate",
+        json!({ "plate": "Plate_001", "controls": green_and_pe(&p, &[], &[0, 1, 2]) }),
+    );
+    assert!(
+        refused.contains("CD4 PE has no result: its controls have the wrong color.")
+            && refused.contains("Plate_001_A05"),
+        "{refused}"
+    );
+    assert_eq!(p.steps(), steps);
+
+    // The same without autofluorescence, where the stain is told by its
+    // detector only. And a name that speaks of no dye is not judged.
+    let run = |controls: Value| {
+        p.call(
+            "comp.run",
+            json!({ "controls": controls, "method": "spectral", "autofluorescence": false }),
+        )
+    };
+    let bare = run(green_and_pe(&p, &[], &[0, 1, 2]));
+    assert!(bare["matrix"].is_null(), "{}", bare["matrix"]);
+    assert_eq!(bare["wrong_color"][0]["detector"], "B1-A");
+    assert!(run(p.controls(&p.first, &[0, 1, 2]))["matrix"].is_object());
 }
 
 #[test]

@@ -21,6 +21,13 @@
 //! stain without the cells' own glow and without that dye, so that wells
 //! that carry the dye besides their stain still give the stain's signature.
 //!
+//! A stain named after a well-known dye must also have that dye's colour,
+//! see [`Dye::misfit`]. Controls too dim to show their stain often agree on
+//! something else, and the grade alone does not tell. When a row fails, the
+//! controls that shine elsewhere are set aside and the rest are asked
+//! again; a stain that still has the wrong colour gets no row and is listed
+//! in [`Pooled::refused`].
+//!
 //! A stain with one control comes out as [`Analysis::stains`] gives it, so
 //! nothing changes for a control set picked by hand, one control per stain.
 //!
@@ -35,10 +42,11 @@
 
 use std::fmt;
 
-use crate::auto::{self, Analysis, Control, Outcome, Role, Stain};
+use crate::auto::{self, Analysis, AutoOptions, Control, Detector, Outcome, Role, Stain};
 use crate::autofluor::{AfModel, UnstainedEvents};
 use crate::carried::{self, Carried, CarriedOptions, Glow};
 use crate::controls::{self, Autofluorescence, BuildOptions, StainControl};
+use crate::dyes::Dye;
 use crate::error::CompError;
 use crate::linalg;
 use crate::matrix::SpilloverMatrix;
@@ -89,6 +97,9 @@ pub enum Reason {
     /// The control shows the light of this other stain and none of its own,
     /// while other controls of its stain do show their own.
     ShowsOnly(String),
+    /// The control is brightest in this detector, where the dye the stain is
+    /// named after does not shine.
+    WrongColour(String),
 }
 
 impl fmt::Display for Reason {
@@ -106,6 +117,12 @@ impl fmt::Display for Reason {
             }
             Reason::Unconfirmed => f.write_str("only one control shows it, with no other to confirm it"),
             Reason::ShowsOnly(other) => write!(f, "it shows the light of {other} and none of its own"),
+            Reason::WrongColour(detector) => {
+                write!(
+                    f,
+                    "it is brightest in {detector}, which is the wrong color for this stain"
+                )
+            }
         }
     }
 }
@@ -237,8 +254,39 @@ pub struct Pooled {
     pub detectors: Vec<String>,
     /// One entry per stain, in the order their first controls were given.
     pub stains: Vec<PooledStain>,
-    /// One entry per stained control, in the order given.
+    /// One entry per stained control of these stains, in the order given.
     pub controls: Vec<ControlQuality>,
+    /// The stains that got no row because their controls have the wrong
+    /// colour.
+    pub refused: Vec<Refused>,
+}
+
+/// A stain whose controls do not have the colour of the dye it is named
+/// after.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refused {
+    /// The stain's name.
+    pub label: String,
+    /// The dye that name speaks of.
+    pub dye: &'static Dye,
+    /// The detector its controls were brightest in.
+    pub peak: usize,
+    /// The detector that dye should be brightest in.
+    pub home: Option<usize>,
+    /// The controls that showed light of the wrong colour, as positions in
+    /// [`Analysis::controls`].
+    pub controls: Vec<usize>,
+}
+
+/// What the check of the stains' colours has found so far.
+#[derive(Clone, Default)]
+struct Colours {
+    /// Controls set aside for a wrong colour, with the detector they are
+    /// brightest in.
+    aside: Vec<(usize, usize)>,
+    /// Stains, in lower case, not to be looked for by their colour again:
+    /// what was found that way was wrong.
+    given_up: Vec<String>,
 }
 
 pub(crate) fn cosine(a: &[f64], b: &[f64]) -> f64 {
@@ -289,6 +337,9 @@ struct Sight<'a> {
     /// The controls that show another stain's light and none of their own,
     /// each with that stain's name.
     aside: &'a [(usize, String)],
+    /// The controls set aside for a wrong colour, each with the detector it
+    /// is brightest in.
+    wrong: &'a [(usize, usize)],
 }
 
 impl Sight<'_> {
@@ -326,7 +377,147 @@ fn groups(analysis: &Analysis) -> Vec<(String, Vec<(usize, &Stain)>)> {
 /// Sorts the stained controls of `analysis` into stains, grades them and
 /// pools the controls of each stain. See the [module](self).
 pub fn pool(analysis: &Analysis, options: &PoolOptions) -> Pooled {
-    pool_in(analysis, options, Sight::default())
+    let check = |colours: &Colours| {
+        let sight = Sight {
+            wrong: &colours.aside,
+            ..Sight::default()
+        };
+        Ok((pool_in(analysis, options, sight), Vec::new()))
+    };
+    match of_right_colour(analysis, check) {
+        Ok((pooled, _)) => pooled,
+        // `check` does not fail.
+        Err(_) => pool_in(analysis, options, Sight::default()),
+    }
+}
+
+/// Runs `sort` until every stain named after a known dye has that dye's
+/// colour or no row. A plate whose rows are right is sorted once, so the
+/// check changes nothing there.
+///
+/// The signature is judged as it is, glow included. A row of glow with a
+/// little of the stain in it does tell the stain from the others once the
+/// glow is out, but its brightest detector is the glow's, and the stain's
+/// values are counted in the light of that detector: they come out several
+/// times too high.
+fn of_right_colour(
+    analysis: &Analysis,
+    sort: impl Fn(&Colours) -> Result<Sorted, CompError>,
+) -> Result<Sorted, CompError> {
+    let misfit = |dye: &Dye, positive: &[f64], negative: &[f64]| {
+        dye.misfit(&signature(positive, negative), &analysis.detectors)
+    };
+    let mut colours = Colours::default();
+    let mut refused: Vec<Refused> = Vec::new();
+    loop {
+        let (mut pooled, mut missing) = sort(&colours)?;
+        let wrong = pooled.stains.iter().find_map(|stain| {
+            let dye = Dye::named(&stain.label)?;
+            let peak = misfit(dye, &stain.positive, &stain.negative)?;
+            Some((stain, dye, peak))
+        });
+        let Some((stain, dye, peak)) = wrong else {
+            // A stain that found a right row in the end was not refused.
+            refused.retain(|known| pooled.position(&key(&known.label)).is_none());
+            missing.retain(|(label, _)| !refused.iter().any(|known| key(&known.label) == key(label)));
+            pooled.refused = refused;
+            return Ok((pooled, missing));
+        };
+        let known = |at: usize| colours.aside.iter().any(|(control, _)| *control == at);
+        let more: Vec<(usize, usize)> = stain
+            .controls
+            .iter()
+            .filter(|at| !known(**at))
+            .filter_map(|at| match &analysis.controls[*at].outcome {
+                Outcome::Stain(own) => {
+                    Some((*at, misfit(dye, &own.positive_medians, &own.negative_medians)?))
+                }
+                _ => None,
+            })
+            .collect();
+        let key = key(&stain.label);
+        if !refused.iter().any(|known| self::key(&known.label) == key) {
+            refused.push(Refused {
+                label: stain.label.clone(),
+                dye,
+                peak,
+                home: dye.home(&analysis.detectors),
+                controls: Vec::new(),
+            });
+        }
+        if more.is_empty() {
+            // Every control alone has the right colour or was set aside
+            // before, and still the row is wrong: the stain has none.
+            let rest: Vec<(usize, usize)> = stain
+                .controls
+                .iter()
+                .filter(|at| !known(**at))
+                .map(|at| (*at, peak))
+                .collect();
+            colours.aside.extend(rest);
+            colours.given_up.push(key.clone());
+        } else {
+            colours.aside.extend(more);
+        }
+        if let Some(entry) = refused.iter_mut().find(|known| self::key(&known.label) == key) {
+            entry.controls = colours
+                .aside
+                .iter()
+                .map(|(at, _)| *at)
+                .filter(|at| stain.controls.contains(at))
+                .collect();
+        }
+    }
+}
+
+/// The samples that would make a control for `dye`, the brightest first,
+/// each with its position in `samples` and its stain index: those that show
+/// enough of the dye's light against `unstained` to be weak or better, and
+/// are brightest where it shines.
+///
+/// Whether a sample carries that stain only cannot be seen here. A person
+/// has to know.
+pub fn candidates(
+    detectors: &[Detector],
+    unstained: &Control,
+    samples: &[Control],
+    dye: &Dye,
+    options: &PoolOptions,
+) -> Result<Vec<(usize, f64)>, CompError> {
+    let Some(home) = dye.home(detectors) else {
+        return Ok(Vec::new());
+    };
+    let mut controls = vec![unstained.clone()];
+    controls[0].role = Role::Unstained;
+    controls.extend(samples.iter().cloned().map(|mut sample| {
+        sample.role = Role::Stain;
+        sample.primary = Some(home);
+        sample
+    }));
+    let analysis = auto::analyze(detectors, &controls, &AutoOptions::default())?;
+    let mut found: Vec<(usize, f64)> = analysis.controls[1..]
+        .iter()
+        .enumerate()
+        .filter_map(|(at, report)| {
+            let Outcome::Stain(stain) = &report.outcome else {
+                return None;
+            };
+            let shape = signature(&stain.positive_medians, &stain.negative_medians);
+            let fits = dye.misfit(&shape, detectors).is_none();
+            (fits && grade_of(stain, options).0 > Grade::Poor).then_some((at, stain.separation))
+        })
+        .collect();
+    found.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    Ok(found)
+}
+
+/// The stains of a set of controls, and those that have no row with the
+/// reason.
+type Sorted = (Pooled, Vec<(String, NotCarried)>);
+
+/// A stain's name without regard to case.
+fn key(label: &str) -> String {
+    label.trim().to_lowercase()
 }
 
 fn pool_in(analysis: &Analysis, options: &PoolOptions, sight: Sight<'_>) -> Pooled {
@@ -340,11 +531,13 @@ fn pool_in(analysis: &Analysis, options: &PoolOptions, sight: Sight<'_>) -> Pool
                 .map_or_else(|| shape.to_vec(), |space| space.beyond(shape))
         };
         let other = |at: usize| {
-            sight
-                .aside
-                .iter()
-                .find(|(control, _)| *control == at)
-                .map(|(_, stain)| stain.clone())
+            let shows = sight.aside.iter().find(|(control, _)| *control == at);
+            let wrong = sight.wrong.iter().find(|(control, _)| *control == at);
+            shows
+                .map(|(_, stain)| Reason::ShowsOnly(stain.clone()))
+                .or_else(|| {
+                    wrong.map(|(_, peak)| Reason::WrongColour(analysis.detectors[*peak].name.clone()))
+                })
         };
         let aside: Vec<(usize, &Stain)> = group
             .iter()
@@ -477,7 +670,7 @@ fn pool_in(analysis: &Analysis, options: &PoolOptions, sight: Sight<'_>) -> Pool
         }
         for (at, stain) in &aside {
             let (grade, mut reasons) = grade_of(stain, options);
-            reasons.extend(other(*at).map(Reason::ShowsOnly));
+            reasons.extend(other(*at));
             let shape = seen_of(&signature(&stain.positive_medians, &stain.negative_medians));
             controls.push(ControlQuality {
                 control: *at,
@@ -511,6 +704,7 @@ fn pool_in(analysis: &Analysis, options: &PoolOptions, sight: Sight<'_>) -> Pool
         detectors: analysis.detectors.iter().map(|d| d.name.clone()).collect(),
         stains,
         controls,
+        refused: Vec::new(),
     }
 }
 
@@ -541,7 +735,11 @@ fn pool_in(analysis: &Analysis, options: &PoolOptions, sight: Sight<'_>) -> Pool
 /// 3. The controls of other stains that show only such a dim stain's light
 ///    are set aside in the same way.
 ///
+/// All of it is done again without the controls of the wrong colour when a
+/// stain's row does not have the colour of the dye it is named after.
+///
 /// Returns the stains that have no row after all that, with the reason.
+/// Those refused for their colour are in [`Pooled::refused`] instead.
 /// Two stains of one colour of which neither has a second are left as they
 /// are when both have rows, and are left out both when both are dim,
 /// because nothing says whose colour it is.
@@ -553,6 +751,22 @@ pub fn pool_beyond_glow(
     options: &PoolOptions,
     by_colour: &CarriedOptions,
 ) -> Result<(Pooled, Vec<(String, NotCarried)>), CompError> {
+    of_right_colour(analysis, |colours| {
+        sort_beyond_glow(analysis, controls, unstained, model, options, by_colour, colours)
+    })
+}
+
+/// The three steps of [`pool_beyond_glow`], with what is known of the
+/// stains' colours so far.
+fn sort_beyond_glow(
+    analysis: &Analysis,
+    controls: &[Control],
+    unstained: &UnstainedEvents,
+    model: &AfModel,
+    options: &PoolOptions,
+    by_colour: &CarriedOptions,
+    colours: &Colours,
+) -> Result<Sorted, CompError> {
     let glow = Glow::of(model);
     let by_stain = groups(analysis);
     let colour = |stain: &Stain| glow.beyond(&signature(&stain.positive_medians, &stain.negative_medians));
@@ -566,6 +780,7 @@ pub fn pool_beyond_glow(
                 glow: Some(&glow),
                 carried,
                 aside,
+                wrong: &colours.aside,
             },
         )
     };
@@ -649,6 +864,9 @@ pub fn pool_beyond_glow(
     let mut missing = Vec::new();
     let mut found: Vec<(Group, Carried, usize)> = Vec::new();
     for group in pooled.dim_groups(analysis, controls) {
+        if colours.given_up.contains(&group.key) {
+            continue;
+        }
         let Some(stain) = carried::find(analysis, controls, &group.members, unstained, model, by_colour)?
         else {
             missing.push((group.label, NotCarried::Nothing));

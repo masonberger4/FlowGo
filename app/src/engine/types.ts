@@ -551,6 +551,20 @@ export interface CompQuality {
     detectors: string[];
     stains: string[];
   };
+  /** The stains that got no row, because their controls are brightest where that dye does not shine. */
+  wrong_color?: WrongColor[];
+}
+
+export interface WrongColor {
+  stain: string;
+  /** The dye the stain's name speaks of. */
+  dye: string;
+  /** Where its controls are brightest, and where the dye should be. */
+  detector: string;
+  expected?: string;
+  controls: number[];
+  /** Samples that show the dye well, the brightest first. */
+  brighter?: number[];
 }
 
 /** What a matrix was made from. */

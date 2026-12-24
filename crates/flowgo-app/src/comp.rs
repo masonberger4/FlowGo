@@ -23,7 +23,7 @@ use flowgo_analysis::{
     AssignMatrix, Batch, MATRIX_KIND, MatrixId, RemoveMatrix, SAMPLE_MATRIX_KIND, assignment_to_bytes,
     created_matrices, matrix_key, matrix_to_bytes,
 };
-use flowgo_cache::SourceId;
+use flowgo_cache::{EventCache, SourceId};
 use flowgo_comp::auto::{self, Analysis, AutoOptions, Channels, Control, Detector, Outcome, Role};
 use flowgo_comp::autofluor::{AfModel, AfOptions, UnstainedEvents};
 use flowgo_comp::below_zero::{BelowZero, BelowZeroOptions, Low};
@@ -301,6 +301,10 @@ pub struct Preview {
     pub notes: Vec<String>,
     /// How far the matrix can be trusted, when one was built.
     pub quality: Option<Quality>,
+    /// The stains that got no row for their color, also when no matrix
+    /// could be built.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wrong_color: Vec<WrongColor>,
 }
 
 /// Controls of one stain that show only another stain's light.
@@ -405,6 +409,29 @@ pub struct ReadsLow {
     pub stains: Vec<String>,
 }
 
+/// A stain that got no row because its controls have the wrong color.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrongColor {
+    /// The stain's name.
+    pub stain: String,
+    /// The dye that name speaks of, such as "PE".
+    pub dye: String,
+    /// The detector its controls are brightest in.
+    pub detector: String,
+    /// The detector the dye should be brightest in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
+    /// The controls that were turned down for it.
+    pub controls: Vec<u64>,
+    /// Samples among those the matrix is for that show the dye's light
+    /// well, the brightest first, at most five.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brighter: Vec<u64>,
+}
+
+/// How many brighter samples are named for a stain without a row.
+const BRIGHTER: usize = 5;
+
 /// How far a matrix can be trusted: kept with the matrix.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Quality {
@@ -431,6 +458,10 @@ pub struct Quality {
     /// Those of the samples looked at whose cells read below zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_low: Option<ReadsLow>,
+    /// The stains that were given controls and have no row, because those
+    /// controls have the wrong color.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wrong_color: Vec<WrongColor>,
 }
 
 /// The arguments of `comp.apply`.
@@ -704,6 +735,12 @@ fn control_rows(picked: &[Picked], analysis: &Analysis, pooled: &Pooled) -> Vec<
                 }
                 Outcome::Failed(problem) => row.problem = Some(sentence(&problem.to_string())),
             }
+            if let Some(refused) = pooled.refused.iter().find(|r| r.controls.contains(&at)) {
+                row.used = Some(false);
+                row.notices.push(sentence(
+                    &Reason::WrongColour(pooled.detectors[refused.peak].clone()).to_string(),
+                ));
+            }
             if let Some(found) = pooled.control(at) {
                 if found.reasons.contains(&quality::Reason::Carried) {
                     // Too dim to stand out in a detector, so the analysis
@@ -732,7 +769,7 @@ fn control_rows(picked: &[Picked], analysis: &Analysis, pooled: &Pooled) -> Vec<
                     found
                         .reasons
                         .iter()
-                        .filter(|reason| matches!(reason, quality::Reason::Differs(_)))
+                        .filter(|reason| matches!(reason, Reason::Differs(_) | Reason::WrongColour(_)))
                         .map(|reason| sentence(&reason.to_string())),
                 );
             }
@@ -971,6 +1008,7 @@ fn quality_of(
         samples_checked: None,
         unexplained: None,
         reads_low: None,
+        wrong_color: Vec::new(),
     }
 }
 
@@ -1102,12 +1140,133 @@ fn reads_low_note(found: &ReadsLow) -> String {
 }
 
 /// What to say about light that no row explains.
-fn unexplained_note(found: &UnexplainedLight) -> String {
+fn unexplained_note(found: &UnexplainedLight, refused: &[WrongColor]) -> String {
+    let most = found.detectors.first();
+    if let Some(stain) = refused
+        .iter()
+        .find(|stain| stain.expected.is_some() && stain.expected.as_ref() == most)
+    {
+        return format!(
+            "{} of {} samples carry light that no row of the matrix explains, most of it where {} shines. Until {} has a control that shows it, that light is shared out among the other stains, so their results are off in those samples too.",
+            found.samples.len(),
+            found.looked_at,
+            stain.dye,
+            stain.stain,
+        );
+    }
     format!(
         "{} of {} samples carry light that no row of the matrix explains, most of it in {}. It may be a dye that has no control here, such as a live/dead dye, or cells whose own glow the unstained controls do not show. Its light is shared out among the stains, so their results are off in those samples. If it is a dye, add samples that carry it alone as its controls and unmix again.",
         found.samples.len(),
         found.looked_at,
         found.detectors.first().map_or("no one detector", String::as_str),
+    )
+}
+
+/// The stains `pooled` refused for their color, each with the samples that
+/// would make better controls. Those are looked for among `samples`, with
+/// `controls` as `analysis` read them.
+fn wrong_colors(
+    cache: &EventCache,
+    picked: &[Picked],
+    controls: &[Control],
+    analysis: &Analysis,
+    pooled: &Pooled,
+    samples: &[Picked],
+) -> Vec<WrongColor> {
+    if pooled.refused.is_empty() {
+        return Vec::new();
+    }
+    // A sample that cannot be read or lacks a detector is passed over.
+    let mut ids = Vec::new();
+    let mut others = Vec::new();
+    if analysis.unstained.is_some() {
+        for sample in samples {
+            let turned_down = pooled
+                .refused
+                .iter()
+                .any(|refused| refused.controls.iter().any(|at| picked[*at].id == sample.id));
+            if turned_down {
+                continue;
+            }
+            let Ok(file) = sample.open() else {
+                continue;
+            };
+            let found = Channels::of(&file).detectors_of(&file);
+            if !found
+                .iter()
+                .map(|d| &d.name)
+                .eq(analysis.detectors.iter().map(|d| &d.name))
+            {
+                continue;
+            }
+            let opened = SourceId::of(&file)
+                .ok()
+                .and_then(|source| Control::open(cache, &file, source, sample.record.name.clone()).ok());
+            if let Some(control) = opened {
+                ids.push(sample.id);
+                others.push(control);
+            }
+        }
+    }
+    pooled
+        .refused
+        .iter()
+        .map(|refused| {
+            let brighter = analysis
+                .unstained
+                .and_then(|at| {
+                    quality::candidates(
+                        &analysis.detectors,
+                        &controls[at],
+                        &others,
+                        refused.dye,
+                        &PoolOptions::default(),
+                    )
+                    .ok()
+                })
+                .unwrap_or_default();
+            WrongColor {
+                stain: refused.label.clone(),
+                dye: refused.dye.name.to_owned(),
+                detector: pooled.detectors[refused.peak].clone(),
+                expected: refused.home.map(|at| pooled.detectors[at].clone()),
+                controls: refused.controls.iter().map(|at| picked[*at].id).collect(),
+                brighter: brighter.iter().take(BRIGHTER).map(|(at, _)| ids[*at]).collect(),
+            }
+        })
+        .collect()
+}
+
+/// What to say about a stain that got no row for its color. `looked` tells
+/// whether brighter samples were looked for.
+fn wrong_color_note(found: &WrongColor, samples: &[Picked], looked: bool) -> String {
+    let place = found
+        .expected
+        .as_ref()
+        .map_or_else(|| "elsewhere".to_owned(), |detector| format!("in {detector}"));
+    let names: Vec<&str> = found
+        .brighter
+        .iter()
+        .filter_map(|id| samples.iter().find(|sample| sample.id == *id))
+        .map(|sample| sample.record.name.as_str())
+        .collect();
+    let next = if !names.is_empty() {
+        format!(
+            "These samples show {} well: {}. If one carries no other stain, use it as the control and unmix again.",
+            found.dye,
+            names.join(", ")
+        )
+    } else if looked {
+        format!(
+            "None of the samples shows {} well enough, so take a brighter control from another plate or from beads.",
+            found.dye
+        )
+    } else {
+        "Take a brighter control.".to_owned()
+    };
+    format!(
+        "{} has no result: its controls have the wrong color. They are brightest in {}, while {} shines {place}. They are probably too dim to show it, or are not that stain. {next}",
+        found.stain, found.detector, found.dye,
     )
 }
 
@@ -1379,6 +1538,13 @@ impl Session {
             })
         });
 
+        let wrong_color = wrong_colors(&cache, &picked, &controls, &analysis, &pooled, &samples);
+        let looked = analysis.unstained.is_some() && !samples.is_empty();
+        let refusals: Vec<String> = wrong_color
+            .iter()
+            .map(|found| wrong_color_note(found, &samples, looked))
+            .collect();
+
         let name = text(arguments.name.as_ref()).unwrap_or_else(|| {
             match arguments.method {
                 Method::Compensation => "Compensation",
@@ -1386,7 +1552,9 @@ impl Session {
             }
             .to_owned()
         });
-        let built = if pooled.stains.is_empty() {
+        let built = if pooled.stains.is_empty() && !refusals.is_empty() {
+            Err(refusals.join(" "))
+        } else if pooled.stains.is_empty() {
             Err(
                 "None of the controls carries a stain that could be used, so there is no matrix to build."
                     .to_owned(),
@@ -1414,6 +1582,7 @@ impl Session {
                     background.as_ref(),
                     autofluorescence.as_ref(),
                 );
+                quality.wrong_color.clone_from(&wrong_color);
                 notes.extend(stain_notes(&quality));
                 if matrix.spectral && !samples.is_empty() {
                     if let Some(unstained) = &unstained {
@@ -1422,7 +1591,7 @@ impl Session {
                                 notes.insert(0, reads_low_note(found));
                             }
                             if let Some(found) = &checks.unexplained {
-                                notes.insert(0, unexplained_note(found));
+                                notes.insert(0, unexplained_note(found, &wrong_color));
                             }
                             quality.samples_checked = Some(checks.looked_at);
                             quality.unexplained = checks.unexplained;
@@ -1435,6 +1604,8 @@ impl Session {
                         );
                     }
                 }
+                // First of all: a stain the person asked for is missing.
+                notes.splice(0..0, refusals);
                 (Some(MatrixSpec::of(&matrix)), None, Some(quality))
             }
             Err(problem) => (None, Some(problem), None),
@@ -1448,6 +1619,7 @@ impl Session {
             problem,
             notes,
             quality,
+            wrong_color,
         })
     }
 

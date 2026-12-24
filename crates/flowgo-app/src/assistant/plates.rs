@@ -433,6 +433,7 @@ fn summary(preview: &Preview) -> Value {
         "built": preview.matrix.is_some(),
         "problem": preview.problem,
         "notes": preview.notes,
+        "refused_for_wrong_color": preview.wrong_color,
         "quality": {
             "grade": preview.quality.as_ref().map(|quality| quality.grade.clone()),
             "stains_graded": preview.quality.as_ref().map(|quality| json!(quality.stains)),
