@@ -7,3 +7,4 @@
 - Private check: `FLOWGO_GATE_CASES=<cases.json> cargo test --release -p flowgo-gate --test private_autogate -- --nocapture`.
 - Lesson: fitting each well from scratch lands on the wrong population in sparse or mostly-dead wells. Fit the pooled plate first, then refit each well around that result.
 - Open: no setting in the interface for how tight a plate's gates are.
+- Known failure (found with show_plot, not fixed): where small debris is denser per bin than a wide cell cluster, the cells step settles on the debris, keeps only a small share of the events and nothing flags the well. A sudden low percent of parent next to the plate's other wells is the sign.

@@ -505,8 +505,44 @@ pub(crate) fn draw_plot<P: Painter + ?Sized>(band: &mut P, plot: &PlotScene) {
         );
     }
 
-    // The box, over the data so that its edge stays crisp.
     let (right, bottom) = (x + width, y + height);
+    for outline in &plot.outlines {
+        let corners: Vec<(f32, f32)> = outline
+            .points
+            .iter()
+            .filter(|point| point[0].is_finite() && point[1].is_finite())
+            .map(|point| {
+                (
+                    x + point[0].clamp(0.0, 1.0) as f32 * width,
+                    bottom - point[1].clamp(0.0, 1.0) as f32 * height,
+                )
+            })
+            .collect();
+        for pair in corners.windows(2) {
+            band.line(pair[0], pair[1], 1.0, BLACK);
+        }
+        if let (true, Some(first), Some(last)) = (outline.closed, corners.first(), corners.last()) {
+            band.line(*last, *first, 1.0, BLACK);
+        }
+        let left = corners.iter().map(|c| c.0).fold(f32::INFINITY, f32::min);
+        let top = corners.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+        if left.is_finite() && top.is_finite() && !outline.label.is_empty() {
+            let ascent = band.font().map_or(TICK_TEXT * 0.7, |font| font.ascent(TICK_TEXT));
+            let label = fitted(band, &outline.label, TICK_TEXT, (right - left - 4.0).max(20.0));
+            text(
+                band,
+                &label,
+                left + 2.0,
+                (top + 2.0 + ascent).min(bottom - 2.0),
+                TICK_TEXT,
+                0.0,
+                false,
+                BLACK,
+            );
+        }
+    }
+
+    // The box, over the data so that its edge stays crisp.
     for (from, to) in [
         ((x, y), (right, y)),
         ((right, y), (right, bottom)),

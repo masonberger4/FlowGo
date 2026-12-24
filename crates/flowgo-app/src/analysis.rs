@@ -526,8 +526,8 @@ pub(crate) fn gate_report(open: &Open, step: Option<Step>) -> Result<GateReport,
     })
 }
 
-/// Runs the commands as one step: alone when there is one, so that it keeps
-/// its own label, and as a batch otherwise.
+/// Runs the commands as one step under `label`. Without a label a single
+/// command keeps its own.
 pub(crate) fn execute(
     open: &mut Open,
     mut commands: Vec<Box<dyn Command + Send>>,
@@ -536,7 +536,7 @@ pub(crate) fn execute(
 ) -> Result<GateReport, AppError> {
     let step = match commands.len() {
         0 => None,
-        1 => {
+        1 if label.is_empty() => {
             let command = commands.remove(0);
             run(open, |file| file.execute(&*command))?
         }
@@ -854,7 +854,7 @@ impl Session {
                 for (name, gate) in names.into_iter().zip(Gate::quadrants(*x, *y, split[0], split[1])) {
                     add(name, gate)?;
                 }
-                "Add quadrant gates".to_owned()
+                format!("Add quadrant gates on {}", sample.record.place())
             }
             GateSpec::Bisector { x, y, split } => {
                 if !split.is_finite() {
@@ -895,7 +895,7 @@ impl Session {
                 for (name, gate) in names.into_iter().zip(halves) {
                     add(name, gate)?;
                 }
-                "Add bisector gates".to_owned()
+                format!("Add bisector gates on {}", sample.record.place())
             }
             outline => {
                 let name = arguments.name.as_deref().map(str::trim).unwrap_or_default();
@@ -903,7 +903,7 @@ impl Session {
                     return Err(AppError::invalid("A gate needs a name."));
                 }
                 add(name.to_owned(), Gate::new(outline.shape()?))?;
-                format!("Add gate {name}")
+                format!("Add gate {name} on {}", sample.record.place())
             }
         };
         commands.extend(sync_commands(open, arguments.sample)?);
@@ -919,6 +919,7 @@ impl Session {
         let mut scales: Vec<Box<dyn Command + Send>> = Vec::new();
         let mut rules: Vec<Box<dyn Command + Send>> = Vec::new();
         let mut ids = Vec::new();
+        let mut names = Vec::new();
         let mut positions = Vec::new();
         for edit in &arguments.edits {
             let id = PopulationId(edit.id);
@@ -930,6 +931,7 @@ impl Session {
                     AppError::not_found(format!("{} has no population {}.", sample.record.name, edit.id))
                 })?;
             let (x, y) = edit.gate.parameters();
+            names.push(stored.name.clone());
             positions.extend([x, y.unwrap_or(x)]);
             let gate = reshaped(stored.rule.rule(), edit.gate.shape()?)?;
             rules.push(Box::new(SetRule {
@@ -944,15 +946,15 @@ impl Session {
         self.store_scales(&sample, &positions, &mut scales)?;
         scales.append(&mut rules);
         scales.extend(sync_commands(open, arguments.sample)?);
-        let label = if ids.len() == 1 {
-            "Change gate"
-        } else {
-            "Change gates"
+        let place = sample.record.place();
+        let label = match names.as_slice() {
+            [name] => format!("Change gate {name} on {place}"),
+            names => format!("Change {} gates on {place}", names.len()),
         };
         let merge_key = arguments
             .nudge
             .then(|| format!("gates.edit|{}|{ids:?}", sample.key));
-        execute(open, scales, label.to_owned(), merge_key)
+        execute(open, scales, label, merge_key)
     }
 
     /// Renames a population.
@@ -968,9 +970,24 @@ impl Session {
             id: PopulationId(arguments.id),
             name: name.to_owned(),
         };
+        // The gate's old name and its sample, when both are still there.
+        let label = match Sampled::of(open, arguments.sample) {
+            Ok(sample) => {
+                let old = sample
+                    .def
+                    .as_ref()
+                    .and_then(|def| def.population(PopulationId(arguments.id)))
+                    .map(|stored| stored.name.clone());
+                match old {
+                    Some(old) => format!("Rename gate {old} to {name} on {}", sample.record.place()),
+                    None => format!("Rename gate to {name} on {}", sample.record.place()),
+                }
+            }
+            Err(_) => format!("Rename gate to {name}"),
+        };
         let mut commands: Vec<Box<dyn Command + Send>> = vec![Box::new(command)];
         commands.extend(sync_commands(open, arguments.sample)?);
-        execute(open, commands, format!("Rename gate to {name}"), None)
+        execute(open, commands, label, None)
     }
 
     /// Removes populations of a sample, each with everything gated from
@@ -1016,7 +1033,18 @@ impl Session {
                 }) as Box<dyn Command + Send>
             })
             .collect();
-        let label = format!("Remove {} gates", commands.len());
+        let place = sample.record.place();
+        let removed: Vec<u64> = ids.iter().copied().filter(|id| !under_another(*id)).collect();
+        let label = match removed.as_slice() {
+            [id] => {
+                let name = def
+                    .population(PopulationId(*id))
+                    .map(|stored| stored.name.clone())
+                    .unwrap_or_default();
+                format!("Remove gate {name} on {place}")
+            }
+            removed => format!("Remove {} gates on {place}", removed.len()),
+        };
         let mut commands = commands;
         if !commands.is_empty() {
             commands.extend(sync_commands(open, arguments.sample)?);
@@ -1043,13 +1071,26 @@ impl Session {
                 .collect(),
             None => open.samples.keys().map(u64::to_string).collect(),
         };
+        let others = to.iter().filter(|id| **id != arguments.from.to_string()).count();
+        let label = format!(
+            "Copy the gates of {} to {}",
+            open.samples
+                .get(&arguments.from)
+                .map(SampleRecord::place)
+                .unwrap_or_default(),
+            if others == 1 {
+                "1 sample".to_owned()
+            } else {
+                format!("{others} samples")
+            }
+        );
         let command = CopyTree {
             from: arguments.from.to_string(),
             to,
             replace: !arguments.keep,
             scales: true,
         };
-        execute(open, vec![Box::new(command)], String::new(), None)
+        execute(open, vec![Box::new(command)], label, None)
     }
 
     /// Every parameter of a sample with the scale it is shown on: the
@@ -1128,7 +1169,12 @@ impl Session {
             commands.extend(sync_commands(open, arguments.sample)?);
         }
         let merge_key = arguments.nudge.then(|| format!("scales.set|{name}|all"));
-        execute(open, commands, format!("Change the scale of {name}"), merge_key)
+        let label = if arguments.all {
+            format!("Change the scale of {name} on every sample")
+        } else {
+            format!("Change the scale of {name} on {}", samples[0].record.place())
+        };
+        execute(open, commands, label, merge_key)
     }
 
     /// Counts a population of `sample` into the bins of a plot: a histogram

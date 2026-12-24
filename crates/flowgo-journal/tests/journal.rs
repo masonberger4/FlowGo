@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use flowgo_journal::{
-    Changed, Command, CommandError, Durability, Edit, Effect, JournalError, Options, WorkspaceFile,
+    Changed, Command, CommandError, Durability, Edit, Effect, Job, JournalError, Options, WorkspaceFile,
 };
 
 /// A folder that is removed when the test ends.
@@ -346,6 +346,57 @@ fn the_undo_history_is_still_there_after_reopening() {
     assert_eq!(workspace.count("gate").unwrap(), 0);
     let sessions: Vec<u64> = workspace.history(10).unwrap().iter().map(|e| e.session).collect();
     assert_eq!(sessions, [1, 1, 1]);
+}
+
+#[test]
+fn the_commands_of_a_job_are_one_step() {
+    let dir = TempDir::new("job");
+    let mut workspace = open(&dir.file());
+    put(&mut workspace, "1", "x=0");
+    let job = |key: &str| {
+        Some(Job {
+            key: key.to_owned(),
+            label: "Gate the plate".to_owned(),
+        })
+    };
+
+    // Three different commands of one job: one step under the job's label.
+    workspace.set_job(job("a"));
+    put(&mut workspace, "2", "y=0");
+    workspace.execute(&move_gate("1", "x=1", None)).unwrap().unwrap();
+    let last = workspace
+        .execute(&move_gate("2", "y=1", Some(7)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.label, "Gate the plate");
+    let history = workspace.history(10).unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].label, "Gate the plate");
+
+    // A command outside the job is its own step, and the job's next command
+    // starts a new one.
+    workspace.set_job(None);
+    workspace.execute(&move_gate("1", "x=2", None)).unwrap().unwrap();
+    workspace.set_job(job("a"));
+    workspace.execute(&move_gate("1", "x=3", None)).unwrap().unwrap();
+    // Another job does not join this one.
+    workspace.set_job(job("b"));
+    workspace.execute(&move_gate("1", "x=4", None)).unwrap().unwrap();
+    workspace.set_job(None);
+    assert_eq!(workspace.history(10).unwrap().len(), 5);
+
+    for _ in 0..3 {
+        workspace.undo().unwrap().unwrap();
+    }
+    assert_eq!(gate(&workspace, "1").as_deref(), Some("x=1"));
+    assert_eq!(gate(&workspace, "2").as_deref(), Some("y=1"));
+    // One undo takes back the whole first job, and one redo brings it back.
+    workspace.undo().unwrap().unwrap();
+    assert_eq!(gate(&workspace, "1").as_deref(), Some("x=0"));
+    assert_eq!(gate(&workspace, "2"), None);
+    workspace.redo().unwrap().unwrap();
+    assert_eq!(gate(&workspace, "1").as_deref(), Some("x=1"));
+    assert_eq!(gate(&workspace, "2").as_deref(), Some("y=1"));
 }
 
 #[test]

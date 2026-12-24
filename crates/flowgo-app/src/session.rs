@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use flowgo_analysis::{Batch, Evaluations, Model};
 use flowgo_cache::{BudgetStats, CacheConfig, EventCache, MemoryBudget};
 use flowgo_gate::Scale;
-use flowgo_journal::{Command, Effect, JournalError, Step, WorkspaceFile};
+use flowgo_journal::{Command, Effect, Job, JournalError, Step, WorkspaceFile};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, file_name};
@@ -741,6 +741,27 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+thread_local! {
+    /// The job the edits made on this thread belong to: see [`in_job`].
+    static JOB: std::cell::RefCell<Option<Job>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `work` with every edit it makes on this thread counted as part of
+/// `job`, so that one undo takes the job's edits back together. An
+/// assistant's tool call runs through here while it has a job open; the
+/// person's own edits, on other threads, never join it.
+pub(crate) fn in_job<T>(job: Option<Job>, work: impl FnOnce() -> T) -> T {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            JOB.with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    JOB.with(|slot| *slot.borrow_mut() = job);
+    let _clear = Clear;
+    work()
+}
+
 /// Runs one journal call and brings the engine's copy of the samples in
 /// line with the file.
 ///
@@ -751,7 +772,10 @@ pub(crate) fn run<F>(open: &mut Open, call: F) -> Result<Option<Step>, AppError>
 where
     F: FnOnce(&mut WorkspaceFile) -> Result<Option<Step>, JournalError>,
 {
-    match call(&mut open.file) {
+    open.file.set_job(JOB.with(|slot| slot.borrow().clone()));
+    let result = call(&mut open.file);
+    open.file.set_job(None);
+    match result {
         Ok(Some(step)) => {
             open.follow(&step)?;
             Ok(Some(step))

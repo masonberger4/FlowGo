@@ -360,7 +360,7 @@ fn a_synchronized_group_changes_a_gate_on_every_member() {
         "gates.rename",
         json!({ "sample": c, "id": c_cells, "name": "Live" }),
     );
-    assert_eq!(renamed["label"], "Rename gate to Live");
+    assert_eq!(renamed["label"], "Rename gate Cells to Live on A01, c");
     for sample in [a, b, c] {
         let rows = tree(&s, sample);
         assert!(rows.iter().any(|row| row.0 == "Live"), "{rows:?}");

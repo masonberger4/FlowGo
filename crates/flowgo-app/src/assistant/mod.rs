@@ -18,6 +18,7 @@
 
 pub mod client;
 pub mod mcp;
+pub mod plates;
 pub mod server;
 pub mod tools;
 
@@ -127,7 +128,21 @@ pub struct AssistantState {
     settings: Mutex<AssistantSettings>,
     activity: Mutex<VecDeque<Activity>>,
     pub(crate) server: Mutex<ServerStatus>,
+    /// The job an assistant has open: see [`AssistantState::begin_job`].
+    job: Mutex<Option<OpenJob>>,
 }
+
+/// A job an assistant opened with `begin_job`.
+#[derive(Debug, Clone)]
+struct OpenJob {
+    job: flowgo_journal::Job,
+    /// When a tool last ran in it.
+    used: std::time::Instant,
+}
+
+/// A job left open this long without a tool call is over: the assistant
+/// that opened it has most likely gone, and later work must not join it.
+const JOB_IDLE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -171,6 +186,58 @@ impl AssistantState {
             settings: Mutex::new(settings),
             activity: Mutex::new(VecDeque::new()),
             server: Mutex::new(ServerStatus::default()),
+            job: Mutex::new(None),
+        }
+    }
+
+    /// Opens a job: until [`end_job`](Self::end_job), the edits of an
+    /// assistant's tools are one step of undo under `label`. A job that was
+    /// open ends. Returns the label as it is kept.
+    pub(crate) fn begin_job(&self, label: &str) -> String {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let label: String = label.trim().chars().take(80).collect();
+        let label = if label.is_empty() {
+            "Assistant's job".to_owned()
+        } else {
+            label
+        };
+        let key = format!(
+            "{}-{}",
+            now_ms(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        *self.job.lock().unwrap_or_else(PoisonError::into_inner) = Some(OpenJob {
+            job: flowgo_journal::Job {
+                key,
+                label: label.clone(),
+            },
+            used: std::time::Instant::now(),
+        });
+        label
+    }
+
+    /// Ends the open job and returns its label, or `None` when none was
+    /// open.
+    pub(crate) fn end_job(&self) -> Option<String> {
+        self.job
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .map(|open| open.job.label)
+    }
+
+    /// The open job, for a tool call that starts now.
+    pub(crate) fn job(&self) -> Option<flowgo_journal::Job> {
+        let mut slot = self.job.lock().unwrap_or_else(PoisonError::into_inner);
+        match slot.as_mut() {
+            Some(open) if open.used.elapsed() <= JOB_IDLE => {
+                open.used = std::time::Instant::now();
+                Some(open.job.clone())
+            }
+            _ => {
+                *slot = None;
+                None
+            }
         }
     }
 

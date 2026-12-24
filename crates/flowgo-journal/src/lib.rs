@@ -52,4 +52,4 @@ mod file;
 
 pub use edit::{Command, Edit, Effect};
 pub use error::{CommandError, JournalError};
-pub use file::{Changed, Durability, Entry, Options, Step, WorkspaceFile};
+pub use file::{Changed, Durability, Entry, Job, Options, Step, WorkspaceFile};

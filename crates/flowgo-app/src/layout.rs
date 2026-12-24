@@ -64,7 +64,7 @@ const DPI_RANGE: std::ops::RangeInclusive<f64> = 36.0..=1200.0;
 /// The pixels per point of the editor's picture when none is asked for.
 const PREVIEW_SCALE: f64 = 1.5;
 /// The memory one band of an image may take while it is drawn.
-const BAND_BYTES: usize = 8 << 20;
+pub(crate) const BAND_BYTES: usize = 8 << 20;
 
 /// The quality of a JPEG export.
 const JPEG_QUALITY: u8 = flowgo_layout::jpeg::DEFAULT_QUALITY;
@@ -784,7 +784,7 @@ fn checked(mut record: LayoutRecord) -> Result<LayoutRecord, AppError> {
     Ok(record)
 }
 
-fn render_error(error: RenderError) -> AppError {
+pub(crate) fn render_error(error: RenderError) -> AppError {
     match error {
         RenderError::Size(why) => AppError::invalid(why),
         RenderError::Io(error) => AppError::new("io", format!("The image could not be written: {error}.")),
@@ -885,7 +885,7 @@ impl Session {
 
     /// One plot with its data counted. What cannot be drawn is added to
     /// `warnings`.
-    fn plot_scene(
+    pub(crate) fn plot_scene(
         &self,
         plot: &PlotItem,
         samples: &mut BTreeMap<u64, Option<Sampled>>,
@@ -1063,6 +1063,7 @@ impl Session {
             x_axis,
             body,
             legend: plot.legend,
+            outlines: Vec::new(),
             note,
         }
     }

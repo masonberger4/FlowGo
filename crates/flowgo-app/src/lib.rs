@@ -26,6 +26,7 @@
 //! * [`groups`]: named sample groups, their rules and their gates.
 //! * [`layout`]: layouts, pages of plots and overlays, and their PNG export.
 //! * [`plate`]: plate heat maps, one statistic of one population per well.
+//! * [`picture`]: a plot with its gates as a PNG (`plot.picture`).
 //! * [`flowjo`]: opening a FlowJo workspace and saving one for FlowJo.
 //! * [`comp`]: a compensation or unmixing matrix from control samples.
 //! * [`cellcycle`]: cell cycle analysis of a population (`platforms.cellcycle`).
@@ -57,6 +58,7 @@ pub mod keywords;
 pub mod kinetics;
 pub mod layout;
 pub mod legendplex;
+pub mod picture;
 pub mod plate;
 pub mod plot;
 pub mod proliferation;

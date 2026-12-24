@@ -4,3 +4,4 @@
 - Interface: app/src/ui/comp/*, app/src/state/comp.ts, app/src/styles/comp.css.
 - A sample that has a matrix gets its compensated parameters (Comp-...) after the file's own in scales.list, plot.frame, stats.compute and the gate commands, so gates on compensated parameters, also from a FlowJo workspace, are counted (crates/flowgo-app/tests/comp.rs).
 - Not built: per-cell autofluorescence fit in the screen; editing coefficients.
+- One matrix row per stain control: several controls of one stain are not pooled, and with many of them the matrix fails or splits the stain. comp.run adds a note when a stain is named twice.

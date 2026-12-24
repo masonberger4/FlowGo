@@ -60,6 +60,7 @@
 //! | `scales.set` | [`SetAxisScale`](crate::analysis::SetAxisScale) | `GateReport` |
 //! | `scales.fit` | [`FitArgs`](crate::fit::FitArgs) | [`ScaleSpec`](crate::ScaleSpec) |
 //! | `plot.frame` | [`PlotArgs`](crate::analysis::PlotArgs) | [`Frame`] |
+//! | `plot.picture` | [`PictureArgs`](crate::picture::PictureArgs) | [`Frame`] holding a PNG |
 //! | `stats.compute` | [`StatArgs`](crate::analysis::StatArgs) | [`StatReply`](crate::analysis::StatReply) |
 //! | `embed.run` | [`RunArgs`](crate::embed::RunArgs) | [`RunReport`](crate::embed::RunReport) |
 //! | `embed.list` | [`ListArgs`](crate::embed::ListArgs) | list of [`EmbedRow`](crate::embed::EmbedRow) |
@@ -231,6 +232,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "scales.set" => json(session.set_scale(args(arguments)?)?),
         "scales.fit" => json(session.fit_scale(&args(arguments)?)?),
         "plot.frame" => Ok(Reply::Frame(session.plot_frame(&args(arguments)?)?)),
+        "plot.picture" => Ok(Reply::Frame(session.plot_picture(&args(arguments)?)?)),
         "stats.compute" => json(session.statistics(&args(arguments)?)?),
         "embed.run" => json(session.run_embedding(args(arguments)?)?),
         "embed.list" => json(session.embeddings(&args(arguments)?)?),

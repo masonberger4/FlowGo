@@ -1,0 +1,497 @@
+//! The assistant's tools on a whole made-up plate: 96 wells with controls,
+//! from raw files to an exported table, the way an agent works one.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use flowgo_app::assistant::{call_tool, mcp};
+use flowgo_app::{Session, SessionConfig};
+use serde_json::{Value, json};
+
+const NAMES: [&str; 10] = [
+    "FSC-A", "FSC-H", "SSC-A", "B1-A", "B2-A", "B3-A", "B4-A", "B5-A", "B6-A", "Time",
+];
+const DETECTORS: usize = 6;
+const EVENTS: usize = 1_500;
+/// What the cells look like on their own.
+const GLOW: [f64; DETECTORS] = [0.5, 0.6, 1.0, 0.8, 0.3, 0.1];
+/// Row `i` is what stain `i` looks like in the six detectors.
+const DYES: [[f64; DETECTORS]; 2] = [[1.0, 0.35, 0.1, 0.02, 0.0, 0.0], [0.0, 0.0, 0.02, 0.2, 1.0, 0.45]];
+
+/// Repeatable random numbers.
+struct Rng(u64);
+
+impl Rng {
+    fn unit(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (((z ^ (z >> 31)) >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    }
+
+    fn normal(&mut self) -> f64 {
+        (-2.0 * self.unit().ln()).sqrt() * (std::f64::consts::TAU * self.unit()).cos()
+    }
+}
+
+/// Cells carrying the stains in `stains`, with some debris.
+fn cells(seed: u64, stains: &[usize]) -> Vec<Vec<f32>> {
+    let mut rng = Rng(seed);
+    let mut columns = vec![Vec::with_capacity(EVENTS); NAMES.len()];
+    for event in 0..EVENTS {
+        let debris = rng.unit() < 0.08;
+        let (size, grain, dim) = if debris {
+            (
+                4_000.0 + 1_200.0 * rng.normal(),
+                2_500.0 + 800.0 * rng.normal(),
+                0.15,
+            )
+        } else {
+            (
+                50_000.0 + 6_000.0 * rng.normal(),
+                30_000.0 + 4_500.0 * rng.normal(),
+                1.0,
+            )
+        };
+        let own = dim * (300.0f64.ln() + 0.35 * rng.normal()).exp();
+        let mut light = GLOW.map(|glow| own * glow);
+        for stain in stains {
+            if !debris && rng.unit() < 0.5 {
+                let amount = 15_000.0 * (0.4 * rng.normal()).exp();
+                for (at, value) in light.iter_mut().enumerate() {
+                    *value += amount * DYES[*stain][at];
+                }
+            }
+        }
+        columns[0].push(size as f32);
+        columns[1].push((size * (0.8 + 0.01 * rng.normal())) as f32);
+        columns[2].push(grain as f32);
+        for (at, clean) in light.iter().enumerate() {
+            columns[3 + at].push((clean + (10.0 + 0.02 * clean) * rng.normal()) as f32);
+        }
+        columns[9].push(event as f32);
+    }
+    columns
+}
+
+/// Writes a little-endian FCS 3.1 file of 32-bit floats for one well.
+fn write_fcs(path: &Path, plate: &str, well: &str, columns: &[Vec<f32>]) {
+    let events = columns[0].len();
+    let data_len = events * columns.len() * 4;
+    let text = |start: usize| {
+        let mut text = format!(
+            "|$BEGINANALYSIS|0|$ENDANALYSIS|0|$BEGINSTEXT|0|$ENDSTEXT|0|$BEGINDATA|{start:08}|$ENDDATA|{:08}|\
+             $BYTEORD|1,2,3,4|$DATATYPE|F|$MODE|L|$NEXTDATA|0|$PAR|{}|$TOT|{events}|$CYT|Test cytometer|\
+             $PLATEID|{plate}|$WELLID|{well}|",
+            start + data_len - 1,
+            NAMES.len(),
+        );
+        for (at, name) in NAMES.iter().enumerate() {
+            let n = at + 1;
+            text.push_str(&format!("$P{n}B|32|$P{n}E|0,0|$P{n}N|{name}|$P{n}R|262144|"));
+        }
+        text
+    };
+    let start = 58 + text(0).len();
+    let text = text(start);
+    let mut bytes = format!(
+        "FCS3.1    {:>8}{:>8}{:>8}{:>8}{:>8}{:>8}",
+        58,
+        58 + text.len() - 1,
+        start,
+        start + data_len - 1,
+        0,
+        0
+    )
+    .into_bytes();
+    bytes.extend_from_slice(text.as_bytes());
+    for event in 0..events {
+        for column in columns {
+            bytes.extend_from_slice(&column[event].to_le_bytes());
+        }
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+struct Plate {
+    session: Session,
+    dir: PathBuf,
+}
+
+/// A workspace with a full 96-well plate and two wells of a second one.
+/// Wells A01 and A02 of the first carry one stain each, A03 carries none,
+/// and the others carry both. The file names are as long as real ones get.
+fn plate(name: &str) -> Plate {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "flowgo-plates-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let files = dir.join("a folder with a long name so that every path is long");
+    fs::create_dir_all(&files).unwrap();
+    let mut paths = Vec::new();
+    for at in 0..98usize {
+        let (plate, at) = if at < 96 {
+            ("Plate_001", at)
+        } else {
+            ("Plate_002", at - 96)
+        };
+        let well = format!("{}{:02}", char::from(b'A' + (at / 12) as u8), at % 12 + 1);
+        let stains: &[usize] = match (plate, at) {
+            ("Plate_001", 0) => &[0],
+            ("Plate_001", 1) => &[1],
+            ("Plate_001", 2) => &[],
+            _ => &[0, 1],
+        };
+        let path = files.join(format!(
+            "{plate}_{well}_made up sample with a rather long name for the list.fcs"
+        ));
+        write_fcs(&path, plate, &well, &cells(paths.len() as u64 + 1, stains));
+        paths.push(path);
+    }
+    let session = Session::new(SessionConfig::under(dir.join("app")));
+    let plate = Plate { session, dir };
+    flowgo_app::dispatch(
+        &plate.session,
+        "workspace.create",
+        json!({ "path": plate.dir.join("w.flowgo") }),
+    )
+    .unwrap();
+    let report = plate.tool("add_samples", json!({ "paths": paths }));
+    assert_eq!(report["added"].as_array().unwrap().len(), 98);
+    plate
+}
+
+impl Plate {
+    /// A tool's reply, which must be whole: JSON that parses.
+    fn tool(&self, name: &str, arguments: Value) -> Value {
+        let outcome = call_tool(&self.session, "mcp", name, arguments);
+        assert!(!outcome.error, "{name}: {}", outcome.text);
+        serde_json::from_str(&outcome.text).unwrap_or_else(|e| panic!("{name}: {e}: {}", outcome.text))
+    }
+
+    fn refused(&self, name: &str, arguments: Value) -> String {
+        let outcome = call_tool(&self.session, "mcp", name, arguments);
+        assert!(outcome.error, "{name}: {}", outcome.text);
+        outcome.text
+    }
+
+    fn labels(&self) -> Vec<String> {
+        self.tool("history", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["undone"] == false)
+            .map(|row| row["label"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// The positions of parameters by name, for one sample.
+    fn at(&self, sample: u64, name: &str) -> usize {
+        self.tool("sample_parameters", json!({ "sample": sample }))["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|p| p["name"] == name)
+            .unwrap()
+    }
+}
+
+/// The ids in the first column of a table reply.
+fn ids(reply: &Value) -> Vec<u64> {
+    reply["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[0].as_u64().unwrap())
+        .collect()
+}
+
+#[test]
+fn samples_are_listed_short_in_pages_and_by_plate() {
+    let p = plate("list");
+    // Every page is whole, and following next_offset gives every sample once.
+    let mut seen = Vec::new();
+    let mut offset = json!(0);
+    while !offset.is_null() {
+        let page = p.tool("list_samples", json!({ "offset": offset }));
+        assert_eq!(page["total"], 98);
+        assert_eq!(page["events"], 98 * EVENTS);
+        assert_eq!(page["columns"], json!(["id", "name", "well", "plate", "events"]));
+        seen.extend(ids(&page));
+        offset = page["next_offset"].clone();
+    }
+    assert_eq!(seen.len(), 98);
+    let first = p.tool("list_samples", json!({ "limit": 1 }));
+    assert_eq!(first["next_offset"], 1);
+    assert_eq!(first["rows"][0][2], "A01");
+    assert_eq!(first["rows"][0][4], EVENTS);
+
+    // By plate, by a part of the name, and by group.
+    let second = p.tool("list_samples", json!({ "plate": "plate_002" }));
+    assert_eq!(second["total"], 2);
+    let both = p.tool("list_samples", json!({ "name_contains": "_A01_" }));
+    assert_eq!(both["total"], 2);
+    let group = p.tool("create_group", json!({ "name": "Two", "samples": ids(&second) }));
+    assert_eq!(group["members"], 2);
+    let group = group["group"].as_u64().unwrap();
+    // A rule that matches nothing says so.
+    let none = p.tool(
+        "create_group",
+        json!({ "name": "None", "criteria": [{ "keyword": "NAME", "test": "starts_with", "value": "x" }] }),
+    );
+    assert_eq!(none["members"], 0);
+    assert!(none["note"].is_string());
+    assert_eq!(
+        ids(&p.tool("list_samples", json!({ "group": group }))),
+        ids(&second)
+    );
+    assert_eq!(
+        p.tool("list_samples", json!({ "group": group, "name_contains": "A02" }))["total"],
+        1
+    );
+
+    // The path only on request, and nothing that does not exist.
+    let wide = p.tool(
+        "list_samples",
+        json!({ "limit": 2, "fields": ["path", "missing"] }),
+    );
+    assert_eq!(wide["columns"].as_array().unwrap().len(), 7);
+    assert!(wide["rows"][0][5].as_str().unwrap().ends_with(".fcs"));
+    assert_eq!(wide["rows"][0][6], false);
+    assert!(
+        p.refused("list_samples", json!({ "fields": ["colour"] }))
+            .contains("colour")
+    );
+    assert!(
+        p.refused("list_samples", json!({ "samples": [9_999] }))
+            .contains("9999")
+    );
+    assert!(
+        p.refused("list_samples", json!({ "group": 9_999 }))
+            .contains("9999")
+    );
+}
+
+#[test]
+fn a_raw_plate_becomes_a_table_in_one_undoable_job() {
+    let p = plate("job");
+    let first = ids(&p.tool("list_samples", json!({ "limit": 3 })));
+    let before = p.labels();
+
+    let channels = p.tool("compensation_channels", json!({ "plate": "Plate_001" }));
+    assert_eq!(channels["detectors"].as_array().unwrap().len(), DETECTORS);
+
+    // The preview stores nothing and says how good the controls are.
+    let recipe = json!({
+        "controls": [
+            { "sample": first[0], "use": "stain", "stain": "Green" },
+            { "sample": first[1], "use": "stain", "stain": "Red" },
+            { "sample": first[2], "use": "unstained" },
+        ],
+        "method": "spectral",
+        "name": "Plate matrix",
+    });
+    let preview = p.tool("preview_compensation", recipe.clone());
+    assert_eq!(preview["built"], true, "{preview}");
+    assert_eq!(preview["quality"]["stains"], 2);
+    assert_eq!(preview["quality"]["unstained"], 1);
+    assert_eq!(preview["quality"]["failed"], 0);
+    assert!(preview["quality"]["lowest_stain_index"].as_f64().unwrap() > 5.0);
+    // Autofluorescence is taken out unless the caller says no.
+    assert!(preview["quality"]["autofluorescence_explained"].as_f64().unwrap() > 0.5);
+    let stains: Vec<&Value> = preview["controls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["outcome"] == "stain")
+        .collect();
+    assert_eq!(stains[0]["detector"], "B1-A");
+    assert_eq!(stains[1]["detector"], "B5-A");
+    assert_eq!(p.tool("list_compensation", json!({})), json!([]));
+    assert_eq!(p.labels(), before);
+
+    // Two controls of one stain are called out.
+    let twice = p.tool(
+        "preview_compensation",
+        json!({ "controls": [
+            { "sample": first[0], "use": "stain", "stain": "Green" },
+            { "sample": first[1], "use": "stain", "stain": "green" },
+            { "sample": first[2], "use": "unstained" },
+        ] }),
+    );
+    assert!(
+        twice["notes"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("2 controls carry the stain Green"),
+        "{twice}"
+    );
+    assert_eq!(preview["notes"], json!([]));
+
+    // The job: a matrix, gates on 96 wells and a table.
+    p.tool("begin_job", json!({ "label": "Unmix and gate plate 1" }));
+    let mut apply = recipe;
+    apply["plate"] = json!("Plate_001");
+    let applied = p.tool("apply_compensation", apply);
+    assert_eq!(applied["assigned"], 96, "{applied}");
+    assert_eq!(applied["left_out"]["count"], 0);
+    let (area, height, side) = (
+        p.at(first[0], "FSC-A"),
+        p.at(first[0], "FSC-H"),
+        p.at(first[0], "SSC-A"),
+    );
+    let gated = p.tool(
+        "auto_gate_samples",
+        json!({ "like": first[0], "plate": "Plate_001", "steps": [
+            { "kind": "cells", "x": area, "y": side },
+            { "kind": "single_cells", "x": area, "y": height },
+        ] }),
+    );
+    assert_eq!(gated["gated"], 96, "{gated}");
+    assert_eq!(gated["populations_added"], 192);
+    let table = p.tool(
+        "create_table",
+        json!({ "name": "Results", "columns": [
+            { "kind": "statistic", "path": ["Cells", "Single Cells"], "stat": "count" },
+        ] }),
+    );
+    let ended = p.tool("end_job", json!({}));
+    assert_eq!(ended["ended"], "Unmix and gate plate 1");
+    assert_eq!(p.tool("end_job", json!({}))["ended"], Value::Null);
+    assert_eq!(p.labels()[0], "Unmix and gate plate 1");
+    assert_eq!(p.labels().len(), before.len() + 1);
+
+    // One reply shows the plate's gates, and which samples have none.
+    let mut rows = 0;
+    let mut offset = json!(0);
+    while !offset.is_null() {
+        let page = p.tool("plate_gates", json!({ "plate": "Plate_001", "offset": offset }));
+        assert_eq!(
+            page["columns"],
+            json!(["id", "name", "well", "events", "Cells", "Cells/Single Cells"])
+        );
+        assert_eq!(page["without_gates"], json!([]));
+        assert_eq!(page["problems"], json!([]));
+        for row in page["rows"].as_array().unwrap() {
+            let (events, cells, single) = (
+                row[3].as_u64().unwrap(),
+                row[4].as_u64().unwrap(),
+                row[5].as_u64().unwrap(),
+            );
+            assert!(events >= cells && cells >= single && single > 1_000, "{row}");
+            rows += 1;
+        }
+        offset = page["next_offset"].clone();
+    }
+    assert_eq!(rows, 96);
+    let second = p.tool("plate_gates", json!({ "plate": "Plate_002", "percent": true }));
+    assert_eq!(second["without_gates"].as_array().unwrap().len(), 2);
+
+    let out = p.dir.join("results.csv");
+    let id = table["ids"][0].as_u64().unwrap_or_else(|| panic!("{table}"));
+    p.tool("export_table", json!({ "id": id, "path": out }));
+    assert!(fs::read_to_string(&out).unwrap().lines().count() > 96);
+
+    let counts = p.tool("plate_gates", json!({ "plate": "Plate_001", "limit": 50 }));
+    // One undo takes back the matrix, the gates and the table.
+    p.tool("undo", json!({}));
+    assert_eq!(p.labels(), before);
+    assert_eq!(p.tool("list_compensation", json!({})), json!([]));
+    assert_eq!(p.tool("list_tables", json!({})), json!([]));
+    assert_eq!(
+        p.tool("plate_gates", json!({ "plate": "Plate_001", "limit": 50 }))["columns"],
+        json!(["id", "name", "well", "events"])
+    );
+    p.tool("redo", json!({}));
+    assert_eq!(
+        p.tool("plate_gates", json!({ "plate": "Plate_001", "limit": 50 })),
+        counts
+    );
+
+    // The matrix can be taken away from a plate and given back.
+    let matrix = p.tool("list_compensation", json!({}))[0].clone();
+    assert_eq!(matrix["samples"], 96);
+    p.tool("assign_compensation", json!({ "plate": "Plate_001" }));
+    assert_eq!(p.tool("list_compensation", json!({}))[0]["samples"], 0);
+    let given = p.tool(
+        "assign_compensation",
+        json!({ "matrix": matrix["id"], "samples": first }),
+    );
+    assert_eq!(given["assigned"], 3);
+    assert!(
+        p.refused("assign_compensation", json!({ "matrix": matrix["id"] }))
+            .contains("which samples")
+    );
+}
+
+#[test]
+fn a_plot_comes_back_as_a_picture_with_its_gates() {
+    let p = plate("picture");
+    let sample = ids(&p.tool("list_samples", json!({ "limit": 1 })))[0];
+    let (area, side) = (p.at(sample, "FSC-A"), p.at(sample, "SSC-A"));
+    p.tool(
+        "add_gate",
+        json!({ "sample": sample, "name": "Big", "gate": {
+            "type": "rectangle", "x": area, "y": side,
+            "x_range": { "min": 20_000.0, "max": 90_000.0 }, "y_range": { "min": 10_000.0 }
+        } }),
+    );
+    assert!(
+        p.labels()[0].starts_with("Add gate Big on Plate_001_A01"),
+        "{:?}",
+        p.labels()
+    );
+
+    let answer = mcp::handle(
+        &p.session,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "show_plot", "arguments": { "sample": sample, "x": area, "y": side }
+        } }),
+    )
+    .unwrap();
+    let content = answer["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "{answer}");
+    let said: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(said["well"], "A01");
+    assert_eq!(said["events"], EVENTS);
+    assert_eq!(said["gates"][0]["name"], "Big");
+    assert_eq!(said["gates"][0]["drawn"], true);
+    let tree = p.tool("gating_tree", json!({ "sample": sample }));
+    assert_eq!(said["gates"][0]["count"], tree["populations"][0]["count"]);
+    assert_eq!(content[1]["type"], "image");
+    assert_eq!(content[1]["mimeType"], "image/png");
+    // The first bytes of every PNG file, in base64.
+    assert!(content[1]["data"].as_str().unwrap().starts_with("iVBORw0KGgo"));
+
+    // The gate shows in the picture: without it the picture is another one.
+    let picture = |p: &Plate| {
+        call_tool(
+            &p.session,
+            "mcp",
+            "show_plot",
+            json!({ "sample": sample, "x": area, "y": side }),
+        )
+        .image
+        .unwrap()
+    };
+    let with = picture(&p);
+    if let Some(folder) = std::env::var_os("FLOWGO_KEEP_PICTURE") {
+        fs::write(Path::new(&folder).join("plot.png"), &with).unwrap();
+    }
+    p.tool("undo", json!({}));
+    assert_ne!(with, picture(&p));
+
+    // A histogram, and a gate on another parameter that is not on it.
+    p.tool("redo", json!({}));
+    let stain = p.at(sample, "B1-A");
+    let histogram = p.tool("show_plot", json!({ "sample": sample, "x": stain }));
+    assert_eq!(histogram["gates"][0]["drawn"], false);
+    p.refused("show_plot", json!({ "sample": sample, "x": 99 }));
+}

@@ -37,7 +37,7 @@ fn handle_one(session: &Session, message: Value) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "flowgo", "title": "FlowGo", "version": session.config.version },
-                "instructions": "FlowGo's open workspace. Find sample ids with list_samples and parameter positions with sample_parameters. Edits show on screen and are in FlowGo's undo history. A held-back step needs the person's yes, then confirmed: true."
+                "instructions": "FlowGo's open workspace. Find sample ids with list_samples and parameter positions with sample_parameters. Tools that take samples also take plate, group or name_contains in their place. Long lists come in pages: pass next_offset as offset for the next one. Edits show on screen and are in FlowGo's undo history; wrap a job of several edits in begin_job and end_job so that one undo takes it back. A held-back step needs the person's yes, then confirmed: true."
             }))
         }
         "ping" => Ok(json!({})),
@@ -46,7 +46,15 @@ fn handle_one(session: &Session, message: Value) -> Option<Value> {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
             let outcome = super::call_tool(session, "mcp", name, arguments);
-            Ok(json!({ "content": [{ "type": "text", "text": outcome.text }], "isError": outcome.error }))
+            let mut content = vec![json!({ "type": "text", "text": outcome.text })];
+            if let Some(png) = &outcome.image {
+                content.push(json!({
+                    "type": "image",
+                    "data": flowgo_layout::vector::base64(png),
+                    "mimeType": "image/png"
+                }));
+            }
+            Ok(json!({ "content": content, "isError": outcome.error }))
         }
         "resources/list" => Ok(json!({ "resources": [] })),
         "prompts/list" => Ok(json!({ "prompts": [] })),
