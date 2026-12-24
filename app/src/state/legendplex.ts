@@ -299,11 +299,13 @@ export class LegendplexStore {
   private state: LegendplexState = START;
   private listeners = new Set<() => void>();
   private asked = 0;
-  private edits = new EditQueue();
+  private edits: EditQueue;
   /** An edit was stored since the analysis last followed the setup. */
   private changed = false;
 
-  constructor(readonly main: Store) {}
+  constructor(readonly main: Store) {
+    this.edits = new EditQueue(main);
+  }
 
   get = (): LegendplexState => this.state;
 

@@ -239,11 +239,13 @@ export class QfacsStore {
   private state: QfacsState = START;
   private listeners = new Set<() => void>();
   private asked = 0;
-  private edits = new EditQueue();
+  private edits: EditQueue;
   /** An edit was stored since the analysis last followed the setup. */
   private changed = false;
 
-  constructor(readonly main: Store) {}
+  constructor(readonly main: Store) {
+    this.edits = new EditQueue(main);
+  }
 
   get = (): QfacsState => this.state;
 

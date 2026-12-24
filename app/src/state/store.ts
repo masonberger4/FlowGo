@@ -437,8 +437,18 @@ export class Store {
   undo = (): Promise<void> => this.step("history.undo");
   redo = (): Promise<void> => this.step("history.redo");
 
+  /** Edits shown before the engine has stored them (see editQueue.ts). */
+  private storing: Promise<unknown> = Promise.resolve();
+
+  /** Makes an undo or redo wait for `edit`, which must not reject. */
+  holdSteps(edit: Promise<unknown>): void {
+    this.storing = Promise.all([this.storing, edit]);
+  }
+
   private step(command: "history.undo" | "history.redo"): Promise<void> {
     return this.run(null, async () => {
+      // Sent sooner, it would undo the step before the edit on the screen.
+      await this.storing;
       const report = await this.host.call<StepReport>(command);
       this.dismissMoved();
       await this.follow(report.state);

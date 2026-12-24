@@ -18,7 +18,7 @@
 ## Interface code
 - A box that takes focus must open on pointer up, not pointer down, or the canvas takes focus back on mousedown.
 - Two interface files whose names differ only in case build on Linux and fail the Windows CI job with TS1261.
-- A setup stored whole (LEGENDplex, qFACS) sends its edits through `EditQueue` and shows each at once; sent side by side, one of two quick edits was lost.
+- A setup stored whole (LEGENDplex, qFACS) sends its edits through `EditQueue` and shows each at once; sent side by side, one of two quick edits was lost. Undo waits for the queue (`Store.holdSteps`): pressed while an edit was on its way, it left the undone edit on the screen.
 - Read store state after an await, not before, or a click made meanwhile is undone.
 - The top bar has no spare width at 1280 px. Put new tools in the Analyze menu.
 - When splitting the browser specs into parallel groups, give shell.spec.ts its own engine or run it first: it expects no workspace to be open.
