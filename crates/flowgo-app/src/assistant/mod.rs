@@ -16,6 +16,7 @@
 //! on screen, in the undo history and in the saved workspace, and a step
 //! that removes work or replaces a file waits for the person's OK.
 
+pub mod change_layout;
 pub mod client;
 pub mod layouts;
 pub mod mcp;

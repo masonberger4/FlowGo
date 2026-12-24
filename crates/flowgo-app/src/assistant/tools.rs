@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde_json::{Map, Value, json};
 
-use super::{layouts, plates, qfacs, skills, steps, workspaces};
+use super::{change_layout, layouts, plates, qfacs, skills, steps, workspaces};
 use crate::plate_picture::SCHEME_KEYS;
 use crate::{AppError, Reply, Session, dispatch};
 
@@ -36,6 +36,9 @@ pub enum Confirm {
     /// The tool finds that out itself, once it has the matrix, and answers
     /// with an error of code `held`.
     IfGatesLost,
+    /// When a file one of the pages is written to exists. The tool works out
+    /// the names itself and answers with an error of code `held`.
+    IfPagesExist,
 }
 
 /// The code of the error by which a tool holds a step back while it runs.
@@ -397,11 +400,14 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "show_layout",
             command: "layouts.render",
-            description: "A picture of a layout's page as it will be exported, how many plots have gates on them (plots_with_gates), and what could not be drawn. Look at it after make_layout.",
+            description: "A picture of a layout's page as it will be exported, how many plots have gates on them (plots_with_gates), what could not be drawn, and each plot's number with what it shows. Look at it after make_layout and change_layout.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(
-                json!({ "id": id("The layout's id, from make_layout or list_layouts.") }),
+                json!({
+                    "id": id("The layout's id, from make_layout or list_layouts."),
+                    "sample": id("Shows the page repeat_layout makes for this sample instead of the layout itself."),
+                }),
                 &["id"],
             ),
         },
@@ -963,6 +969,32 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "change_layout",
+            command: "layouts.update",
+            description: "Changes a layout, made by you or by the person, as one step of undo: what its plots show, which samples are on it, its name, or how the plots stand. Give only what should change. It holds for every plot unless plots names some. FlowGo sets the places. A page the person arranged keeps its places unless arrange or columns is given.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                json!({
+                    "id": id("The layout's id, from make_layout or list_layouts."),
+                    "plots": ids("Change only these plots, by their numbers from show_layout."),
+                    "name": text("A new name."),
+                    "x": text("The x parameter's name or label."),
+                    "y": text("The y parameter's name or label; none turns dot plots into histograms."),
+                    "population": text("The population to show, as a whole path such as Cells/Single Cells, or: all events. Samples without it leave the page."),
+                    "count_axis": { "type": "string", "enum": ["percent_of_max", "count"], "description": "The y axis of histograms." },
+                    "gates": flag("Show the gates and their percentages, or not."),
+                    "add_samples": ids("Samples to add: over the others in an overlay or in the plots named, else as plots of their own like those on the page."),
+                    "remove_samples": ids("Samples to take off."),
+                    "remove_plots": ids("Plots to take off, by their numbers from show_layout."),
+                    "controls": ids("The samples that stay on every page when the layout is repeated, such as an unstained one. The whole list; an empty one clears it."),
+                    "arrange": { "type": "string", "enum": ["grid", "plate"], "description": "Sets the whole page out again, one plot per sample." },
+                    "columns": id("The plots in a row of a grid.")
+                }),
+                &["id"],
+            ),
+        },
+        Tool {
             name: "export_table",
             command: "tables.export",
             description: "Writes a table to a .xlsx or .csv file, as FlowJo exports it or long for Tableau, and with the math of its numbers on a second sheet if asked. Replacing a file that exists needs the person's OK.",
@@ -984,6 +1016,27 @@ pub fn tools() -> Vec<Tool> {
             confirm: Confirm::IfFileExists,
             schema: object(
                 json!({ "id": id("The layout."), "path": text("The file to write."), "dpi": { "type": "number" }, "confirmed": confirmed() }),
+                &["id", "path"],
+            ),
+        },
+        Tool {
+            name: "repeat_layout",
+            command: "layouts.batch",
+            description: "Repeats a layout over many samples and writes the result to files, FlowJo's batch: on each sample's page every plot shows that sample, in the population of the same path. Samples named as controls with change_layout stay on every page. Start from a layout of one sample. .pdf and .pptx hold all pages in one file; .png, .jpg and .svg become one file per page, numbered. The layout itself is not changed. Replacing files that exist needs the person's OK.",
+            edits: true,
+            confirm: Confirm::IfPagesExist,
+            schema: object(
+                picking(
+                    json!({
+                        "id": id("The layout."),
+                        "path": text("The file to write."),
+                        "arrange": { "type": "string", "enum": ["pages", "grid"], "description": "pages (default): a page per sample. grid: the samples as tiles side by side on as few sheets as they fit." },
+                        "columns": id("The tiles in a row of a grid; FlowGo picks when left out."),
+                        "dpi": { "type": "number", "description": "Dots per inch of .png, .jpg and .pptx; 300 when left out." },
+                        "confirmed": confirmed()
+                    }),
+                    "The samples to repeat it over.",
+                ),
                 &["id", "path"],
             ),
         },
@@ -1117,6 +1170,8 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
             header
         }),
         "list_layouts" => layouts::list(session),
+        "change_layout" => change_layout::change(session, &arguments),
+        "repeat_layout" => change_layout::repeat(session, arguments, yes),
         "make_layout" => layouts::make(session, arguments),
         "show_layout" => layouts::show(session, &arguments).map(|(header, png)| {
             image = Some(png);
@@ -1224,7 +1279,7 @@ fn held_back(tool: &str, why: &str) -> Outcome {
 
 fn needs_ok(session: &Session, tool: &Tool, arguments: &Map<String, Value>) -> Option<String> {
     match tool.confirm {
-        Confirm::Never | Confirm::IfGatesLost => None,
+        Confirm::Never | Confirm::IfGatesLost | Confirm::IfPagesExist => None,
         Confirm::Always => Some(format!("{} removes or replaces work.", tool.name)),
         Confirm::UnlessKeep => (!arguments.get("keep").and_then(Value::as_bool).unwrap_or(false))
             .then(|| "copied gates replace the gates the samples have now.".to_string()),

@@ -26,7 +26,10 @@ on screen when the workspace changes.
 It can also make layouts: histograms of a few samples laid over each other,
 one plot per sample in a grid, or a whole plate with each plot at the place
 of its well. The plots show the gates drawn on those parameters, with the
-percentages of the gating tree. And it can read a plate's heat map, one number per well.
+percentages of the gating tree. It can change a layout afterwards, its own or
+yours: other parameters, another population, samples more or fewer. And it can
+repeat a layout of one sample over a plate or a group, a page or a tile for
+each, as FlowJo's batch does. It can also read a plate's heat map, one number per well.
 
 To unmix a plate in one step, tell the agent which wells are the controls
 and what each is for. Several wells may carry the same stain: FlowGo grades
@@ -46,7 +49,8 @@ model can do them too:
 - **Gate a plate**: cells, single cells and live cells.
 - **Build a results table**.
 - **Check a plate**: what a person should look at, with the reasons.
-- **Make layouts and heat maps**: a page of plots, or one number per well.
+- **Make layouts and heat maps**: a page of plots, the same page for every
+  sample, or one number per well.
 - **Run qFACS**: antigens per cell from PE beads, from your setup workbook to the
   results workbook. You draw the four bead gates yourself.
 

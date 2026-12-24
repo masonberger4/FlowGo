@@ -48,8 +48,10 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::Sampled;
 use crate::error::AppError;
 use crate::page_data::{PageData, Request, drawn_layers, spread_out};
+use crate::page_titles;
 use crate::plot::{Axis, Frame};
-use crate::session::{Open, Session, WorkspaceState, run};
+use crate::sample::SampleRecord;
+use crate::session::{Open, SampleRow, Session, WorkspaceState, run};
 
 /// The journal kind of a layout object.
 pub const LAYOUT_KIND: &str = "layout";
@@ -224,7 +226,11 @@ pub struct BatchArgs {
     /// The layout.
     pub id: u64,
     /// The group whose samples the layout is repeated over.
-    pub group: u64,
+    #[serde(default)]
+    pub group: Option<u64>,
+    /// The samples it is repeated over, in this order. Not with a group.
+    #[serde(default)]
+    pub samples: Option<Vec<u64>>,
     /// The file to write: `.png`, `.jpg`, `.svg`, `.pdf` or `.pptx`. A PDF holds
     /// every page in this one file, and a PowerPoint deck a slide per page. With more than one PNG or SVG image, each gets
     /// this name with a number (and, for pages, the sample's name) before
@@ -335,6 +341,13 @@ fn numbered(path: &Path, suffix: &str) -> PathBuf {
         None => format!("{stem}-{suffix}"),
     };
     path.with_file_name(name)
+}
+
+/// The file of a batch's page number `at` of `pages`, for the sample `name`.
+fn page_path(path: &Path, at: usize, pages: usize, name: &str) -> PathBuf {
+    let digits = pages.to_string().len();
+    let suffix = format!("{at:0digits$}-{}", file_part(name));
+    numbered(path, suffix.trim_end_matches('-'))
 }
 
 /// The part of a page its items take, as left, top, right, bottom in
@@ -1224,15 +1237,15 @@ impl Session {
         })
     }
 
-    /// The samples a layout's layers name, whose populations a batch looks
-    /// for in the samples of its group.
-    fn templates(&self, layout: &LayoutRecord) -> BTreeMap<u64, Sampled> {
+    /// The samples a layout's layers name, whose populations and names a
+    /// batch looks for on its pages.
+    pub(crate) fn templates(&self, layout: &LayoutRecord) -> BTreeMap<u64, Sampled> {
         let mut templates = BTreeMap::new();
         for item in &layout.items {
             let ItemKind::Plot(plot) = &item.kind else {
                 continue;
             };
-            for layer in plot.layers.iter().filter(|layer| layer.population.is_some()) {
+            for layer in &plot.layers {
                 if !templates.contains_key(&layer.sample)
                     && let Ok(sample) = self.sampled(layer.sample)
                 {
@@ -1245,15 +1258,36 @@ impl Session {
 
     /// The layout as a batch shows it for one sample: every layer that is
     /// not a control is on `target`, with the population that has the same
-    /// path of names there. `templates` holds the layout's own samples. A layer whose population `target` lacks is left
+    /// path of names there. A plot's title that is the name of the sample it
+    /// shows becomes the name of `target`. `templates` holds the layout's
+    /// own samples. A layer whose population `target` lacks is left
     /// out of the page and named in the second result.
-    fn iterated(
+    pub(crate) fn iterated(
         layout: &LayoutRecord,
         target: &Sampled,
         templates: &BTreeMap<u64, Sampled>,
     ) -> (LayoutRecord, Vec<String>) {
         let mut missing = Vec::new();
         let mut page = layout.clone();
+        // The title of each plot in the words of a sample's name, and in
+        // those of the target's.
+        let mut names: BTreeMap<String, String> = BTreeMap::new();
+        for item in &layout.items {
+            if let ItemKind::Plot(plot) = &item.kind
+                && let Some(layer) = plot.layers.iter().find(|layer| !layer.control)
+                && let Some(own) = templates.get(&layer.sample)
+            {
+                let of = |sample: &SampleRecord| page_titles::title(&sample.name, sample.well(), plot.width);
+                names.insert(of(&own.record), of(&target.record));
+            }
+        }
+        for item in &mut page.items {
+            if let ItemKind::Text(text) = &mut item.kind
+                && let Some(name) = names.get(&text.text)
+            {
+                text.text.clone_from(name);
+            }
+        }
         for item in &mut page.items {
             let ItemKind::Plot(plot) = &mut item.kind else {
                 continue;
@@ -1289,7 +1323,50 @@ impl Session {
         (page, missing)
     }
 
-    /// Repeats a layout over the samples of a group and writes the result
+    /// The files a batch over these samples would replace. A grid's number
+    /// of sheets is known only once it is drawn, so every file named like
+    /// one of its sheets counts.
+    pub(crate) fn batch_replaces(
+        &self,
+        path: &Path,
+        arrange: Arrange,
+        samples: &[SampleRow],
+    ) -> Result<Vec<PathBuf>, AppError> {
+        let (path, format) = checked_path(path)?;
+        if format.one_file() {
+            return Ok(path.exists().then_some(path).into_iter().collect());
+        }
+        if arrange == Arrange::Pages {
+            return Ok(samples
+                .iter()
+                .enumerate()
+                .map(|(at, row)| page_path(&path, at + 1, samples.len(), &row.name))
+                .filter(|path| path.exists())
+                .collect());
+        }
+        let sheet = |file: &Path| {
+            file.file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| stem.rsplit_once('-'))
+                .is_some_and(|(_, number)| {
+                    !number.is_empty()
+                        && number.bytes().all(|byte| byte.is_ascii_digit())
+                        && file.file_name() == numbered(&path, number).file_name()
+                })
+        };
+        let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty());
+        let mut found: Vec<PathBuf> = fs::read_dir(folder.unwrap_or(Path::new(".")))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|file| sheet(file) || file.file_name() == path.file_name())
+            .collect();
+        found.sort();
+        Ok(found)
+    }
+
+    /// Repeats a layout over the samples of a group, or over those named, and writes the result
     /// as PNG or SVG files, or as the pages of one PDF: a page per sample,
     /// or sheets of tiles.
     ///
@@ -1304,17 +1381,28 @@ impl Session {
         if !(1..=24).contains(&columns) {
             return Err(AppError::invalid("A grid has 1 to 24 tiles in a row."));
         }
-        let group = self
-            .groups()?
-            .into_iter()
-            .find(|group| group.id == arguments.group)
-            .ok_or_else(|| AppError::not_found(format!("The workspace has no group {}.", arguments.group)))?;
-        if group.members.is_empty() {
-            return Err(AppError::invalid(format!(
-                "The group {} has no samples to repeat the layout over.",
-                group.name
-            )));
-        }
+        let members = match (arguments.group, &arguments.samples) {
+            (Some(id), None) => {
+                let group = self
+                    .groups()?
+                    .into_iter()
+                    .find(|group| group.id == id)
+                    .ok_or_else(|| AppError::not_found(format!("The workspace has no group {id}.")))?;
+                if group.members.is_empty() {
+                    return Err(AppError::invalid(format!(
+                        "The group {} has no samples to repeat the layout over.",
+                        group.name
+                    )));
+                }
+                group.members
+            }
+            (None, Some(samples)) if !samples.is_empty() => samples.clone(),
+            _ => {
+                return Err(AppError::invalid(
+                    "Say what to repeat the layout over: a group or a list of samples.",
+                ));
+            }
+        };
         if !layout.items.iter().any(|item| match &item.kind {
             ItemKind::Plot(plot) => plot.layers.iter().any(|layer| !layer.control),
             ItemKind::Text(_) => false,
@@ -1334,7 +1422,7 @@ impl Session {
             }
         };
         let mut out = BatchOut::new(dpi, format, &path);
-        let threads = self.reading_threads(self.most_events_of(&layout, &group.members));
+        let threads = self.reading_threads(self.most_events_of(&layout, &members));
         // The pages of a few samples at a time, each made on a thread of
         // its own, in the order of the samples.
         let mut pages_of = |samples: &[u64]| -> Result<Vec<(String, Scene)>, AppError> {
@@ -1354,24 +1442,21 @@ impl Session {
                 })
                 .collect()
         };
-        let digits = group.members.len().to_string().len();
-
         let mut drawn = || -> Result<(), AppError> {
             match arguments.arrange {
                 Arrange::Pages => {
                     let mut at = 0;
-                    for samples in group.members.chunks(threads) {
+                    for samples in members.chunks(threads) {
                         for (name, scene) in pages_of(samples)? {
                             at += 1;
-                            let suffix = format!("{at:0digits$}-{}", file_part(&name));
-                            out.page(&scene, numbered(&path, suffix.trim_end_matches('-')), &name)?;
+                            out.page(&scene, page_path(&path, at, members.len(), &name), &name)?;
                         }
                     }
                 }
                 Arrange::Grid => {
                     // The tile is measured on the first sample's page; every
                     // page has the same items in the same places.
-                    let [left, top, right, bottom] = pages_of(&group.members[..1])?
+                    let [left, top, right, bottom] = pages_of(&members[..1])?
                         .first()
                         .and_then(|(_, first)| extent(first))
                         .ok_or_else(|| AppError::invalid("The layout has nothing on its page to draw."))?;
@@ -1383,8 +1468,8 @@ impl Session {
                     };
                     let rows_per_sheet = ((tallest / tile_height).floor() as usize).max(1);
                     let per_sheet = rows_per_sheet * columns as usize;
-                    let sheets = group.members.len().div_ceil(per_sheet);
-                    for (sheet, members) in group.members.chunks(per_sheet).enumerate() {
+                    let sheets = members.len().div_ceil(per_sheet);
+                    for (sheet, members) in members.chunks(per_sheet).enumerate() {
                         let rows = members.len().div_ceil(columns as usize);
                         let mut scene = Scene {
                             width: tile_width * f64::from(columns.min(members.len() as u32)),
@@ -1417,7 +1502,7 @@ impl Session {
         Ok(BatchReport {
             format,
             files: out.finish()?,
-            samples: group.members.len(),
+            samples: members.len(),
             warnings,
         })
     }

@@ -12,7 +12,7 @@
 - The live gate's dye is the matrix's result where there is one, not the raw detector, in the interface too.
 - 100 events, 120 columns and the median are FlowGo's own choices.
 
-- Layouts and heat maps for an agent (layouts.rs): [app-layouts](app-layouts.md), [app-heatmap](app-heatmap.md).
+- Layouts and heat maps for an agent (layouts.rs, change_layout.rs): [app-layouts-agent](app-layouts-agent.md), [app-heatmap](app-heatmap.md).
 
 ## Writing a skill
 - `skills_match_the_tools` checks that every tool after "Call" or "call", every argument written as `name: value` and every skill named exists. Write them that way.
@@ -22,4 +22,3 @@
 - No local model has run a skill yet, and Hermes has not loaded the files. The test runs the calls of flowgo-plate-results on a made-up plate; on one private 96-well A8 plate the same 12 calls took 9 s and gave the same file twice (release build, 4-core cloud container).
 - Unmixed values that a cytometer wrote into the file count as plain detectors here.
 - No skill for LEGENDplex: it has no tools yet. qFACS: app-qfacs.md.
-- An agent cannot change a layout it made (undo and make it again), draw gates on its plots, repeat one over a group (layouts.batch) or write a heat map to a file.
