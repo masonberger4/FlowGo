@@ -484,24 +484,28 @@ fn dim_dye(name: &str, dyed: bool) -> (Plates, Vec<u64>) {
 
 /// The same with any dye.
 fn third_plate(name: &str, dye: Option<&[f64; DETECTORS]>) -> (Plates, Vec<u64>) {
+    third_plate_with(name, |at, columns| {
+        let Some(dye) = dye else { return };
+        let mut rng = Rng(900 + at);
+        let amounts: Vec<f64> = (0..EVENTS).map(|_| 120.0 * (0.9 * rng.normal()).exp()).collect();
+        for (column, dye) in columns[3..].iter_mut().zip(dye) {
+            for (value, amount) in column.iter_mut().zip(&amounts) {
+                *value += (amount * dye) as f32;
+            }
+        }
+    })
+}
+
+/// The first plates and a third, of six wells of cells without a stain that
+/// `change` alters, given the well's position and its columns.
+fn third_plate_with(name: &str, change: impl Fn(u64, &mut [Vec<f32>])) -> (Plates, Vec<u64>) {
     let plates = plates(name);
     let folder = plates.dir.join("dye");
     fs::create_dir_all(&folder).unwrap();
     let mut paths = Vec::new();
     for at in 0..6u64 {
         let mut columns = cells(500 + at, None);
-        let mut rng = Rng(900 + at);
-        let amounts: Vec<f64> = (0..EVENTS)
-            .map(|_| {
-                let amount = 120.0 * (0.9 * rng.normal()).exp();
-                if dye.is_some() { amount } else { 0.0 }
-            })
-            .collect();
-        for (column, dye) in columns[3..].iter_mut().zip(dye.unwrap_or(&DIM_DYE)) {
-            for (value, amount) in column.iter_mut().zip(&amounts) {
-                *value += (amount * dye) as f32;
-            }
-        }
+        change(at, &mut columns);
         let path = folder.join(format!("Dye_{at}.fcs"));
         write_fcs(&path, "Plate_003", &format!("A{:02}", at + 1), &columns);
         paths.push(path);
@@ -744,6 +748,63 @@ fn a_dye_without_a_control_is_reported() {
 }
 
 #[test]
+fn cells_that_read_below_zero_are_reported_sample_by_sample() {
+    // In two of the six wells, some of the cells lost light where the stain
+    // shines the most: every third in one, every fifth in the other.
+    let (plates, wells) = third_plate_with("below-zero", |at, columns| {
+        let every = match at {
+            1 => 5,
+            4 => 3,
+            _ => return,
+        };
+        columns[3]
+            .iter_mut()
+            .step_by(every)
+            .for_each(|value| *value -= 400.0);
+    });
+    let reply = unmix_third(&plates, &wells, plates.controls(&plates.first, &[0, 1, 2]));
+    let quality = &reply["preview"]["quality"];
+    let low = &quality["reads_low"];
+    let samples = low["samples"].as_array().unwrap();
+    assert_eq!(
+        samples
+            .iter()
+            .map(|low| low["sample"].as_u64().unwrap())
+            .collect::<Vec<u64>>(),
+        [wells[4], wells[1]],
+        "{quality}"
+    );
+    for (low, share) in samples.iter().zip([1.0 / 3.0, 0.2]) {
+        assert!((low["share"].as_f64().unwrap() - share).abs() < 0.04, "{low}");
+        assert_eq!(low["detector"], "B1-A");
+    }
+    assert_eq!(low["looked_at"], 6);
+    assert_eq!(low["detectors"], json!(["B1-A"]));
+    assert_eq!(low["stains"], json!(["Green"]));
+    // Two wells are too few to speak of a dye.
+    assert!(quality.get("unexplained").is_none(), "{quality}");
+    let notes = texts(&reply["preview"]["notes"]);
+    assert!(
+        notes[0].starts_with("In 2 of 6 samples, part of the cells read below zero in B1-A")
+            && notes[0].contains("Green comes out too low"),
+        "{notes:?}"
+    );
+
+    // It is kept with the matrix, and the check of the plate names the
+    // wells it was asked about.
+    let stored = plates.call("comp.get", json!({ "id": reply["report"]["matrix"] }));
+    assert_eq!(&stored["setup"]["quality"]["reads_low"], low);
+    let checked = plates.tool("check_plate", json!({ "samples": [wells[0], wells[1]] }));
+    let found = &checked["matrices"][0]["detectors_below_zero"];
+    assert_eq!(found["count"], 1, "{checked}");
+    let checked = plates.tool("check_plate", json!({ "samples": [wells[0]] }));
+    assert!(
+        checked["matrices"][0]["detectors_below_zero"].is_null(),
+        "{checked}"
+    );
+}
+
+#[test]
 fn a_plate_whose_light_is_explained_gets_no_warning() {
     let (plates, plain) = dim_dye("explained", false);
     // Cells without a stain, on a plate the controls are not on.
@@ -751,6 +812,7 @@ fn a_plate_whose_light_is_explained_gets_no_warning() {
     let quality = &reply["preview"]["quality"];
     assert_eq!(quality["samples_checked"], 6, "{quality}");
     assert!(quality.get("unexplained").is_none(), "{quality}");
+    assert!(quality.get("reads_low").is_none(), "{quality}");
     // The controls' own plate. One well shines with something else, which
     // is not enough to speak of the plate, and the two unstained controls
     // are not judged by themselves.

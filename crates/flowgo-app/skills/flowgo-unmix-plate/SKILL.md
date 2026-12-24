@@ -23,6 +23,7 @@ Use this when samples need unmixing or compensation. FlowGo grades the controls,
 - `weak`: use it, and tell the person the reason.
 - `poor`: tell the person that results in this stain should not be trusted, and what control would fix it: a brighter one, or more cells.
 - `unexplained_light`: many samples carry light that no control accounts for, such as a dye without a control. Tell the person first, because every stain is off in those samples. Ask whether there is a dye that was not named.
+- `detectors_below_zero`: in these samples part of the cells (`share`) read below zero in the files themselves, so the stains in `stains_too_low` come out too low in those cells. Name the samples. Another control or a new unmixing does not fix it.
 - `left_out`: samples that did not get the matrix, because they lack its detectors.
 
 ## Do not

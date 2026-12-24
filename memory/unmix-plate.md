@@ -3,7 +3,7 @@
 - Engine: `flowgo_comp::quality`. `pool` grades every stained control, pools the controls of one stain (same label, case ignored) and grades the stain; `rows` gives each matrix row's nearest row and spread factor; `background` unmixes the unstained controls. `comp.run` builds from the pooled stains, so several wells of one stain make one row.
 - App: `crates/flowgo-app/src/controlmap.rs`. Commands comp.propose, comp.unmix, comp.maps, comp.map_save, comp.map_remove; tools propose_controls and unmix_plate. `comp.unmix` is one journal step (it ends in `comp_apply`).
 - Quality is stored with the matrix: `Setup.quality` under SETUP_KIND, returned by comp.get. The screen passes the preview's quality along at apply.
-- The samples themselves are checked for light no row explains: unexplained-light.md.
+- The samples themselves are checked for light no row explains (unexplained-light.md) and for detectors that read below zero (below-zero.md).
 - Control maps are by well and live in `<data_dir>/control-maps.json`, not in a workspace. A map covers the wells of the plate being unmixed only: a control on another plate is used but not kept in the map, and the reply says so. Wells are matched without regard to case or a leading zero.
 - comp.propose reads no events: a map by well, else names ("Unstained" and the like; a stain when the name holds exactly one of the stain names the instrument wrote for its detectors).
 

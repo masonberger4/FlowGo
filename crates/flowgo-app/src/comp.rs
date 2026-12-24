@@ -26,6 +26,7 @@ use flowgo_analysis::{
 use flowgo_cache::SourceId;
 use flowgo_comp::auto::{self, Analysis, AutoOptions, Channels, Control, Detector, Outcome, Role};
 use flowgo_comp::autofluor::{AfModel, AfOptions, UnstainedEvents};
+use flowgo_comp::below_zero::{BelowZero, BelowZeroOptions, Low};
 use flowgo_comp::carried::CarriedOptions;
 use flowgo_comp::controls::BuildOptions;
 use flowgo_comp::leftover::{Leftover, LeftoverOptions};
@@ -376,6 +377,33 @@ pub struct UnexplainedLight {
     pub share: f64,
 }
 
+/// A sample in which part of the cells read below zero in a detector.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LowSample {
+    /// The sample.
+    pub sample: u64,
+    /// The detector in which the most of its cells do.
+    pub detector: String,
+    /// The share of its cells that do.
+    pub share: f64,
+}
+
+/// Samples whose cells read below zero in detectors where every cell should
+/// give off some light. The instrument wrote these values: no matrix makes
+/// them or takes them away.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReadsLow {
+    /// The samples, the one with the largest share first.
+    pub samples: Vec<LowSample>,
+    /// How many samples were looked at.
+    pub looked_at: usize,
+    /// The detectors that read low in the most samples, at most three.
+    pub detectors: Vec<String>,
+    /// The stains that shine in those detectors, which come out too low in
+    /// such cells.
+    pub stains: Vec<String>,
+}
+
 /// How far a matrix can be trusted: kept with the matrix.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Quality {
@@ -393,12 +421,15 @@ pub struct Quality {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autofluorescence_explained: Option<f64>,
     /// How many of the samples the matrix is for were looked at for light
-    /// that no row explains. `None` when that was not checked.
+    /// that no row explains and for detectors that read below zero. `None` when that was not checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub samples_checked: Option<usize>,
     /// That light, when enough of them carry the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unexplained: Option<UnexplainedLight>,
+    /// Those of the samples looked at whose cells read below zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads_low: Option<ReadsLow>,
 }
 
 /// The arguments of `comp.apply`.
@@ -906,18 +937,33 @@ fn quality_of(
             .and_then(|value| rounded(value, 4)),
         samples_checked: None,
         unexplained: None,
+        reads_low: None,
     }
 }
 
+/// The least of a stain's light in a detector, as a part of that in its
+/// strongest one, at which the stain counts as shining there.
+const SHINES: f64 = 0.2;
+
+/// What the samples a matrix is for showed.
+struct SampleChecks {
+    looked_at: usize,
+    unexplained: Option<UnexplainedLight>,
+    reads_low: Option<ReadsLow>,
+}
+
 /// Looks at the events of `samples` for light that no row of `matrix`
-/// explains. Returns how many samples could be looked at, and what was
-/// found. A sample that cannot be read or lacks a detector is passed over:
-/// it is no reason to withhold the matrix.
-fn unexplained_light(
+/// explains, and for detectors that read below zero. The first rows of the
+/// matrix are those of `stains`. A sample that cannot be read or lacks a
+/// detector is passed over: it is no reason to withhold the matrix.
+fn check_samples(
     matrix: &SpilloverMatrix,
     unstained: &UnstainedEvents,
     samples: &[Picked],
-) -> Result<(usize, Option<UnexplainedLight>), CompError> {
+    stains: &[StainRow],
+) -> Result<SampleChecks, CompError> {
+    let below = BelowZero::new(unstained, BelowZeroOptions::default());
+    let mut low = Vec::new();
     let mut leftover = Leftover::new(matrix, unstained, LeftoverOptions::default())?;
     let mut given = Vec::with_capacity(samples.len());
     for sample in samples {
@@ -928,9 +974,12 @@ fn unexplained_light(
             continue;
         };
         leftover.look(&cells)?;
+        if let Some(found) = below.look(&cells)? {
+            low.push((sample.id, found));
+        }
         given.push(sample.id);
     }
-    let found = leftover.finish().map(|found| {
+    let unexplained = leftover.finish().map(|found| {
         let mut order: Vec<usize> = (0..found.direction.len()).collect();
         order.sort_by(|a, b| found.direction[*b].total_cmp(&found.direction[*a]));
         let half = order.first().map_or(0.0, |first| found.direction[*first] / 2.0);
@@ -946,7 +995,77 @@ fn unexplained_light(
             share: rounded(found.share, 3).unwrap_or(0.0),
         }
     });
-    Ok((leftover.looked_at(), found))
+    Ok(SampleChecks {
+        looked_at: leftover.looked_at(),
+        unexplained,
+        reads_low: reads_low(matrix, unstained.detectors(), stains, &low, leftover.looked_at()),
+    })
+}
+
+/// Sums up the samples whose cells read below zero, each with the detectors
+/// in which they do. `None` when there is none.
+fn reads_low(
+    matrix: &SpilloverMatrix,
+    detectors: &[String],
+    stains: &[StainRow],
+    low: &[(u64, Low)],
+    looked_at: usize,
+) -> Option<ReadsLow> {
+    let mut samples: Vec<LowSample> = low
+        .iter()
+        .filter_map(|(sample, found)| {
+            let (at, share) = found.detectors.first()?;
+            Some(LowSample {
+                sample: *sample,
+                detector: detectors[*at].clone(),
+                share: rounded(*share, 3)?,
+            })
+        })
+        .collect();
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_by(|a, b| b.share.total_cmp(&a.share));
+    let mut counts = vec![0usize; detectors.len()];
+    for (at, _) in low.iter().flat_map(|(_, found)| &found.detectors) {
+        counts[*at] += 1;
+    }
+    let mut order: Vec<usize> = (0..counts.len()).filter(|at| counts[*at] > 0).collect();
+    order.sort_by(|a, b| counts[*b].cmp(&counts[*a]));
+    order.truncate(3);
+    let shines = |row: &[f64]| {
+        let peak = row.iter().copied().fold(0.0, f64::max);
+        order
+            .iter()
+            .filter_map(|at| matrix.detector_index(&detectors[*at]))
+            .any(|at| row[at] > 0.0 && row[at] >= SHINES * peak)
+    };
+    Some(ReadsLow {
+        samples,
+        looked_at,
+        stains: stains
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| matrix.row(*at).is_some_and(shines))
+            .map(|(_, stain)| stain.stain.clone())
+            .collect(),
+        detectors: order.iter().map(|at| detectors[*at].clone()).collect(),
+    })
+}
+
+/// What to say about samples whose cells read below zero.
+fn reads_low_note(found: &ReadsLow) -> String {
+    let stains = match found.stains.as_slice() {
+        [] => "The stains that shine there come".to_owned(),
+        [one] => format!("{one} comes"),
+        many => format!("{} come", many.join(", ")),
+    };
+    format!(
+        "In {} of {} samples, part of the cells read below zero in {}, where even unstained cells give off light. The values are so in the files: unmixing did not cause it and FlowGo does not correct it. {stains} out too low in those cells, often below zero, and the median of a sample is off when many of its cells are among them.",
+        found.samples.len(),
+        found.looked_at,
+        found.detectors.join(", "),
+    )
 }
 
 /// What to say about light that no row explains.
@@ -1265,16 +1384,20 @@ impl Session {
                 notes.extend(stain_notes(&quality));
                 if matrix.spectral && !samples.is_empty() {
                     if let Some(unstained) = &unstained {
-                        if let Ok((looked_at, found)) = unexplained_light(&matrix, unstained, &samples) {
-                            if let Some(found) = &found {
+                        if let Ok(checks) = check_samples(&matrix, unstained, &samples, &quality.stains) {
+                            if let Some(found) = &checks.reads_low {
+                                notes.insert(0, reads_low_note(found));
+                            }
+                            if let Some(found) = &checks.unexplained {
                                 notes.insert(0, unexplained_note(found));
                             }
-                            quality.samples_checked = Some(looked_at);
-                            quality.unexplained = found;
+                            quality.samples_checked = Some(checks.looked_at);
+                            quality.unexplained = checks.unexplained;
+                            quality.reads_low = checks.reads_low;
                         }
                     } else {
                         notes.push(
-                            "The samples were not checked for light that no row of the matrix explains, such as that of a dye without a control. That takes an unstained control, with autofluorescence removed."
+                            "The samples were not checked for light that no row of the matrix explains, such as that of a dye without a control, or for detectors that read below zero. That takes an unstained control, with autofluorescence removed."
                                 .to_owned(),
                         );
                     }

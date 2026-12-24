@@ -98,6 +98,39 @@ function UnexplainedLight({ quality }: { quality: CompQuality | null | undefined
   );
 }
 
+/** The samples whose cells read below zero when the matrix was built. A preview's notes already say it in words. */
+function ReadsLow({ quality, said = false }: { quality: CompQuality | null | undefined; said?: boolean }) {
+  const { samples } = useAppState();
+  const found = quality?.reads_low;
+  if (found === undefined) return null;
+  const names = new Map(samples.map((sample) => [sample.id, sample.name]));
+  return (
+    <>
+      {!said && (
+        <p className="comp-banner">
+          <WarningIcon />
+          <span>
+            In {found.samples.length} of {found.looked_at} samples, part of the cells read below zero in{" "}
+            {found.detectors.join(", ")}. The values are so in the files.{" "}
+            {found.stains.length === 0 ? "Stains that shine there" : found.stains.join(", ")} can come out too low in those
+            cells.
+          </span>
+        </p>
+      )}
+      <details className="comp-low">
+        <summary>Samples with cells below zero ({found.samples.length})</summary>
+        <ul>
+          {found.samples.map((low) => (
+            <li key={low.sample}>
+              {names.get(low.sample) ?? "A sample no longer here"}: {percent(low.share)}% of its cells in {low.detector}
+            </li>
+          ))}
+        </ul>
+      </details>
+    </>
+  );
+}
+
 /** How good the controls of each stain were, one line each. */
 function StainGrades({ quality }: { quality: CompQuality | null | undefined }) {
   return (quality?.stains ?? []).map((stain) => (
@@ -155,6 +188,7 @@ function Preview({ comp, state }: { comp: CompStore; state: CompState }) {
           <span>{note}</span>
         </p>
       ))}
+      <ReadsLow quality={preview.quality} said />
       <StainGrades quality={preview.quality} />
       {spectra.series.length > 0 && <SpectrumChart spectra={spectra} title="Signatures of the controls" />}
       {glow !== null && (
@@ -230,6 +264,7 @@ function Stored({ comp, state, stored }: { comp: CompStore; state: CompState; st
         </button>
       </div>
       <UnexplainedLight quality={stored.setup?.quality} />
+      <ReadsLow quality={stored.setup?.quality} />
       <StainGrades quality={stored.setup?.quality} />
       {matrix.spectral && <SpectrumChart spectra={spectra} title="Signatures in the matrix" />}
       <MatrixTable matrix={matrix} tints={rowTints(matrix, spectra)} />
