@@ -23,5 +23,5 @@
 
 ## Not built
 - A proposal from the events alone (which wells are unstained, which share a stain).
-- Autofluorescence per cell type and held-out background figures. Saturated events: auto-compensation.md.
+- Held-out background figures. Autofluorescence per cell type gave no gain: autofluorescence.md. Saturated events: auto-compensation.md.
 - comp.unmix took about 16 s for 88 controls of 44 detectors on a 4-core cloud container (measured once, release build): the controls are read three times (analysis, autofluorescence, background).
