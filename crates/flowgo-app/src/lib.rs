@@ -61,6 +61,7 @@ pub mod layout;
 pub mod legendplex;
 pub mod math;
 mod math_event;
+pub mod math_qfacs;
 pub mod picture;
 pub mod plate;
 pub mod plot;

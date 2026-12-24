@@ -181,18 +181,46 @@ pub(crate) fn t_ppf(p: f64, df: f64) -> f64 {
     0.5 * (lo + hi)
 }
 
+/// The two coefficients [`nnls2`] found and the sums it found them from.
+pub(crate) struct Nnls2 {
+    pub(crate) c0: f64,
+    pub(crate) c1: f64,
+    /// Sum of a0².
+    pub(crate) s00: f64,
+    /// Sum of a0 × a1.
+    pub(crate) s01: f64,
+    /// Sum of a1².
+    pub(crate) s11: f64,
+    /// Sum of a0 × y.
+    pub(crate) r0: f64,
+    /// Sum of a1 × y.
+    pub(crate) r1: f64,
+    /// True when neither coefficient had to be held at 0.
+    pub(crate) free: bool,
+}
+
 /// Non-negative least squares for two columns: the `(c0, c1) >= 0` minimising
 /// `|y - c0*a0 - c1*a1|²` (the same answer as SciPy's `nnls` for two columns).
-pub(crate) fn nnls2(a0: &[f64], a1: &[f64], y: &[f64]) -> (f64, f64) {
+pub(crate) fn nnls2(a0: &[f64], a1: &[f64], y: &[f64]) -> Nnls2 {
     let dot = |u: &[f64], v: &[f64]| u.iter().zip(v).map(|(p, q)| p * q).sum::<f64>();
     let (s00, s01, s11) = (dot(a0, a0), dot(a0, a1), dot(a1, a1));
     let (r0, r1) = (dot(a0, y), dot(a1, y));
+    let found = |c0: f64, c1: f64, free: bool| Nnls2 {
+        c0,
+        c1,
+        s00,
+        s01,
+        s11,
+        r0,
+        r1,
+        free,
+    };
     let det = s00 * s11 - s01 * s01;
     if det > 0.0 {
         let c0 = (r0 * s11 - r1 * s01) / det;
         let c1 = (r1 * s00 - r0 * s01) / det;
         if c0 >= 0.0 && c1 >= 0.0 {
-            return (c0, c1);
+            return found(c0, c1, true);
         }
     }
     let sse = |c0: f64, c1: f64| {
@@ -204,9 +232,9 @@ pub(crate) fn nnls2(a0: &[f64], a1: &[f64], y: &[f64]) -> (f64, f64) {
     let only0 = if s00 > 0.0 { (r0 / s00).max(0.0) } else { 0.0 };
     let only1 = if s11 > 0.0 { (r1 / s11).max(0.0) } else { 0.0 };
     if sse(only0, 0.0) <= sse(0.0, only1) {
-        (only0, 0.0)
+        found(only0, 0.0, false)
     } else {
-        (0.0, only1)
+        found(0.0, only1, false)
     }
 }
 

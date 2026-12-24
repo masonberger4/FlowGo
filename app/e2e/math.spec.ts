@@ -141,3 +141,28 @@ test("an unmixed value opens to one event's detectors, matrix and autofluorescen
   await expect(math).toBeHidden();
   await engine(page, "workspace.close");
 });
+
+test("a derived value opens to one event's formula", async ({ page }) => {
+  await engine(page, "workspace.create", { path: join(process.env.FLOWGO_E2E_DIR ?? "", "Derived math.flowgo") });
+  await engine(page, "samples.add", { paths: [fixture] });
+  await engine(page, "derived.put", { name: "Ratio", formula: "[SSC-A] / [FSC-A]" });
+  await engine(page, "derived.put", { name: "Log ratio", formula: "log([Ratio]) * 100" });
+  await page.goto("/");
+  await page.evaluate(() => window.localStorage.setItem("flowgo.statistics.parameters", '["Log ratio"]'));
+  await page.reload();
+  await page.getByRole("option", { name: /fortessa/ }).click();
+  const card = page.getByRole("region", { name: "Statistics" }).locator('[data-parameter="Log ratio"]');
+  await card.getByRole("button", { name: "See the math of one event" }).click();
+  const math = page.getByRole("dialog", { name: "The math" });
+  await expect(math.getByRole("heading", { name: /^Log ratio of event \d+$/ })).toBeVisible();
+  await expect(math).toContainText("log([Ratio]) * 100");
+  await expect(math.locator(".math-steps li").first()).toContainText("log(");
+  await expect(math.locator('[data-math="result"]')).toHaveText((await card.locator('[data-stat="median"]').getAttribute("title")) ?? "");
+  // The parameter it is made of is derived too.
+  await math.locator(".math-inputs").getByRole("button").click();
+  await expect(math.getByRole("heading", { name: /^Ratio of event \d+$/ })).toBeVisible();
+  await expect(math.locator(".math-inputs").getByRole("button")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(math).toBeHidden();
+  await engine(page, "workspace.close");
+});

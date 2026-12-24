@@ -205,6 +205,39 @@ test("the qFACS screen finds the antigens per cell the plate was made with", asy
   await expect(results.locator(".qfacs-curve-pair")).toHaveCount(2);
   await expect(page.locator(".qfacs-well.missing")).toHaveCount(0);
 
+  // Numbers open to their math: antigens, the fit's Bmax, a well, and the bead line it was read from.
+  const math = page.getByRole("dialog", { name: "The math" });
+  await tables.nth(0).getByRole("row", { name: /^Line 1/ }).locator(".qfacs-value").getByRole("button").click();
+  await expect(math.getByRole("heading", { name: "Antigens per cell" })).toBeVisible();
+  await expect(math.locator(".math-steps li").last()).toContainText(String(line1));
+  await math.locator(".math-inputs").getByRole("button").click();
+  await expect(math.getByRole("heading", { name: "Bmax", exact: true })).toBeVisible();
+  const points = math.getByRole("table", { name: "The products that are added up" });
+  await expect(points.locator("tbody tr")).toHaveCount(8);
+  if (process.env.FLOWGO_SCREENSHOTS) {
+    await page.screenshot({ path: join(process.env.FLOWGO_SCREENSHOTS, "qfacs-math-bmax.png") });
+  }
+  await points.getByRole("button", { name: "A01" }).click();
+  await expect(math.getByRole("heading", { name: "Antibodies bound per cell, less the isotype's" })).toBeVisible();
+  await expect(math.getByRole("table", { name: "Wells of Iso" }).locator("tbody tr")).toHaveCount(8);
+  if (process.env.FLOWGO_SCREENSHOTS) {
+    await page.screenshot({ path: join(process.env.FLOWGO_SCREENSHOTS, "qfacs-math-well.png") });
+  }
+  await math.locator(".math-inputs").getByRole("button").nth(1).click();
+  await expect(math.getByRole("heading", { name: "Slope of the bead line" })).toBeVisible();
+  await math.getByRole("table", { name: "The four beads" }).getByRole("button", { name: "High", exact: true }).click();
+  await expect(math.getByRole("heading", { name: /^Geometric mean of PE-A/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(math).toBeHidden();
+  await page.getByRole("button", { name: "See the math of C12" }).click();
+  await expect(math.getByRole("heading", { name: "PE molecules per cell" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await results.locator(".qfacs-curve-pair").first().locator("figcaption").first().getByRole("button").first().click();
+  await expect(math.getByRole("heading", { name: "Kd, µg/mL" })).toBeVisible();
+  await expect(math.getByRole("table", { name: "Other Kds" }).locator("tbody tr")).toHaveCount(5);
+  await page.keyboard.press("Escape");
+  await expect(math).toBeHidden();
+
   // A QC limit is one step of undo, and the run follows it.
   const events = page.getByLabel("Min live events");
   await events.fill("5000");

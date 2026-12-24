@@ -8,7 +8,7 @@ import type { Store } from "./store";
 
 /** The command that shows the math of one number. */
 export interface MathRequest {
-  command: "math.stat" | "math.table" | "math.event";
+  command: "math.stat" | "math.table" | "math.event" | "math.qfacs";
   args: Record<string, unknown>;
 }
 

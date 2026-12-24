@@ -24,8 +24,8 @@ pub const DEFAULT_MIN_EVENTS: f64 = 1000.0;
 pub const DEFAULT_BEAD_R2_MIN: f64 = 0.98;
 /// Default saturation multiple k (top concentration ≥ k × Kd).
 pub const DEFAULT_SATURATION_K: f64 = 5.0;
-const DEFAULT_MW_KDA: f64 = 150.0;
-const DEFAULT_VALENCY: f64 = 1.0;
+pub(crate) const DEFAULT_MW_KDA: f64 = 150.0;
+pub(crate) const DEFAULT_VALENCY: f64 = 1.0;
 /// NS fit against isotype-subtracted antigens per cell: a larger relative difference is flagged.
 pub const CROSS_TOL: f64 = 0.25;
 /// Non-specific binding above this share of the top-dose signal is flagged.
@@ -186,7 +186,7 @@ impl Results {
     }
 }
 
-fn antibody_fp(reag: &Reagent) -> (f64, bool) {
+pub(crate) fn antibody_fp(reag: &Reagent) -> (f64, bool) {
     match reag.fp_ratio {
         Some(fp) if fp != 0.0 => (fp, false),
         _ => (1.0, true),
@@ -225,9 +225,30 @@ fn isotype_picker<'a>(
     }
 }
 
+/// A value read between two concentrations.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Interpolated {
+    /// The concentration below, and the mean value there.
+    pub low: (f64, f64),
+    /// The concentration above, and the mean value there. The same as `low` outside the range.
+    pub high: (f64, f64),
+    /// How far from `low` to `high` the concentration is, on a log scale.
+    pub share: f64,
+    /// The value.
+    pub value: f64,
+    /// The concentration is outside the range, so the nearest value was taken.
+    pub outside: bool,
+}
+
 /// Linear interpolation of a value on log10 concentration; clamps outside the range.
-/// Returns (value, outside).
-fn interp_log(pts: &[(f64, f64)], conc: f64) -> Option<(f64, bool)> {
+pub(crate) fn interp_log(pts: &[(f64, f64)], conc: f64) -> Option<Interpolated> {
+    let nearest = |at: (f64, f64), outside: bool| Interpolated {
+        low: at,
+        high: at,
+        share: 0.0,
+        value: at.1,
+        outside,
+    };
     let mut by: BTreeMap<u64, (f64, f64, usize)> = BTreeMap::new();
     for &(c, v) in pts {
         if c > 0.0 {
@@ -240,24 +261,109 @@ fn interp_log(pts: &[(f64, f64)], conc: f64) -> Option<(f64, bool)> {
     let xy: Vec<(f64, f64)> = by.values().map(|&(c, s, n)| (c, s / n as f64)).collect();
     let (first, last) = (xy.first()?, xy.last()?);
     if conc <= first.0 * (1.0 - 1e-9) {
-        return Some((first.1, true));
+        return Some(nearest(*first, true));
     }
     if conc >= last.0 * (1.0 + 1e-9) {
-        return Some((last.1, true));
+        return Some(nearest(*last, true));
     }
     let lc = conc.log10();
     for p in xy.windows(2) {
         let ((x0, y0), (x1, y1)) = (p[0], p[1]);
         if x0 <= conc && conc <= x1 {
             let t = (lc - x0.log10()) / (x1.log10() - x0.log10());
-            return Some((y0 + t * (y1 - y0), false));
+            return Some(Interpolated {
+                low: p[0],
+                high: p[1],
+                share: t,
+                value: y0 + t * (y1 - y0),
+                outside: false,
+            });
         }
     }
-    Some((last.1, false))
+    Some(nearest(*last, false))
 }
 
 fn mean(v: &[f64]) -> f64 {
     v.iter().sum::<f64>() / v.len() as f64
+}
+
+/// The no-antibody wells whose mean PE is a well's background: those of its plate and row, or
+/// else those of its plate and cell line.
+pub(crate) fn blank_wells(wells: &[WellResult], of: &Well) -> Vec<usize> {
+    let find = |matches: &dyn Fn(&Well) -> bool| -> Vec<usize> {
+        let blank = |r: &WellResult| {
+            r.well.role == Role::Blank && r.pe.is_some() && r.well.plate_id == of.plate_id && matches(&r.well)
+        };
+        (0..wells.len()).filter(|&i| blank(&wells[i])).collect()
+    };
+    let row = find(&|w| w.row == of.row);
+    if row.is_empty() {
+        find(&|w| w.cell_line == of.cell_line)
+    } else {
+        row
+    }
+}
+
+fn is_isotype(setup: &Setup, well: &Well) -> bool {
+    well.reagent
+        .as_deref()
+        .and_then(|n| setup.reagent(n))
+        .is_some_and(|x| x.is_isotype)
+}
+
+/// The wells of isotype `iso` that are subtracted from a well: those on its cell line and plate, or
+/// else those on its cell line on any plate.
+pub(crate) fn isotype_wells(setup: &Setup, wells: &[WellResult], iso: &str, of: &Well) -> Vec<usize> {
+    let all: Vec<usize> = (0..wells.len())
+        .filter(|&i| {
+            let r = &wells[i];
+            r.net_pe.is_some()
+                && r.well.reagent.as_deref() == Some(iso)
+                && r.well.cell_line == of.cell_line
+                && is_isotype(setup, &r.well)
+        })
+        .collect();
+    let own: Vec<usize> = all
+        .iter()
+        .copied()
+        .filter(|&i| wells[i].well.plate_id == of.plate_id)
+        .collect();
+    if own.is_empty() { all } else { own }
+}
+
+/// The concentrations and net PE of these wells.
+pub(crate) fn net_points(wells: &[WellResult], at: &[usize]) -> Vec<(f64, f64)> {
+    at.iter()
+        .filter_map(|&i| Some((wells[i].well.conc_ug_ml, wells[i].net_pe?)))
+        .collect()
+}
+
+/// The points one model fits for a cell line and antibody, by concentration: the well's index, the
+/// concentration and y.
+pub(crate) fn fit_points(
+    wells: &[WellResult],
+    cell_line: &str,
+    reagent: &str,
+    model: Model,
+) -> Vec<(usize, f64, f64)> {
+    let mut points: Vec<(usize, f64, f64)> = wells
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            r.well.role == Role::Titration
+                && r.well.cell_line == cell_line
+                && r.well.reagent.as_deref() == Some(reagent)
+        })
+        .filter_map(|(i, r)| {
+            let y = match model {
+                Model::Isotype => r.specific,
+                Model::Ns => r.abc,
+            };
+            y.map(|y| (i, r.well.conc_ug_ml, y))
+        })
+        .collect();
+    points.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)));
+    points
 }
 
 /// Runs the analysis.
@@ -395,34 +501,23 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
     }
 
     // Background (no-antibody wells) and ABC.
-    let mut blanks: HashMap<(String, &str, String), Vec<f64>> = HashMap::new();
-    for r in &out {
-        if r.well.role == Role::Blank
-            && let Some(pe) = r.pe
-        {
-            blanks
-                .entry((r.well.plate_id.clone(), "row", r.well.row.clone()))
-                .or_default()
-                .push(pe);
-            blanks
-                .entry((r.well.plate_id.clone(), "line", r.well.cell_line.clone()))
-                .or_default()
-                .push(pe);
-        }
-    }
-    for r in &mut out {
+    let backgrounds: Vec<Vec<f64>> = out
+        .iter()
+        .map(|r| {
+            let blanks = blank_wells(&out, &r.well);
+            blanks.iter().filter_map(|&i| out[i].pe).collect()
+        })
+        .collect();
+    for (r, background) in out.iter_mut().zip(backgrounds) {
         let Some(pe) = r.pe else { continue };
         if r.well.role != Role::Titration {
             continue;
         }
-        let b = blanks
-            .get(&(r.well.plate_id.clone(), "row", r.well.row.clone()))
-            .or_else(|| blanks.get(&(r.well.plate_id.clone(), "line", r.well.cell_line.clone())));
-        match b {
-            Some(b) => r.blank_pe = Some(mean(b)),
-            None => r
-                .flags
-                .push("no no-antibody well: background not subtracted".into()),
+        if background.is_empty() {
+            r.flags
+                .push("no no-antibody well: background not subtracted".into());
+        } else {
+            r.blank_pe = Some(mean(&background));
         }
         let Some(reag) = r.well.reagent.as_deref().and_then(|n| setup.reagent(n)) else {
             continue;
@@ -442,30 +537,10 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
 
     // Isotype subtraction.
     let pick_iso = isotype_picker(setup, &wells);
-    let is_iso = |r: &WellResult| {
-        r.well
-            .reagent
-            .as_deref()
-            .and_then(|n| setup.reagent(n))
-            .is_some_and(|x| x.is_isotype)
-    };
-    let mut iso_pts: BTreeMap<(String, String, String), Vec<(f64, f64)>> = BTreeMap::new();
-    for r in &out {
-        if let Some(net) = r.net_pe
-            && is_iso(r)
-        {
-            let key = (
-                r.well.reagent.clone().unwrap_or_default(),
-                r.well.cell_line.clone(),
-                r.well.plate_id.clone(),
-            );
-            iso_pts.entry(key).or_default().push((r.well.conc_ug_ml, net));
-        }
-    }
     #[allow(clippy::needless_range_loop)] // reads `out` while it will write one entry
     for i in 0..out.len() {
         let r = &out[i];
-        if r.abc.is_none() || is_iso(r) {
+        if r.abc.is_none() || is_isotype(setup, &r.well) {
             continue;
         }
         let Some(reag) = r.well.reagent.as_deref().and_then(|n| setup.reagent(n)) else {
@@ -474,15 +549,7 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
         let (iso, _) = pick_iso(&reag.name, &r.well.cell_line);
         let pts: Vec<(f64, f64)> = match &iso {
             None => Vec::new(),
-            Some(iso) => match iso_pts.get(&(iso.clone(), r.well.cell_line.clone(), r.well.plate_id.clone()))
-            {
-                Some(p) if !p.is_empty() => p.clone(),
-                _ => iso_pts
-                    .iter()
-                    .filter(|((i, l, _), _)| i == iso && *l == r.well.cell_line)
-                    .flat_map(|(_, v)| v.iter().copied())
-                    .collect(),
-            },
+            Some(iso) => net_points(&out, &isotype_wells(setup, &out, iso, &r.well)),
         };
         let conc = r.well.conc_ug_ml;
         let abc = r.abc.unwrap_or(0.0);
@@ -492,19 +559,19 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
             r.flags.push(NO_ISO.into());
             continue;
         };
-        let Some((iso_pe, outside)) = interp_log(&pts, conc) else {
+        let Some(iso_net) = interp_log(&pts, conc) else {
             r.flags.push(ISO_MISSING.into());
             continue;
         };
         let iso_abc = match setup.reagent(&iso).and_then(|x| x.fp_ratio).filter(|f| *f != 0.0) {
-            Some(fp) => iso_pe / fp,
+            Some(fp) => iso_net.value / fp,
             None => {
                 r.flags.push(ISO_FP.into());
-                iso_pe / antibody_fp(reag).0
+                iso_net.value / antibody_fp(reag).0
             }
         };
         r.iso_abc = Some(iso_abc);
-        if outside {
+        if iso_net.outside {
             r.flags
                 .push("concentration outside isotype range (nearest isotype point used)".into());
         }
@@ -536,16 +603,12 @@ pub fn analyze(setup: &Setup, data: &Measurements) -> Results {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let mut iso_points: Vec<(f64, f64)> = rs
-            .iter()
-            .filter_map(|r| r.specific.map(|s| (r.well.conc_ug_ml, s)))
-            .collect();
-        let mut abc_points: Vec<(f64, f64)> = rs
-            .iter()
-            .filter_map(|r| r.abc.map(|s| (r.well.conc_ug_ml, s)))
-            .collect();
-        iso_points.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        abc_points.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let points = |model| -> Vec<(f64, f64)> {
+            let points = fit_points(&out, &line, &name, model);
+            points.into_iter().map(|(_, c, y)| (c, y)).collect()
+        };
+        let iso_points = points(Model::Isotype);
+        let abc_points = points(Model::Ns);
         let mut i_row = (!iso_points.is_empty()).then(|| {
             fit_row(
                 Model::Isotype,

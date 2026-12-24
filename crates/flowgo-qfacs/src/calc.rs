@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::num::{fminbound, invert, nnls2, t_ppf};
+use crate::num::{Nnls2, fminbound, invert, nnls2, t_ppf};
 use crate::setup::pos;
 
 /// The four Quantibrite PE bead levels, lowest first.
@@ -41,9 +41,70 @@ impl BeadCurve {
         self.gmfi.iter().copied().fold(f64::NEG_INFINITY, f64::max)
     }
 
+    /// The sums behind the line.
+    pub fn work(&self) -> BeadWork {
+        BeadWork::of(self.pe, self.gmfi)
+    }
+
     /// PE molecules per cell for a gMFI; `None` for a gMFI that is not positive.
     pub fn pe_per_cell(&self, gmfi: f64) -> Option<f64> {
         (gmfi > 0.0).then(|| 10f64.powf((gmfi.log10() - self.intercept) / self.slope))
+    }
+}
+
+/// The sums a bead line is fitted from, x = log10(PE per bead) and y = log10(gMFI).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BeadWork {
+    /// x of each level.
+    pub x: [f64; 4],
+    /// y of each level.
+    pub y: [f64; 4],
+    /// Mean x.
+    pub mean_x: f64,
+    /// Mean y.
+    pub mean_y: f64,
+    /// Sum of (x − mean x) × (y − mean y).
+    pub sxy: f64,
+    /// Sum of (x − mean x)².
+    pub sxx: f64,
+    /// Slope: `sxy / sxx`.
+    pub slope: f64,
+    /// Intercept: `mean_y - slope * mean_x`.
+    pub intercept: f64,
+    /// Sum of the squared distances of y from the line.
+    pub ss_res: f64,
+    /// Sum of the squared distances of y from its mean.
+    pub ss_tot: f64,
+}
+
+impl BeadWork {
+    fn of(pe: [f64; 4], gmfi: [f64; 4]) -> BeadWork {
+        let x = pe.map(f64::log10);
+        let y = gmfi.map(f64::log10);
+        let mean_x = x.iter().sum::<f64>() / 4.0;
+        let mean_y = y.iter().sum::<f64>() / 4.0;
+        let sxy: f64 = x.iter().zip(&y).map(|(a, b)| (a - mean_x) * (b - mean_y)).sum();
+        let sxx: f64 = x.iter().map(|a| (a - mean_x).powi(2)).sum();
+        let slope = sxy / sxx;
+        let intercept = mean_y - slope * mean_x;
+        let ss_res: f64 = x
+            .iter()
+            .zip(&y)
+            .map(|(a, b)| (b - slope * a - intercept).powi(2))
+            .sum();
+        let ss_tot: f64 = y.iter().map(|b| (b - mean_y).powi(2)).sum();
+        BeadWork {
+            x,
+            y,
+            mean_x,
+            mean_y,
+            sxy,
+            sxx,
+            slope,
+            intercept,
+            ss_res,
+            ss_tot,
+        }
     }
 }
 
@@ -52,21 +113,9 @@ pub fn fit_beads(bead_run: &str, pe: [f64; 4], gmfi: [f64; 4], r2_min: f64) -> O
     if pe.iter().chain(&gmfi).any(|v| !pos(*v)) {
         return None;
     }
-    let x = pe.map(f64::log10);
-    let y = gmfi.map(f64::log10);
-    let mx = x.iter().sum::<f64>() / 4.0;
-    let my = y.iter().sum::<f64>() / 4.0;
-    let sxy: f64 = x.iter().zip(&y).map(|(a, b)| (a - mx) * (b - my)).sum();
-    let sxx: f64 = x.iter().map(|a| (a - mx).powi(2)).sum();
-    let slope = sxy / sxx;
-    let intercept = my - slope * mx;
-    let ss_res: f64 = x
-        .iter()
-        .zip(&y)
-        .map(|(a, b)| (b - slope * a - intercept).powi(2))
-        .sum();
-    let ss_tot: f64 = y.iter().map(|b| (b - my).powi(2)).sum();
-    let r2 = 1.0 - ss_res / ss_tot;
+    let work = BeadWork::of(pe, gmfi);
+    let (y, slope, intercept) = (work.y, work.slope, work.intercept);
+    let r2 = 1.0 - work.ss_res / work.ss_tot;
     let mut recovery = [0.0; 4];
     for k in 0..4 {
         recovery[k] = 10f64.powf((y[k] - intercept) / slope) / pe[k];
@@ -180,10 +229,16 @@ fn hyper(x: &[f64], kd: f64) -> Vec<f64> {
     x.iter().map(|c| c / (kd + c)).collect()
 }
 
-fn bmax_for(kd: f64, x: &[f64], y: &[f64]) -> f64 {
+/// The sums behind the best Bmax at a Kd: of y × f and of f², with f = C/(Kd + C).
+fn bmax_sums(kd: f64, x: &[f64], y: &[f64]) -> (f64, f64) {
     let f = hyper(x, kd);
     let num: f64 = y.iter().zip(&f).map(|(a, b)| a * b).sum();
     let den: f64 = f.iter().map(|b| b * b).sum();
+    (num, den)
+}
+
+fn bmax_for(kd: f64, x: &[f64], y: &[f64]) -> f64 {
+    let (num, den) = bmax_sums(kd, x, y);
     (num / den).max(0.0)
 }
 
@@ -193,8 +248,13 @@ fn one_site_sse(logkd: f64, x: &[f64], y: &[f64]) -> f64 {
     x.iter().zip(y).map(|(c, v)| (v - b * c / (kd + c)).powi(2)).sum()
 }
 
-fn ns_linear(kd: f64, x: &[f64], y: &[f64]) -> (f64, f64) {
+fn ns_solve(kd: f64, x: &[f64], y: &[f64]) -> Nnls2 {
     nnls2(&hyper(x, kd), x, y)
+}
+
+fn ns_linear(kd: f64, x: &[f64], y: &[f64]) -> (f64, f64) {
+    let solved = ns_solve(kd, x, y);
+    (solved.c0, solved.c1)
 }
 
 fn ns_sse(logkd: f64, x: &[f64], y: &[f64]) -> f64 {
@@ -226,20 +286,180 @@ fn search(x: &[f64], sse: impl Fn(f64) -> f64) -> (f64, bool) {
     (logkd, i == 0 || i == grid.len() - 1)
 }
 
-fn r2_of(y: &[f64], pred: &[f64]) -> (f64, Option<f64>) {
-    let sse: f64 = y.iter().zip(pred).map(|(a, b)| (a - b).powi(2)).sum();
-    let mean = y.iter().sum::<f64>() / y.len() as f64;
-    let sst: f64 = y.iter().map(|a| (a - mean).powi(2)).sum();
-    (sse, (sst > 0.0).then(|| 1.0 - sse / sst))
+/// How far the points are from the curve and from their mean.
+struct Spread {
+    sse: f64,
+    mean: f64,
+    sst: f64,
+}
+
+impl Spread {
+    fn of(y: &[f64], pred: &[f64]) -> Spread {
+        let sse: f64 = y.iter().zip(pred).map(|(a, b)| (a - b).powi(2)).sum();
+        let mean = y.iter().sum::<f64>() / y.len() as f64;
+        let sst: f64 = y.iter().map(|a| (a - mean).powi(2)).sum();
+        Spread { sse, mean, sst }
+    }
+
+    fn r2(&self) -> Option<f64> {
+        (self.sst > 0.0).then(|| 1.0 - self.sse / self.sst)
+    }
+}
+
+/// Why a fit counts as not determined (ND).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NdReason {
+    /// The best Bmax is 0.
+    NoBmax,
+    /// No point is above 0.
+    NoSignal,
+    /// R² is below 0: the points' mean fits better than the curve.
+    WorseThanMean,
+    /// The 95% interval of Bmax reaches 0.
+    IntervalReachesZero,
+}
+
+fn nd_reasons(res: &FitResult, y: &[f64]) -> Vec<NdReason> {
+    let bmax = res.bmax.unwrap_or(0.0);
+    let ymax = y.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    [
+        (bmax <= 0.0, NdReason::NoBmax),
+        (ymax <= 0.0, NdReason::NoSignal),
+        (res.r2.is_some_and(|r| r < 0.0), NdReason::WorseThanMean),
+        (
+            res.bmax_ci.is_some_and(|(lo, _)| lo <= 0.0),
+            NdReason::IntervalReachesZero,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(holds, why)| holds.then_some(why))
+    .collect()
 }
 
 fn is_nd(res: &FitResult, y: &[f64]) -> bool {
-    let bmax = res.bmax.unwrap_or(0.0);
-    let ymax = y.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    bmax <= 0.0
-        || ymax <= 0.0
-        || res.r2.is_some_and(|r| r < 0.0)
-        || res.bmax_ci.is_some_and(|(lo, _)| lo <= 0.0)
+    !nd_reasons(res, y).is_empty()
+}
+
+/// How the best Bmax, and NS with it, follow from the points at the fitted Kd.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LinearWork {
+    /// Bmax = `yf / ff`, or 0 when that is negative.
+    OneSite {
+        /// Sum of y × f.
+        yf: f64,
+        /// Sum of f².
+        ff: f64,
+    },
+    /// Bmax and NS together.
+    Total {
+        /// Sum of f².
+        ff: f64,
+        /// Sum of f × C.
+        fc: f64,
+        /// Sum of C².
+        cc: f64,
+        /// Sum of y × f.
+        yf: f64,
+        /// Sum of y × C.
+        yc: f64,
+        /// True when both came out at 0 or above. Otherwise one of them is held at 0.
+        free: bool,
+    },
+}
+
+/// One Kd with the best Bmax and NS at it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TriedKd {
+    /// The Kd.
+    pub kd: f64,
+    /// The best Bmax at it.
+    pub bmax: f64,
+    /// The best NS at it, 0 without the term.
+    pub ns: f64,
+    /// The sum of squared distances that leaves.
+    pub sse: f64,
+}
+
+/// The working of a fit, redone at its Kd by the functions that fitted it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FitWork {
+    /// f = C/(Kd + C) of each point.
+    pub share: Vec<f64>,
+    /// The curve at each point.
+    pub curve: Vec<f64>,
+    /// Bmax and NS from the points.
+    pub linear: LinearWork,
+    /// Sum of the squared distances of the points from the curve.
+    pub sse: f64,
+    /// Mean y.
+    pub mean: f64,
+    /// Sum of the squared distances of the points from their mean.
+    pub sst: f64,
+    /// The t quantile of the 95% intervals.
+    pub t: f64,
+    /// The fitted Kd in the middle of others near it.
+    pub tried: Vec<TriedKd>,
+    /// Why the fit is not determined, when it is not.
+    pub nd: Vec<NdReason>,
+}
+
+/// Kds to compare the fitted one with, as shares of it.
+const NEAR: [f64; 5] = [0.8, 0.99, 1.0, 1.01, 1.25];
+
+/// The working of `fit`, which must be the fit of these points. `None` when nothing was fitted.
+pub fn fit_work(fit: &FitResult, conc: &[f64], y: &[f64]) -> Option<FitWork> {
+    let (kd, _) = (fit.kd?, fit.bmax?);
+    let ns = fit.model == Model::Ns;
+    let curve: Vec<f64> = conc.iter().map(|c| fit.predict(*c)).collect::<Option<_>>()?;
+    let spread = Spread::of(y, &curve);
+    let linear = if ns {
+        let s = ns_solve(kd, conc, y);
+        LinearWork::Total {
+            ff: s.s00,
+            fc: s.s01,
+            cc: s.s11,
+            yf: s.r0,
+            yc: s.r1,
+            free: s.free,
+        }
+    } else {
+        let (yf, ff) = bmax_sums(kd, conc, y);
+        LinearWork::OneSite { yf, ff }
+    };
+    let tried = NEAR
+        .iter()
+        .map(|share| {
+            let kd = kd * share;
+            let (bmax, slope) = if ns {
+                ns_linear(kd, conc, y)
+            } else {
+                (bmax_for(kd, conc, y), 0.0)
+            };
+            let sse = conc
+                .iter()
+                .zip(y)
+                .map(|(c, v)| (v - (bmax * c / (kd + c) + slope * c)).powi(2))
+                .sum();
+            TriedKd {
+                kd,
+                bmax,
+                ns: slope,
+                sse,
+            }
+        })
+        .collect();
+    let parameters = if ns { 3.0 } else { 2.0 };
+    Some(FitWork {
+        share: hyper(conc, kd),
+        curve,
+        linear,
+        sse: spread.sse,
+        mean: spread.mean,
+        sst: spread.sst,
+        t: t_ppf(0.975, conc.len() as f64 - parameters),
+        tried,
+        nd: nd_reasons(fit, y),
+    })
 }
 
 /// Least-squares fit of y = Bmax*C/(Kd + C). For any Kd the best Bmax is linear, so the search is
@@ -257,8 +477,9 @@ pub fn one_site_fit(conc: &[f64], y: &[f64]) -> FitResult {
     let bmax = bmax_for(kd, conc, y);
     res.at_bound = at_bound;
     let pred: Vec<f64> = conc.iter().map(|c| bmax * c / (kd + c)).collect();
-    let (sse, r2) = r2_of(y, &pred);
-    res.r2 = r2;
+    let spread = Spread::of(y, &pred);
+    let sse = spread.sse;
+    res.r2 = spread.r2();
     res.bmax = Some(bmax);
     res.kd = Some(kd);
     let mut jtj = [[0.0; 2]; 2];
@@ -302,8 +523,9 @@ pub fn ns_fit(conc: &[f64], y: &[f64]) -> FitResult {
     let (bmax, ns) = ns_linear(kd, conc, y);
     res.at_bound = at_bound;
     let pred: Vec<f64> = conc.iter().map(|c| bmax * c / (kd + c) + ns * c).collect();
-    let (sse, r2) = r2_of(y, &pred);
-    res.r2 = r2;
+    let spread = Spread::of(y, &pred);
+    let sse = spread.sse;
+    res.r2 = spread.r2();
     res.bmax = Some(bmax);
     res.kd = Some(kd);
     res.ns = Some(ns);
