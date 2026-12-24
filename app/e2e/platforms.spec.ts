@@ -54,6 +54,19 @@ test("a proliferation model is fitted to a population and drawn", async ({ page 
   const facts = sheet.getByRole("definition");
   await expect(facts.nth(5)).toHaveText("0.500");
 
+  // The division index opens to the generations it is made of.
+  const math = page.getByRole("dialog", { name: "The math" });
+  await facts.first().getByRole("button").click();
+  await expect(math.getByRole("heading", { level: 2 })).toHaveText(/^Division index, /);
+  const generations = math.getByRole("table", { name: "The generations" });
+  await expect(generations.locator("tbody tr")).toHaveCount(3);
+  const value = await math.locator(".math-steps li").last().locator("strong").textContent();
+  await expect(facts.first()).toHaveText(Number(value).toFixed(3));
+  await generations.getByRole("button", { name: "1", exact: true }).click();
+  await expect(math.getByRole("heading", { level: 2 })).toHaveText(/^Events in generation 1, /);
+  await page.keyboard.press("Escape");
+  await expect(math).toHaveCount(0);
+
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
 });
@@ -84,9 +97,22 @@ test("a kinetics curve is drawn and a dragged range is summarised", async ({ pag
   expect(dt).toBeGreaterThan(5000);
   expect(dt).toBeLessThan(7000);
 
+  // The mean of the range opens to its points, and a point to its events.
+  const math = page.getByRole("dialog", { name: "The math" });
+  await table.locator("tbody tr td").nth(4).getByRole("button").click();
+  await expect(math.getByRole("heading", { level: 2 })).toHaveText(/^Mean Y, /);
+  const points = math.getByRole("table", { name: "The points of the curve in the range" });
+  await points.locator("tbody").getByRole("button").first().click();
+  await expect(math.getByRole("heading", { level: 2 })).toHaveText(/^Median in bin \d+, /);
+  await page.keyboard.press("Escape");
+  await expect(math).toHaveCount(0);
+
   // Percent over a threshold taken from that range as baseline.
   await sheet.getByLabel("Statistic").selectOption("percent_over_threshold");
   await expect(sheet.locator(".cc-facts")).toContainText("Threshold");
+  await sheet.locator(".cc-facts").getByRole("button").last().click();
+  await expect(math.getByRole("heading", { level: 2 })).toHaveText(/^Threshold, /);
+  await page.keyboard.press("Escape");
 
   await sheet.getByRole("button", { name: "Remove range 1" }).click();
   await expect(sheet.getByRole("status")).toContainText("baseline");

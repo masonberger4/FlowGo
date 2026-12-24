@@ -26,7 +26,7 @@
 //! not state.
 
 use crate::Histogram;
-use crate::fit::{levenberg_marquardt, normal_mass};
+use crate::fit::{Searched, levenberg_marquardt, normal_mass, weighted};
 
 /// Which model splits the histogram into phases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -121,6 +121,58 @@ pub struct CellCycle {
     pub curves: Curves,
 }
 
+/// A fitted cell cycle with the working behind its numbers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CycleWork {
+    /// The numbers.
+    pub result: CellCycle,
+    /// Events of all three phases, which the shares are of.
+    pub total: f64,
+    /// The bins the numbers were fitted to: those of `modelled`, or for
+    /// Watson only those outside `edges`.
+    pub fitted: Vec<usize>,
+    /// (count - model)² ÷ count of each bin in `fitted`, where the model is
+    /// the two peaks, with S phase for Dean-Jett-Fox.
+    pub terms: Vec<f64>,
+    /// The sum of `terms`, which the fit makes as small as it can.
+    pub sum: f64,
+    /// Watson fits the bins up to the first value and from the second one.
+    pub edges: Option<(f64, f64)>,
+    /// The bins of the part of the axis that was modelled.
+    pub modelled: Vec<usize>,
+    /// The sum of (count - model)² over `modelled`, S phase included.
+    pub squares: f64,
+    /// Events of G1.
+    pub g1_count: Searched,
+    /// The mean of G1.
+    pub g1_mean: Searched,
+    /// The standard deviation of G1.
+    pub g1_sd: Searched,
+    /// Events of G2.
+    pub g2_count: Searched,
+    /// The mean of G2, or nothing when it is a fixed multiple of G1's.
+    pub g2_mean: Option<Searched>,
+    /// The standard deviation of G2, or nothing when its CV is that of G1.
+    pub g2_sd: Option<Searched>,
+    /// The three numbers of Dean-Jett-Fox's S phase, `c0 + c1 u + c2 u²`
+    /// events for each unit of u, which goes from 0 at the G1 mean to 1 at
+    /// the G2 mean.
+    pub s_numbers: Option<[Searched; 3]>,
+    /// Dean-Jett-Fox's S phase in the slices it is added up from.
+    pub s_slices: Vec<SSlice>,
+}
+
+/// One slice of Dean-Jett-Fox's S phase.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SSlice {
+    /// The middle of the slice, from 0 at the G1 mean to 1 at the G2 mean.
+    pub u: f64,
+    /// `c0 + c1 u + c2 u²`, or 0 where that is negative.
+    pub density: f64,
+    /// Its events.
+    pub events: f64,
+}
+
 /// Why a cell cycle could not be fitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellCycleError {
@@ -181,11 +233,19 @@ impl Components {
             .sum()
     }
 
-    fn s_total(&self) -> f64 {
+    fn s_slices(&self) -> Vec<SSlice> {
         let du = 1.0 / S_STEPS as f64;
         (0..S_STEPS)
-            .map(|k| self.s_density((k as f64 + 0.5) * du) * du)
-            .sum()
+            .map(|k| {
+                let u = (k as f64 + 0.5) * du;
+                let density = self.s_density(u);
+                SSlice {
+                    u,
+                    density,
+                    events: density * du,
+                }
+            })
+            .collect()
     }
 }
 
@@ -217,26 +277,15 @@ impl Layout {
         let mu1 = it.next()?;
         let s1 = it.next()?.exp();
         let a2 = it.next()?.exp();
-        let mu2 = match self.ratio {
-            Some(r) => r * mu1,
-            None => it.next()?,
-        };
-        let s2 = if self.equal_cv {
-            s1 * mu2 / mu1
-        } else {
-            it.next()?.exp()
-        };
+        // The settings give what the vector leaves out.
+        let mu2 = if self.ratio.is_none() { it.next()? } else { mu1 };
+        let s2 = if self.equal_cv { s1 } else { it.next()?.exp() };
         let c = if self.with_s {
             [it.next()?, it.next()?, it.next()?]
         } else {
             [0.0; 3]
         };
-        let ok = [a1, mu1, s1, a2, mu2, s2].iter().all(|x| x.is_finite())
-            && mu1 > 0.0
-            && mu2 > mu1
-            && s1 > 0.0
-            && s2 > 0.0;
-        ok.then_some(Components {
+        self.held(Components {
             a1,
             mu1,
             s1,
@@ -246,10 +295,34 @@ impl Layout {
             c,
         })
     }
+
+    /// The model with what the settings fix put in place, or nothing when it
+    /// is not a valid one.
+    fn held(&self, mut c: Components) -> Option<Components> {
+        if let Some(ratio) = self.ratio {
+            c.mu2 = ratio * c.mu1;
+        }
+        if self.equal_cv {
+            c.s2 = c.s1 * c.mu2 / c.mu1;
+        }
+        let ok = [c.a1, c.mu1, c.s1, c.a2, c.mu2, c.s2]
+            .iter()
+            .all(|x| x.is_finite())
+            && c.mu1 > 0.0
+            && c.mu2 > c.mu1
+            && c.s1 > 0.0
+            && c.s2 > 0.0;
+        ok.then_some(c)
+    }
 }
 
 /// Fits a cell cycle model to a histogram of DNA content.
 pub fn fit(hist: &Histogram, settings: &Settings) -> Result<CellCycle, CellCycleError> {
+    work(hist, settings).map(|work| work.result)
+}
+
+/// Fits a cell cycle model and keeps the working behind its numbers.
+pub fn work(hist: &Histogram, settings: &Settings) -> Result<CycleWork, CellCycleError> {
     let counts = hist.counts();
     if hist.total() <= 0.0 {
         return Err(CellCycleError::NoEvents);
@@ -326,17 +399,18 @@ pub fn fit(hist: &Histogram, settings: &Settings) -> Result<CellCycle, CellCycle
         with_s: settings.model == Model::DeanJettFox,
     };
     // Watson fits the two peaks on their outer edges only.
-    let fitted: Vec<usize> = match settings.model {
-        Model::DeanJettFox => bins.clone(),
-        Model::Watson => bins
-            .iter()
-            .copied()
-            .filter(|&i| {
-                let x = hist.center(i);
-                x <= mu1 + 0.5 * s1 || x >= mu2 - 0.5 * s2
-            })
-            .collect(),
+    let edges = match settings.model {
+        Model::DeanJettFox => None,
+        Model::Watson => Some((mu1 + 0.5 * s1, mu2 - 0.5 * s2)),
     };
+    let fitted: Vec<usize> = bins
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let x = hist.center(i);
+            edges.is_none_or(|(low, high)| x <= low || x >= high)
+        })
+        .collect();
     if fitted.len() < 8 {
         return Err(CellCycleError::FitFailed);
     }
@@ -357,11 +431,7 @@ pub fn fit(hist: &Histogram, settings: &Settings) -> Result<CellCycle, CellCycle
                 return false;
             };
             r.clear();
-            r.extend(
-                fitted
-                    .iter()
-                    .map(|&i| (counts[i] - model_at(&c, i)) / counts[i].max(1.0).sqrt()),
-            );
+            r.extend(fitted.iter().map(|&i| weighted(counts[i], model_at(&c, i))));
             true
         },
         200,
@@ -391,19 +461,22 @@ pub fn fit(hist: &Histogram, settings: &Settings) -> Result<CellCycle, CellCycle
             }
         };
     }
-    let s_count = match settings.model {
-        Model::DeanJettFox => c.s_total(),
+    let s_slices = match settings.model {
+        Model::DeanJettFox => c.s_slices(),
+        Model::Watson => Vec::new(),
+    };
+    let s_count: f64 = match settings.model {
+        Model::DeanJettFox => s_slices.iter().map(|slice| slice.events).sum(),
         Model::Watson => curves.s.iter().sum(),
     };
-    let rmsd = (bins
+    let squares = bins
         .iter()
         .map(|&i| {
             let d = counts[i] - curves.g1[i] - curves.g2[i] - curves.s[i];
             d * d
         })
-        .sum::<f64>()
-        / bins.len() as f64)
-        .sqrt();
+        .sum::<f64>();
+    let rmsd = (squares / bins.len() as f64).sqrt();
 
     let total = c.a1 + c.a2 + s_count;
     if total.is_nan() || total <= 0.0 {
@@ -416,7 +489,22 @@ pub fn fit(hist: &Histogram, settings: &Settings) -> Result<CellCycle, CellCycle
         count,
         percent: 100.0 * count / total,
     };
-    Ok(CellCycle {
+    let terms_of = |c: &Components| -> Vec<f64> {
+        fitted
+            .iter()
+            .map(|&i| weighted(counts[i], model_at(c, i)).powi(2))
+            .collect()
+    };
+    let terms = terms_of(&c);
+    // What the sum becomes when one number moves and the others stay.
+    let searched = |start: f64, value: f64, put: fn(&mut Components, f64)| {
+        Searched::new(start, value, |moved| {
+            let mut other = c;
+            put(&mut other, moved);
+            Some(terms_of(&layout.held(other)?).iter().sum())
+        })
+    };
+    let result = CellCycle {
         model: settings.model,
         g1: peak(c.a1, c.mu1, c.s1),
         g2: peak(c.a2, c.mu2, c.s2),
@@ -426,6 +514,30 @@ pub fn fit(hist: &Histogram, settings: &Settings) -> Result<CellCycle, CellCycle
         rmsd,
         fit_range: (fit_lo, fit_hi),
         curves,
+    };
+    Ok(CycleWork {
+        total,
+        sum: terms.iter().sum(),
+        terms,
+        edges,
+        squares,
+        g1_count: searched(init.a1, c.a1, |c, v| c.a1 = v),
+        g1_mean: searched(init.mu1, c.mu1, |c, v| c.mu1 = v),
+        g1_sd: searched(init.s1, c.s1, |c, v| c.s1 = v),
+        g2_count: searched(init.a2, c.a2, |c, v| c.a2 = v),
+        g2_mean: (layout.ratio.is_none()).then(|| searched(init.mu2, c.mu2, |c, v| c.mu2 = v)),
+        g2_sd: (!layout.equal_cv).then(|| searched(init.s2, c.s2, |c, v| c.s2 = v)),
+        s_numbers: layout.with_s.then(|| {
+            [
+                searched(init.c[0], c.c[0], |c, v| c.c[0] = v),
+                searched(init.c[1], c.c[1], |c, v| c.c[1] = v),
+                searched(init.c[2], c.c[2], |c, v| c.c[2] = v),
+            ]
+        }),
+        s_slices,
+        fitted,
+        modelled: bins,
+        result,
     })
 }
 

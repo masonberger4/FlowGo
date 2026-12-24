@@ -33,7 +33,7 @@
 //!   generation counts add up to about the events on the histogram.
 
 use crate::Histogram;
-use crate::fit::{levenberg_marquardt, normal_mass, solve};
+use crate::fit::{Searched, levenberg_marquardt, normal_mass, solve, weighted};
 
 /// The lowest and highest peak ratio the fit may reach.
 pub const RATIO_RANGE: (f64, f64) = (0.2, 0.8);
@@ -112,37 +112,71 @@ pub struct Indices {
     pub replication_index: Option<f64>,
 }
 
+/// The sums [`Indices`] are made of, over the generations `i` with `N(i)`
+/// events each.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Divisions {
+    /// Cells at the start, `S = Σ N(i) / 2^i`.
+    pub start: f64,
+    /// Those of them that divided, `D`: the same sum without generation 0.
+    pub divided_start: f64,
+    /// Total divisions, `T = Σ i · N(i) / 2^i`.
+    pub divisions: f64,
+    /// All events now.
+    pub total: f64,
+    /// Events now in generation 1 and later.
+    pub divided: f64,
+}
+
+impl Divisions {
+    /// The sums over the events of each generation, generation 0 first.
+    /// `None` when there are no events, or a count is negative or not finite.
+    #[must_use]
+    pub fn of(counts: &[f64]) -> Option<Self> {
+        if counts.iter().any(|c| !c.is_finite() || *c < 0.0) {
+            return None;
+        }
+        let mut sums = Self {
+            start: 0.0,
+            divided_start: 0.0,
+            divisions: 0.0,
+            total: 0.0,
+            divided: 0.0,
+        };
+        let mut weight = 1.0;
+        for (i, &n) in counts.iter().enumerate() {
+            let original = n * weight;
+            sums.start += original;
+            sums.total += n;
+            if i > 0 {
+                sums.divided_start += original;
+                sums.divided += n;
+                sums.divisions += i as f64 * original;
+            }
+            weight *= 0.5;
+        }
+        (sums.start > 0.0).then_some(sums)
+    }
+
+    /// FlowJo's statistics from the sums.
+    #[must_use]
+    pub fn indices(&self) -> Indices {
+        let responders = (self.divided_start > 0.0).then_some(self.divided_start);
+        Indices {
+            division_index: self.divisions / self.start,
+            proliferation_index: responders.map(|d| self.divisions / d),
+            percent_divided: 100.0 * self.divided_start / self.start,
+            expansion_index: self.total / self.start,
+            replication_index: responders.map(|d| self.divided / d),
+        }
+    }
+}
+
 /// FlowJo's proliferation statistics from the events of each generation,
 /// generation 0 first. `None` when there are no events, or a count is
 /// negative or not finite.
 pub fn indices(counts: &[f64]) -> Option<Indices> {
-    if counts.iter().any(|c| !c.is_finite() || *c < 0.0) {
-        return None;
-    }
-    let (mut start, mut divided_start, mut divisions, mut total, mut divided) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    let mut weight = 1.0;
-    for (i, &n) in counts.iter().enumerate() {
-        let original = n * weight;
-        start += original;
-        total += n;
-        if i > 0 {
-            divided_start += original;
-            divided += n;
-            divisions += i as f64 * original;
-        }
-        weight *= 0.5;
-    }
-    if start <= 0.0 {
-        return None;
-    }
-    let responders = (divided_start > 0.0).then_some(divided_start);
-    Some(Indices {
-        division_index: divisions / start,
-        proliferation_index: responders.map(|d| divisions / d),
-        percent_divided: 100.0 * divided_start / start,
-        expansion_index: total / start,
-        replication_index: responders.map(|d| divided / d),
-    })
+    Divisions::of(counts).map(|sums| sums.indices())
 }
 
 /// A fitted proliferation model.
@@ -165,6 +199,42 @@ pub struct Proliferation {
     /// Each generation's expected events in each bin of the histogram, to
     /// draw over it; one curve per generation, generation 0 first.
     pub curves: Vec<Vec<f64>>,
+}
+
+/// A fitted proliferation model with the working behind its numbers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProliferationWork {
+    /// The numbers.
+    pub result: Proliferation,
+    /// The sums behind the statistics.
+    pub divisions: Divisions,
+    /// (count - model)² ÷ count of each bin.
+    pub terms: Vec<f64>,
+    /// The sum of `terms`, which the fit makes as small as it can.
+    pub sum: f64,
+    /// The sum of (count - model)² over the bins.
+    pub squares: f64,
+    /// Generation 0's peak in fluorescence, or nothing when it is fixed.
+    pub generation0: Option<Searched>,
+    /// The peak ratio, or nothing when it is fixed.
+    pub ratio: Option<Searched>,
+    /// The CV of every peak, or nothing when it is fixed.
+    pub cv: Option<Searched>,
+    /// Each generation's peak, generation 0 first.
+    pub peaks: Vec<PeakWork>,
+}
+
+/// The events of one generation's peak.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PeakWork {
+    /// Events of the whole peak, on the histogram or not.
+    pub events: f64,
+    /// The part of the peak that is on the histogram, 0 to 1.
+    pub inside: f64,
+    /// The fit's sum with 1% fewer events in this peak.
+    pub lower: f64,
+    /// The fit's sum with 1% more.
+    pub higher: f64,
 }
 
 /// Why a proliferation model could not be fitted.
@@ -377,6 +447,11 @@ fn starting_peak(hist: &Histogram) -> Option<(f64, f64)> {
 
 /// Fits FlowJo's proliferation model to a histogram of log10 fluorescence.
 pub fn fit(hist: &Histogram, settings: &Settings) -> Result<Proliferation, ProliferationError> {
+    work(hist, settings).map(|work| work.result)
+}
+
+/// Fits the model and keeps the working behind its numbers.
+pub fn work(hist: &Histogram, settings: &Settings) -> Result<ProliferationWork, ProliferationError> {
     if hist.total() <= 0.0 {
         return Err(ProliferationError::NoEvents);
     }
@@ -411,16 +486,19 @@ pub fn fit(hist: &Histogram, settings: &Settings) -> Result<Proliferation, Proli
     };
     let counts = hist.counts();
     let (lo, hi) = (hist.lo(), hist.hi());
+    let distances = |a: &[f64], b: &[Vec<f64>], r: &mut Vec<f64>| {
+        r.clear();
+        r.extend(counts.iter().enumerate().map(|(bin, &y)| {
+            let m: f64 = (0..peaks).map(|g| a[g] * b[g][bin]).sum();
+            weighted(y, m)
+        }));
+    };
     let residuals = |full: [f64; 3], r: &mut Vec<f64>| -> bool {
         let b = basis(hist, full[0], full[1], full[2], peaks);
         let Some(a) = amplitudes(counts, &b) else {
             return false;
         };
-        r.clear();
-        r.extend(counts.iter().enumerate().map(|(bin, &y)| {
-            let m: f64 = (0..peaks).map(|g| a[g] * b[g][bin]).sum();
-            (y - m) / y.max(1.0).sqrt()
-        }));
+        distances(&a, &b, r);
         true
     };
 
@@ -445,7 +523,7 @@ pub fn fit(hist: &Histogram, settings: &Settings) -> Result<Proliferation, Proli
         .collect();
     let gen_counts: Vec<f64> = curves.iter().map(|c| c.iter().sum()).collect();
     let all: f64 = gen_counts.iter().sum();
-    let indices = indices(&gen_counts).ok_or(ProliferationError::FitFailed)?;
+    let divisions = Divisions::of(&gen_counts).ok_or(ProliferationError::FitFailed)?;
     let step = ratio.log10();
     let generations = gen_counts
         .iter()
@@ -461,25 +539,69 @@ pub fn fit(hist: &Histogram, settings: &Settings) -> Result<Proliferation, Proli
             }
         })
         .collect();
-    let rmsd = (counts
+    let squares = counts
         .iter()
         .enumerate()
         .map(|(bin, &y)| {
             let d = y - curves.iter().map(|c| c[bin]).sum::<f64>();
             d * d
         })
-        .sum::<f64>()
-        / counts.len() as f64)
-        .sqrt();
+        .sum::<f64>();
+    let rmsd = (squares / counts.len() as f64).sqrt();
 
-    Ok(Proliferation {
+    // What the sum becomes when one number moves and the others stay.
+    let mut r = Vec::with_capacity(counts.len());
+    distances(&a, &b, &mut r);
+    let terms: Vec<f64> = r.iter().map(|d| d * d).collect();
+    let sum_of = |a: &[f64], b: &[Vec<f64>]| -> f64 {
+        let mut r = Vec::with_capacity(counts.len());
+        distances(a, b, &mut r);
+        r.iter().map(|d| d * d).sum()
+    };
+    let sum_at = |full: [f64; 3]| Some(sum_of(&a, &basis(hist, full[0], full[1], full[2], peaks)));
+    let peak_work = (0..peaks)
+        .map(|g| {
+            let moved = |factor: f64| {
+                let mut other = a.clone();
+                other[g] *= factor;
+                sum_of(&other, &b)
+            };
+            PeakWork {
+                events: a[g],
+                inside: b[g].iter().sum(),
+                lower: moved(0.99),
+                higher: moved(1.01),
+            }
+        })
+        .collect();
+    let free = |k: usize| layout.fixed[k].is_none();
+    let generation0 = free(0).then(|| {
+        Searched::new(10f64.powf(g0_start), 10f64.powf(g0), |moved| {
+            sum_at([moved.log10(), ratio, cv])
+        })
+    });
+    let ratio_found = free(1).then(|| Searched::new(ratio_start, ratio, |moved| sum_at([g0, moved, cv])));
+    let cv_found = free(2).then(|| Searched::new(cv_start, cv, |moved| sum_at([g0, ratio, moved])));
+
+    let result = Proliferation {
         generations,
         ratio,
         cv,
         sd: sd_of_cv(cv),
-        indices,
+        indices: divisions.indices(),
         rmsd,
         curves,
+    };
+    Ok(ProliferationWork {
+        result,
+        divisions,
+        sum: terms.iter().sum(),
+        terms,
+        squares,
+        generation0,
+        ratio: ratio_found,
+        cv: cv_found,
+        peaks: peak_work,
     })
 }
 

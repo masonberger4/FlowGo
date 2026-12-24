@@ -57,6 +57,22 @@ test("a cell cycle is fitted to a population and drawn", async ({ page }) => {
   await sheet.getByRole("checkbox", { name: /G2 = G1/ }).check();
   await expect(sheet.locator(".cc-facts dd").first()).toHaveText("2.000");
 
+  // A number opens its math, with the same value, and an input opens its own.
+  const math = page.getByRole("dialog", { name: "The math" });
+  const share = table.locator("tbody tr").first().getByRole("button").first();
+  const shown = Number(await share.textContent());
+  await share.click();
+  await expect(math.getByRole("heading", { level: 2 })).toHaveText(/^Percent in G0\/G1, /);
+  await expect(math).toContainText("Dean-Jett-Fox");
+  const last = math.locator(".math-steps li").last().locator("strong");
+  expect(Number(await last.textContent())).toBeCloseTo(shown, 1);
+  await math.locator(".math-inputs").getByRole("button").first().click();
+  await expect(math.getByRole("heading", { level: 2 })).toHaveText(/^Events in G0\/G1, /);
+  await expect(math.getByRole("table", { name: "The numbers of the model" }).locator("tbody tr")).toHaveCount(9);
+  await page.keyboard.press("Escape");
+  await expect(math).toHaveCount(0);
+  await expect(sheet).toBeVisible();
+
   // The close button is in the top right corner of the window.
   const corner = await page.locator(".fj-sheet").boundingBox();
   const close = await page.locator(".fj-head").getByRole("button", { name: "Close" }).boundingBox();

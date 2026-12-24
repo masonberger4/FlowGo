@@ -13,6 +13,10 @@
 //!
 //! The histogram platforms work on a [`Histogram`] of binned counts and never on events,
 //! so a fit takes the same memory for a thousand events or a hundred million.
+//! Each platform also gives the working behind its numbers, from the code that
+//! gives the numbers: [`cell_cycle::work`], [`proliferation::work`], and
+//! [`kinetics::Curve::range_work`] with its neighbours.
+//!
 //! Nothing here panics on bad input: an empty or flat histogram is an error.
 
 pub mod cell_cycle;
@@ -21,4 +25,5 @@ mod histogram;
 pub mod kinetics;
 pub mod proliferation;
 
+pub use fit::Searched;
 pub use histogram::Histogram;

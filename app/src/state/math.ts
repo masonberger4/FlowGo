@@ -8,7 +8,17 @@ import type { Store } from "./store";
 
 /** The command that shows the math of one number. */
 export interface MathRequest {
-  command: "math.stat" | "math.heatmap" | "math.table" | "math.event" | "math.gate" | "math.qfacs" | "math.legendplex";
+  command:
+    | "math.stat"
+    | "math.heatmap"
+    | "math.table"
+    | "math.event"
+    | "math.gate"
+    | "math.qfacs"
+    | "math.legendplex"
+    | "math.cellcycle"
+    | "math.proliferation"
+    | "math.kinetics";
   args: Record<string, unknown>;
 }
 
@@ -32,6 +42,11 @@ export interface MathReply {
   notes: string[];
   /** The event the number is of. The same command with another `event` gives that one's math. */
   event: { number: number; of: number; previous: number | null; next: number | null } | null;
+}
+
+/** The math of the count of the population a platform window analyses. */
+export function eventsMath(analysis: Record<string, unknown>): MathRequest {
+  return { command: "math.stat", args: { sample: analysis.sample, population: analysis.population, stat: "count" } };
 }
 
 /** One number the window has gone to. */

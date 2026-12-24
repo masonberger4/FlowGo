@@ -59,6 +59,8 @@ export interface CellCycleState extends CellCycleSettings {
   populationName: string;
   parameters: ScaleRow[];
   result: CellCycleResult | null;
+  /** The arguments `result` answers, for the math behind its numbers. */
+  analysis: Record<string, unknown>;
   loading: boolean;
   problem: string | null;
 }
@@ -77,6 +79,7 @@ const START: CellCycleState = {
   max: null,
   bins: 512,
   result: null,
+  analysis: {},
   loading: false,
   problem: null,
 };
@@ -188,7 +191,7 @@ export class CellCycleStore {
     try {
       const result = await this.main.host.call<CellCycleResult>("platforms.cellcycle", args);
       if (asked !== this.asked) return;
-      this.set({ result, loading: false });
+      this.set({ result, analysis: args, loading: false });
     } catch (error) {
       if (asked !== this.asked) return;
       this.set({ result: null, loading: false, problem: errorMessage(error) });

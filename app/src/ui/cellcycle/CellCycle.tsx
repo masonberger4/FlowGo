@@ -4,11 +4,14 @@ import {
   cellCycleStore,
   useCellCycleState,
   type CellCycleModel,
+  type CellCyclePeak,
   type CellCycleResult,
 } from "../../state/cellCycle";
+import { eventsMath, type MathRequest } from "../../state/math";
 import { useAppState, useStore } from "../../state/store";
 import { CloseIcon } from "../icons";
 import { useEscape } from "../keys";
+import { MathNumber } from "../math/MathNumber";
 
 const number = (value: number, digits = 0) =>
   value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -106,11 +109,12 @@ function CellCycleChart({ result }: { result: CellCycleResult }) {
   return <canvas ref={canvas} className="cc-chart" role="img" aria-label="DNA histogram with the fitted phases" />;
 }
 
-function Results({ result }: { result: CellCycleResult }) {
-  const rows: [string, string, string, string][] = [
-    ["G0/G1", number(result.g1.percent, 1), number(result.g1.mean), number(result.g1.cv, 2)],
-    ["S", number(result.s_percent, 1), "", ""],
-    ["G2/M", number(result.g2.percent, 1), number(result.g2.mean), number(result.g2.cv, 2)],
+function Results({ result, analysis }: { result: CellCycleResult; analysis: Record<string, unknown> }) {
+  const math = (of: string): MathRequest => ({ command: "math.cellcycle", args: { ...analysis, number: of } });
+  const rows: { phase: string; id: string; percent: number; peak: CellCyclePeak | null }[] = [
+    { phase: "G0/G1", id: "g1", percent: result.g1.percent, peak: result.g1 },
+    { phase: "S", id: "s", percent: result.s_percent, peak: null },
+    { phase: "G2/M", id: "g2", percent: result.g2.percent, peak: result.g2 },
   ];
   return (
     <div className="cc-results">
@@ -124,15 +128,17 @@ function Results({ result }: { result: CellCycleResult }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map(([phase, percent, mean, cv]) => (
+          {rows.map(({ phase, id, percent, peak }) => (
             <tr key={phase} data-phase={phase}>
               <th>
-                <span className={`cc-swatch cc-${phase === "S" ? "s" : phase === "G0/G1" ? "g1" : "g2"}`} />
+                <span className={`cc-swatch cc-${id}`} />
                 {phase}
               </th>
-              <td>{percent}</td>
-              <td>{mean}</td>
-              <td>{cv}</td>
+              <td>
+                <MathNumber request={math(`${id}_percent`)}>{number(percent, 1)}</MathNumber>
+              </td>
+              <td>{peak && <MathNumber request={math(`${id}_mean`)}>{number(peak.mean)}</MathNumber>}</td>
+              <td>{peak && <MathNumber request={math(`${id}_cv`)}>{number(peak.cv, 2)}</MathNumber>}</td>
             </tr>
           ))}
         </tbody>
@@ -140,19 +146,27 @@ function Results({ result }: { result: CellCycleResult }) {
       <dl className="cc-facts">
         <div>
           <dt>G2/G1</dt>
-          <dd>{number(result.g2_g1_ratio, 3)}</dd>
+          <dd>
+            <MathNumber request={math("ratio")}>{number(result.g2_g1_ratio, 3)}</MathNumber>
+          </dd>
         </div>
         <div>
           <dt>RMSD</dt>
-          <dd>{number(result.rmsd, 2)}</dd>
+          <dd>
+            <MathNumber request={math("rmsd")}>{number(result.rmsd, 2)}</MathNumber>
+          </dd>
         </div>
         <div>
           <dt>Events</dt>
-          <dd>{number(result.events)}</dd>
+          <dd>
+            <MathNumber request={eventsMath(analysis)}>{number(result.events)}</MathNumber>
+          </dd>
         </div>
         <div>
           <dt>On scale</dt>
-          <dd>{number(result.on_scale)}</dd>
+          <dd>
+            <MathNumber request={math("on_scale")}>{number(result.on_scale)}</MathNumber>
+          </dd>
         </div>
       </dl>
     </div>
@@ -265,7 +279,7 @@ export function CellCycle() {
           ) : result ? (
             <>
               <CellCycleChart result={result} />
-              <Results result={result} />
+              <Results result={result} analysis={state.analysis} />
             </>
           ) : (
             <p className="cc-empty">
