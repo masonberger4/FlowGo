@@ -499,7 +499,24 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
                 let light = quality.unexplained.as_ref().map(|light| {
                     json!({ "samples": light.samples.len(), "of": light.looked_at, "detectors": light.detectors })
                 });
-                doubtful += usize::from(quality.grade != "good" || light.is_some());
+                // Which samples matters here: the others are not touched.
+                let low = quality.reads_low.as_ref().and_then(|low| {
+                    let here: Vec<Value> = low
+                        .samples
+                        .iter()
+                        .filter(|low| ids.contains(&low.sample))
+                        .map(|low| json!(low))
+                        .collect();
+                    (!here.is_empty()).then(|| {
+                        json!({
+                            "count": here.len(),
+                            "samples": shortened(here, 1_500),
+                            "detectors": low.detectors,
+                            "stains_too_low": low.stains,
+                        })
+                    })
+                });
+                doubtful += usize::from(quality.grade != "good" || light.is_some() || low.is_some());
                 reply["grade"] = json!(quality.grade);
                 reply["stains"] = quality
                     .stains
@@ -507,6 +524,7 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
                     .map(|stain| json!({ "stain": stain.stain, "grade": stain.grade, "reasons": stain.reasons }))
                     .collect();
                 reply["light_no_row_explains"] = json!(light);
+                reply["detectors_below_zero"] = json!(low);
                 reply["checked_for_unexplained_light"] = json!(quality.samples_checked.is_some());
             }
             None => {

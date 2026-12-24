@@ -442,6 +442,13 @@ fn summary(preview: &Preview) -> Value {
                 "detectors": found.detectors,
                 "share_of_light": found.share,
             })),
+            "detectors_below_zero": preview.quality.as_ref().and_then(|quality| quality.reads_low.as_ref()).map(|found| json!({
+                "samples_with_it": found.samples.len(),
+                "of": found.looked_at,
+                "samples": shortened(found.samples.iter().map(|sample| json!(sample)).collect(), 2_000),
+                "detectors": found.detectors,
+                "stains_too_low": found.stains,
+            })),
             "unstained_events_checked": preview.quality.as_ref().and_then(|quality| quality.unstained_events),
             "controls": preview.controls.len(),
             "stains": count("stain"),

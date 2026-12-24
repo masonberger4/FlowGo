@@ -9,7 +9,7 @@
 - So at least 3 samples and a quarter of those looked at must agree (cosine 0.97). A dye in fewer wells than that is not reported.
 
 ## What is set aside (choices, FlowGo's own)
-- Leftovers whose strongest detector reads *low*. On two plates with very bright wells the detectors where the stain peaks fell below zero in dim cells (seen in the raw values, so not from unmixing), in 33% and 56% of the wells alike. That is light missing, not light added. Its cause is not known; an undershoot after a bright event is a guess.
+- Leftovers whose strongest detector reads *low*. That is light missing, not light added, and has a warning of its own: below-zero.md.
 - Noise of a bright stain: it grows with the stain, goes both ways, and is small beside it. Hence the limits on `min_light` (0.03) and `one_sided` (1.25). A made-up plate found this, not the private set. `one_sided` compares how far events lie, summed, and not how many there are: counted, it hid the main stain itself on a plate where many dim cells read low.
 
 ## Checked
@@ -21,4 +21,4 @@
 - A dye whose colour is close to the glow can leave its strongest mark as a detector that reads low, and is then missed (seen on a made-up plate with six detectors).
 - The detector named is where most is *left*, not where the dye peaks.
 - Cells of a kind the unstained controls lack give the same warning; the sentence says so.
-- Not built: a warning about detectors that read low, a guess at the dye's name, a look at samples given a stored matrix later.
+- Not built: a guess at the dye's name, a look at samples given a stored matrix later.

@@ -21,3 +21,4 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `dim-stain.md`: a live/dead dye or other dim stain every cell carries
 - `dyed-controls.md`: stain controls that also carry the dye, agreement beyond the glow, two stains of one colour
 - `unexplained-light.md`: the check of a plate's samples for light no row explains, such as a dye without a control
+- `below-zero.md`: the check for cells that read below zero in the raw data, which makes stain values negative

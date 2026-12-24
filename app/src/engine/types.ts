@@ -542,6 +542,13 @@ export interface CompQuality {
   samples_checked?: number;
   /** That light, when enough of them carry the same: a dye without a control, say. */
   unexplained?: { samples: number[]; looked_at: number; detectors: string[]; share: number };
+  /** The samples in which part of the cells (`share`) read below zero in the file, the largest share first, and the stains that come out too low there. */
+  reads_low?: {
+    samples: { sample: number; detector: string; share: number }[];
+    looked_at: number;
+    detectors: string[];
+    stains: string[];
+  };
 }
 
 /** What a matrix was made from. */

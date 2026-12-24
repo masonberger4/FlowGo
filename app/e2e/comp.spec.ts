@@ -9,6 +9,7 @@ const scratch = process.env.FLOWGO_E2E_DIR ?? "";
 const data = join(scratch, "comp-data");
 const plates = join(scratch, "comp-plates");
 const hidden = join(scratch, "comp-hidden");
+const low = join(scratch, "comp-low");
 const workspace = join(scratch, "Compensation test.flowgo");
 
 const NAMES = ["FSC-A", "SSC-A", "B1-A", "B2-A", "B3-A", "B4-A", "B5-A", "B6-A", "Time"];
@@ -37,9 +38,15 @@ function random(seed: number): { unit: () => number; normal: () => number } {
 
 /**
  * Writes a little-endian FCS 3.1 file of 32-bit floats: cells of which 40% carry each of `stains`, from the
- * well of a plate when one is given.
+ * well of a plate when one is given. With `lost`, every fourth event reads that much less in B1-A.
  */
-function writeControl(path: string, seed: number, stains: number[], place?: { plate: string; well: string }): void {
+function writeControl(
+  path: string,
+  seed: number,
+  stains: number[],
+  place?: { plate: string; well: string },
+  lost = 0,
+): void {
   const { unit, normal } = random(seed);
   const values = new Float32Array(EVENTS * NAMES.length);
   for (let event = 0; event < EVENTS; event++) {
@@ -58,6 +65,7 @@ function writeControl(path: string, seed: number, stains: number[], place?: { pl
       });
       values[row + 2 + detector] = clean + (10 + 0.02 * clean) * normal();
     }
+    if (event % 4 === 0) values[row + 2] = (values[row + 2] ?? 0) - lost;
     values[row + 8] = event;
   }
   const dataLength = values.byteLength;
@@ -122,6 +130,11 @@ test.beforeAll(() => {
   writeControl(join(hidden, "FITC.fcs"), 40, [0]);
   writeControl(join(hidden, "Unstained.fcs"), 41, []);
   [1, 2, 3].forEach((at) => writeControl(join(hidden, `Tube ${at}.fcs`), 41 + at, [0, 2]));
+  // One tube in which part of the cells read below zero.
+  mkdirSync(low, { recursive: true });
+  writeControl(join(low, "FITC.fcs"), 50, [0]);
+  writeControl(join(low, "Unstained.fcs"), 51, []);
+  [0, 400].forEach((lost, at) => writeControl(join(low, `Tube ${at + 1}.fcs`), 52 + at, [], undefined, lost));
   // Two plates of one layout whose names say nothing about the controls.
   mkdirSync(plates, { recursive: true });
   ["P1", "P2"].forEach((plate, at) => {
@@ -362,4 +375,24 @@ test("says when the samples carry light that no row explains", async ({ page }) 
   await expect(said).toBeVisible();
   await savedRows(page).first().click();
   await expect(page.locator(".comp-banner", { hasText: "3 of 4 samples carried light that no row explains" })).toBeVisible();
+});
+
+test("names the samples in which cells read below zero", async ({ page }) => {
+  await newWorkspace(page, join(scratch, "Below zero.flowgo"), low, 4);
+  await openScreen(page);
+  await page.getByLabel("Take controls from").selectOption("names");
+  await expect(page.locator(".comp-control")).toHaveCount(2);
+  await page.getByRole("radio", { name: "Spectral unmixing" }).click();
+  await page.getByRole("button", { name: "Build and apply" }).click();
+  await expect(page.getByRole("heading", { name: "Unmixing matrix, saved" })).toBeVisible();
+  const list = page.locator(".comp-low");
+  await expect(page.locator(".comp-banner", { hasText: "part of the cells read below zero in B1-A" })).toHaveCount(1);
+  await list.locator("summary").click();
+  await expect(list.locator("li")).toHaveText([/^Tube 2\.fcs: 2\d(\.\d)?% of its cells in B1-A$/]);
+  // And kept with the matrix.
+  await savedRows(page).first().click();
+  await expect(page.locator(".comp-banner", { hasText: "part of the cells read below zero in B1-A" })).toContainText(
+    "FITC can come out too low",
+  );
+  await expect(list.locator("summary")).toHaveText("Samples with cells below zero (1)");
 });
