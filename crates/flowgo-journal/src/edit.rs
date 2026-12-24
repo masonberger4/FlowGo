@@ -94,6 +94,12 @@ impl<'a> Edit<'a> {
         }
     }
 
+    /// The database, for tables beside the objects. The objects themselves
+    /// change only through this edit.
+    pub(crate) fn conn(&self) -> &'a Connection {
+        self.conn
+    }
+
     /// The value of an object, or `None` when there is no such object.
     ///
     /// # Errors

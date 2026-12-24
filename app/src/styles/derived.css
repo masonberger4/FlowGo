@@ -165,3 +165,52 @@
 .derived-form label.keywords-scope input {
   width: auto;
 }
+
+/* The versions dialog (src/ui/Versions.tsx) shares the same sheet. */
+
+.versions-sheet {
+  width: min(680px, 100%);
+  height: min(520px, 100%);
+}
+
+.versions-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 14px 20px 18px;
+}
+
+.versions-form {
+  display: flex;
+  gap: 8px;
+}
+
+.versions-form input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.versions-list {
+  min-height: 0;
+  overflow: auto;
+}
+
+.versions-name {
+  word-break: break-word;
+}
+
+.versions-when {
+  white-space: nowrap;
+}
+
+.versions-note {
+  color: var(--text-soft);
+}

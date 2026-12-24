@@ -897,19 +897,21 @@ where
     open.file.set_job(JOB.with(|slot| slot.borrow().clone()));
     let result = call(&mut open.file);
     open.file.set_job(None);
-    match result {
-        Ok(Some(step)) => {
-            open.follow(&step)?;
-            Ok(Some(step))
-        }
-        Ok(None) => Ok(None),
-        Err(error @ JournalError::ChangedElsewhere { .. }) => {
-            open.file.refresh()?;
-            open.reload()?;
-            Err(error.into())
-        }
-        Err(error) => Err(error.into()),
+    let step = seen(open, result)?;
+    if let Some(step) = &step {
+        open.follow(step)?;
     }
+    Ok(step)
+}
+
+/// Passes on what a journal call gave. When the file was changed through
+/// another handle, the engine's copy is loaded again first.
+pub(crate) fn seen<T>(open: &mut Open, result: Result<T, JournalError>) -> Result<T, AppError> {
+    if let Err(JournalError::ChangedElsewhere { .. }) = &result {
+        open.file.refresh()?;
+        open.reload()?;
+    }
+    Ok(result?)
 }
 
 pub(crate) fn report(open: &Open, step: Option<Step>) -> Result<StepReport, AppError> {

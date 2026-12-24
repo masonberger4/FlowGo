@@ -81,6 +81,7 @@ mod session;
 pub mod tables;
 mod template_layouts;
 pub mod templates;
+pub mod versions;
 
 pub use api::{Reply, dispatch};
 pub use error::AppError;

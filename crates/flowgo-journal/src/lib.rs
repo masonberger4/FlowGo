@@ -25,6 +25,11 @@
 //!   cannot go wrong in a way the command's author did not foresee. The undo
 //!   history is in the file and is still there after the app is reopened.
 //!
+//! The undo history has an end, so a state worth keeping can be saved as a
+//! named version: [`WorkspaceFile::save_version`] and
+//! [`WorkspaceFile::go_back_to`]. [`WorkspaceFile::copy_to`] writes the whole
+//! workspace to a second file while it is open.
+//!
 //! # Adding an edit
 //!
 //! Implement [`Command`] for a type that holds the edit's arguments, and in
@@ -49,7 +54,9 @@
 mod edit;
 mod error;
 mod file;
+mod versions;
 
 pub use edit::{Command, Edit, Effect};
 pub use error::{CommandError, JournalError};
 pub use file::{Changed, Durability, Entry, Job, Options, Step, WorkspaceFile};
+pub use versions::{Version, WentBack};

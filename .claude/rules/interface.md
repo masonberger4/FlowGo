@@ -10,6 +10,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 
 - `app-shell.md`: the Tauri shell and the engine commands
 - `app-menus.md`: menus
+- `workspace-versions.md`: named versions and "Save a copy…"
 - `app-axis-picker.md`: parameter list, scale editor button and panel widths
 - `app-multi-plots.md`: several plots at once
 - `app-compare.md`: a control in grey behind the plot
