@@ -965,6 +965,7 @@ dependencies = [
 name = "flowgo-app"
 version = "0.1.0"
 dependencies = [
+ "calamine",
  "flowgo-analysis",
  "flowgo-cache",
  "flowgo-cluster",

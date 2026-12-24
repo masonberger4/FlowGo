@@ -63,6 +63,7 @@
 //! | `plot.picture` | [`PictureArgs`](crate::picture::PictureArgs) | [`Frame`] holding a PNG |
 //! | `stats.compute` | [`StatArgs`](crate::analysis::StatArgs) | [`StatReply`](crate::analysis::StatReply) |
 //! | `math.stat` | [`StatMathArgs`](crate::math::StatMathArgs) | [`Math`](crate::math::Math): the math behind one statistic |
+//! | `math.heatmap` | [`HeatmapMathArgs`](crate::plate::HeatmapMathArgs) | [`Math`](crate::math::Math): the math behind one sample's number in a `plate.heatmap` reply |
 //! | `math.table` | [`TableMathArgs`](crate::math::TableMathArgs) | [`Math`](crate::math::Math): the math behind one cell of a table |
 //! | `math.event` | [`EventMathArgs`](crate::math::EventMathArgs) | [`Math`](crate::math::Math): the math behind one event's compensated, unmixed or derived value |
 //! | `math.qfacs` | [`QfacsMathArgs`](crate::math_qfacs::QfacsMathArgs) | [`Math`](crate::math::Math): the math behind one number of the last qFACS run |
@@ -245,6 +246,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "plot.picture" => Ok(Reply::Frame(session.plot_picture(&args(arguments)?)?)),
         "stats.compute" => json(session.statistics(&args(arguments)?)?),
         "math.stat" => json(session.statistic_math(&args(arguments)?)?),
+        "math.heatmap" => json(session.heatmap_math(&args(arguments)?)?),
         "math.table" => json(session.table_math(&args(arguments)?)?),
         "math.event" => json(session.event_math(&args(arguments)?)?),
         "math.qfacs" => json(session.qfacs_math(&args(arguments)?)?),

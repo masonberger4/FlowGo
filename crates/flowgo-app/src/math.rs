@@ -14,7 +14,8 @@
 //! that shows its math ([`Open`]).
 
 use flowgo_gate::{ChannelMean, Moments, PopulationId, Ranked, StatWork, Statistic, Work};
-use flowgo_table::{NumberStyle, Value, explain_summary, formula, written};
+use flowgo_table::formula::{self, FormulaWork};
+use flowgo_table::{NumberStyle, Value, explain_summary, written};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -126,6 +127,24 @@ pub struct StatMathArgs {
     /// The statistic, as `stats.compute` takes it.
     #[serde(flatten)]
     pub request: StatSpec,
+    /// The plot the sample lies behind as a control. The events are then
+    /// counted in the gates of the sample in front, on the plot's scales,
+    /// and the statistic's population is one of that sample's.
+    #[serde(default)]
+    pub front: Option<Front>,
+}
+
+/// A plot with a control behind it, as `plot.frame` was asked for it.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Front {
+    /// The sample in front.
+    pub sample: u64,
+    /// The position of its parameter on the horizontal axis.
+    pub x: usize,
+    /// The position of its parameter on the vertical axis. Nothing for a
+    /// histogram.
+    #[serde(default)]
+    pub y: Option<usize>,
 }
 
 /// The arguments of `math.table`: one cell of a table's preview.
@@ -312,6 +331,8 @@ struct Writer<'a> {
     /// Events whose own math can be opened: a value and an event that has
     /// it. Only for a compensated, unmixed or derived parameter.
     examples: Vec<(f64, u64)>,
+    /// The plot in front, when the sample is counted as its control.
+    front: Option<&'a Front>,
     math: Math,
 }
 
@@ -324,14 +345,18 @@ impl Writer<'_> {
     /// Another statistic of this sample, to open from an input.
     fn other(&self, population: Option<u64>, stat: &str) -> Open {
         let of_parameter = !matches!(stat, "count");
+        let mut args = json!({
+            "sample": self.sample.id,
+            "population": population,
+            "stat": stat,
+            "parameter": self.request.parameter.filter(|_| of_parameter),
+        });
+        if let Some(front) = self.front {
+            args["front"] = json!(front);
+        }
         Open {
             command: "math.stat",
-            args: json!({
-                "sample": self.sample.id,
-                "population": population,
-                "stat": stat,
-                "parameter": self.request.parameter.filter(|_| of_parameter),
-            }),
+            args,
         }
     }
 
@@ -728,17 +753,42 @@ impl Writer<'_> {
 impl Session {
     /// The math behind one statistic of a sample.
     pub fn statistic_math(&self, arguments: &StatMathArgs) -> Result<Math, AppError> {
-        let sample = self.sampled(arguments.sample)?;
-        let (request, work) = self.statistic_work(&sample, &arguments.request)?;
-        let parameter = arguments
-            .request
-            .parameter
-            .map(|position| called(&sample, position));
+        let Some(front) = &arguments.front else {
+            let sample = self.sampled(arguments.sample)?;
+            return self.math_of(&sample, &arguments.request, None, true);
+        };
+        let ahead = self.sampled(front.sample)?;
+        let (behind, _, _) = self.behind(&ahead, arguments.sample, front.x, front.y)?;
+        let mut math = self.math_of(&behind, &arguments.request, Some(front), false)?;
+        math.notes.push(format!(
+            "{} is counted in the gates of {}, as drawn on the plot. Its own gates may differ.",
+            behind.record.name, ahead.record.name
+        ));
+        Ok(math)
+    }
+
+    /// The math behind one statistic of `sample`. With `examples`, a value
+    /// calculated from the detectors opens to the math of an event that has
+    /// it, which takes a search for the event.
+    pub(crate) fn math_of(
+        &self,
+        sample: &Sampled,
+        spec: &StatSpec,
+        front: Option<&Front>,
+        examples: bool,
+    ) -> Result<Math, AppError> {
+        let (request, work) = self.statistic_work(sample, spec)?;
+        let parameter = spec.parameter.map(|position| called(sample, position));
         let mut writer = Writer {
-            sample: &sample,
-            request: &arguments.request,
+            sample,
+            request: spec,
             parameter: parameter.clone().unwrap_or_default(),
-            examples: self.example_events(&sample, &arguments.request, &work)?,
+            examples: if examples {
+                self.example_events(sample, spec, &work)?
+            } else {
+                Vec::new()
+            },
+            front,
             math: Math::default(),
         };
         let name = statistic_name(request.statistic);
@@ -747,7 +797,7 @@ impl Session {
             (None, Statistic::FreqOf(id)) => format!("{name} {}", writer.population(Some(id))),
             (None, _) => name,
         };
-        writer.math.place = place(&sample, request.population);
+        writer.math.place = place(sample, request.population);
         writer.write(&work, request.statistic);
         Ok(writer.math)
     }
@@ -760,6 +810,7 @@ impl Session {
             path: None,
             summary_rows: None,
             layout: None,
+            math: false,
         };
         let (table, samples) = self.preview_rows(&run)?;
         let column = table
@@ -806,7 +857,7 @@ impl Session {
             .request(&sampled)
             .map_err(AppError::invalid)?
             .ok_or_else(|| AppError::invalid("That column holds no statistic."))?;
-        let mut math = self.statistic_math(&StatMathArgs { sample, request })?;
+        let mut math = self.math_of(&sampled, &request, None, true)?;
         round_for_table(&mut math, column);
         Ok(math)
     }
@@ -829,55 +880,7 @@ impl Session {
         let (names, mut rows) = self.full_rows(table, needed);
         let work = formula::explain(&definition, &mut rows, at, arguments.column)
             .map_err(|problem| AppError::invalid(format!("The formula cannot be computed: {problem}.")))?;
-        let mut math = Math {
-            place: format!("{} · {}", table.name, names[at]),
-            formula: text.to_owned(),
-            result: value_text(&work.value),
-            ..Math::default()
-        };
-        for read in &work.inputs {
-            let column = &table.columns[read.column];
-            let label = column.definition().label();
-            let sample = read.row.map(|row| needed[row]);
-            math.inputs.push(MathInput {
-                name: match read.row {
-                    Some(row) if row == at => label,
-                    Some(row) => format!("{label}, row {} ({})", row + 1, names[row]),
-                    None => format!("{label}, a row outside the table"),
-                },
-                value: value_text(&read.value),
-                open: sample
-                    .filter(|_| !matches!(column.value, ColumnSpec::Keyword { .. }))
-                    .map(|sample| Open {
-                        command: "math.table",
-                        args: json!({
-                            "id": arguments.id,
-                            "group": arguments.group,
-                            "sample": sample,
-                            "column": read.column,
-                        }),
-                    }),
-            });
-        }
-        for step in &work.steps {
-            math.steps.push(MathStep {
-                what: String::new(),
-                math: step.math.clone(),
-                result: value_text(&step.result),
-            });
-        }
-        if math.result.is_none() {
-            math.notes.push(
-                "An empty cell, a division by zero or text where a number is needed leaves the formula's cell empty."
-                    .into(),
-            );
-        }
-        if !math.inputs.is_empty() {
-            math.notes
-                .push("A formula reads the values in full, not the rounded ones the table shows.".into());
-        }
-        round_for_table(&mut math, &table.columns[arguments.column]);
-        Ok(math)
+        Ok(formula_math(table, &work, text, (needed, &names, at), arguments))
     }
 
     fn summary_cell(
@@ -903,87 +906,160 @@ impl Session {
             let (names, rows) = self.full_rows(&alone, samples);
             (names, rows.into_iter().flatten().collect())
         };
-        let definition = column.definition();
-        let mut numbers = Vec::new();
-        let mut math = Math {
-            title: format!(
-                "{} of {}",
-                if is_mean { "Mean" } else { "SD" },
-                definition.label()
-            ),
-            place: table.name.clone(),
-            ..Math::default()
-        };
-        for ((name, value), sample) in names.into_iter().zip(values).zip(samples) {
-            let Value::Number(value) = value else { continue };
-            let (_, Some(number)) = written(value, &definition, NumberStyle::FlowJo) else {
-                continue;
-            };
-            numbers.push(number);
-            math.inputs.push(MathInput {
-                name,
-                value: Some(num(number)),
-                open: Some(Open {
+        let rows = names.into_iter().zip(values).zip(samples.iter().copied());
+        Ok(summary_math(table, rows, is_mean, arguments))
+    }
+}
+
+/// The math of a formula's cell from its working. `rows` are the samples
+/// and names of the rows the working was done over, and the cell's own row.
+pub(crate) fn formula_math(
+    table: &TableRecord,
+    work: &FormulaWork,
+    text: &str,
+    (samples, names, at): (&[u64], &[String], usize),
+    arguments: &TableMathArgs,
+) -> Math {
+    let mut math = Math {
+        place: format!("{} · {}", table.name, names[at]),
+        formula: text.to_owned(),
+        result: value_text(&work.value),
+        ..Math::default()
+    };
+    for read in &work.inputs {
+        let column = &table.columns[read.column];
+        let label = column.definition().label();
+        let sample = read.row.map(|row| samples[row]);
+        math.inputs.push(MathInput {
+            name: match read.row {
+                Some(row) if row == at => label,
+                Some(row) => format!("{label}, row {} ({})", row + 1, names[row]),
+                None => format!("{label}, a row outside the table"),
+            },
+            value: value_text(&read.value),
+            open: sample
+                .filter(|_| !matches!(column.value, ColumnSpec::Keyword { .. }))
+                .map(|sample| Open {
                     command: "math.table",
                     args: json!({
                         "id": arguments.id,
                         "group": arguments.group,
                         "sample": sample,
-                        "column": arguments.column,
+                        "column": read.column,
                     }),
                 }),
-            });
-        }
-        let work = explain_summary(&numbers, &definition, NumberStyle::FlowJo);
-        let mean = work.mean.as_ref().map(|(mean, _)| *mean);
-        if is_mean {
-            math.formula = "Sum of the column's numbers ÷ how many there are".into();
-        } else {
-            math.formula = "√( sum of (number − mean)² ÷ (numbers − 1) )".into();
-        }
-        if let Some(mean) = mean {
-            math.steps.push(step(
-                "Sum of the numbers",
-                format!("{} numbers", work.count),
-                work.sum,
-            ));
-            math.steps
-                .push(step("Mean", format!("{} ÷ {}", num(work.sum), work.count), mean));
-        }
-        let shown = if is_mean { work.mean } else { work.sd };
-        if let (false, Some((sd, _)), Some(mean)) = (is_mean, &shown, mean) {
-            let variance = work.squares / (work.count - 1) as f64;
-            math.steps.push(step(
-                "Sum of the squared distances from the mean",
-                format!("(number − {})², added up", arg(mean)),
-                work.squares,
-            ));
-            math.steps.push(step(
-                "Variance",
-                format!("{} ÷ ({} − 1)", num(work.squares), work.count),
-                variance,
-            ));
-            math.steps
-                .push(step("Square root", format!("√{}", num(variance)), *sd));
-        }
-        match shown {
-            Some((value, cell)) => {
-                math.result = Some(num(value));
-                rounded(&mut math, cell.text());
-            }
-            None if work.count == 0 => math.notes.push("The column has no numbers.".into()),
-            None => math
-                .notes
-                .push("One number has no spread, so this has no value.".into()),
-        }
-        math.notes
-            .push("Like FlowJo, this uses the numbers as the table shows them, after rounding.".into());
-        Ok(math)
+        });
     }
+    for step in &work.steps {
+        math.steps.push(MathStep {
+            what: String::new(),
+            math: step.math.clone(),
+            result: value_text(&step.result),
+        });
+    }
+    if math.result.is_none() {
+        math.notes.push(
+            "An empty cell, a division by zero or text where a number is needed leaves the formula's cell empty."
+                .into(),
+        );
+    }
+    if !math.inputs.is_empty() {
+        math.notes
+            .push("A formula reads the values in full, not the rounded ones the table shows.".into());
+    }
+    round_for_table(&mut math, &table.columns[arguments.column]);
+    math
+}
+
+/// The math of a column's mean or SD, from the rows' names, values in full
+/// and samples.
+pub(crate) fn summary_math(
+    table: &TableRecord,
+    rows: impl Iterator<Item = ((String, Value), u64)>,
+    is_mean: bool,
+    arguments: &TableMathArgs,
+) -> Math {
+    let column = &table.columns[arguments.column];
+    let definition = column.definition();
+    let mut numbers = Vec::new();
+    let mut math = Math {
+        title: format!(
+            "{} of {}",
+            if is_mean { "Mean" } else { "SD" },
+            definition.label()
+        ),
+        place: table.name.clone(),
+        ..Math::default()
+    };
+    for ((name, value), sample) in rows {
+        let Value::Number(value) = value else { continue };
+        let (_, Some(number)) = written(value, &definition, NumberStyle::FlowJo) else {
+            continue;
+        };
+        numbers.push(number);
+        math.inputs.push(MathInput {
+            name,
+            value: Some(num(number)),
+            open: Some(Open {
+                command: "math.table",
+                args: json!({
+                    "id": arguments.id,
+                    "group": arguments.group,
+                    "sample": sample,
+                    "column": arguments.column,
+                }),
+            }),
+        });
+    }
+    let work = explain_summary(&numbers, &definition, NumberStyle::FlowJo);
+    let mean = work.mean.as_ref().map(|(mean, _)| *mean);
+    if is_mean {
+        math.formula = "Sum of the column's numbers ÷ how many there are".into();
+    } else {
+        math.formula = "√( sum of (number − mean)² ÷ (numbers − 1) )".into();
+    }
+    if let Some(mean) = mean {
+        math.steps.push(step(
+            "Sum of the numbers",
+            format!("{} numbers", work.count),
+            work.sum,
+        ));
+        math.steps
+            .push(step("Mean", format!("{} ÷ {}", num(work.sum), work.count), mean));
+    }
+    let shown = if is_mean { work.mean } else { work.sd };
+    if let (false, Some((sd, _)), Some(mean)) = (is_mean, &shown, mean) {
+        let variance = work.squares / (work.count - 1) as f64;
+        math.steps.push(step(
+            "Sum of the squared distances from the mean",
+            format!("(number − {})², added up", arg(mean)),
+            work.squares,
+        ));
+        math.steps.push(step(
+            "Variance",
+            format!("{} ÷ ({} − 1)", num(work.squares), work.count),
+            variance,
+        ));
+        math.steps
+            .push(step("Square root", format!("√{}", num(variance)), *sd));
+    }
+    match shown {
+        Some((value, cell)) => {
+            math.result = Some(num(value));
+            rounded(&mut math, cell.text());
+        }
+        None if work.count == 0 => math.notes.push("The column has no numbers.".into()),
+        None => math
+            .notes
+            .push("One number has no spread, so this has no value.".into()),
+    }
+    math.notes
+        .push("Like FlowJo, this uses the numbers as the table shows them, after rounding.".into());
+    math
 }
 
 /// Adds the rounding of a table's cell to the math of its value.
-fn round_for_table(math: &mut Math, column: &crate::tables::ColumnRecord) {
+pub(crate) fn round_for_table(math: &mut Math, column: &crate::tables::ColumnRecord) {
     let Some(value) = math.result.as_ref().and_then(|text| text.parse::<f64>().ok()) else {
         return;
     };

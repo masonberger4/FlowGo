@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { groupStore, useGroupState } from "../state/groups";
 import { keywordsStore } from "../state/keywords";
+import { mathStore } from "../state/math";
 import { useShares } from "../state/shares";
 import { useAppState, useStore } from "../state/store";
 import { applyTargets, formatCount, formatPercent } from "./gateTree";
@@ -144,6 +145,9 @@ export function SampleList() {
     const targets = applyTargets(samples, selected, sample.id);
     const gated = tree !== null && tree.sample === sample.id && tree.populations.length > 0;
     const many = selected.size > 1 ? `${selected.size.toLocaleString("en-US")} samples` : null;
+    const share = shares.get(sample.id);
+    const math = (stat: string) => () =>
+      mathStore(store).show({ command: "math.heatmap", args: { sample: sample.id, path, stat } });
     return [
       {
         label: "Apply its gates to",
@@ -163,6 +167,17 @@ export function SampleList() {
         ],
       },
       { label: "Keywords…", disabled: busy !== null, run: () => keywordsStore(store).show() },
+      ...(picked === null || share == null || share.count === null
+        ? []
+        : [
+            {
+              label: `See the math of ${picked}`,
+              items: [
+                { label: "Percent of parent", hint: formatPercent(share.percent), run: math("freq_parent") },
+                { label: "Count", hint: formatCount(share.count), run: math("count") },
+              ],
+            },
+          ]),
       {
         label: "Show in folder",
         hint: sample.missing ? "File not found" : undefined,

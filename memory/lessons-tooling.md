@@ -30,3 +30,4 @@
 
 ## Reference sources
 - The Gating-ML 2.0 PDF at flowcyt.sourceforge.net may return 404. The formulas are in flowCore's hyperlogtGml2 and logicletGml2 help pages and in FlowUtils' logicle.c.
+- On the Windows CI job a test could not delete an .xlsx it had just written and closed (os error 32), twice in a row (PR 100). FlowGo and its libraries open files so that they can be deleted, so another program had it, probably the virus scanner (not confirmed). Write to a new name instead of deleting, and let cleanup at the end of a test fail quietly.

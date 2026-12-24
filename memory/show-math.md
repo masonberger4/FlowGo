@@ -1,10 +1,10 @@
 # Show the math: formula, inputs and steps behind a derived number
 
-Click a number in the statistics panel or the table preview to open its math. Built for every statistic, table cells, formula columns, the Mean and SD rows, one event's compensated, unmixed or derived value, and the numbers of the qFACS and LEGENDplex screens.
+Click a number to open its math. Built for every statistic wherever it is shown, table cells, formula columns, the Mean and SD rows, one event's compensated, unmixed or derived value, and the numbers of the qFACS and LEGENDplex screens.
 
 ## The pattern, for the next kind of number
 1. The engine that computes the number also gives its working, from the same code, never from a second version of the formula: `Evaluation::work` (flowgo-gate/src/work.rs), `formula::explain` and `explain_summary` (flowgo-table), `BoundFormula::work` (flowgo-analysis), `well_work` and `fit_row_work` (flowgo-qfacs/src/work.rs), `analyte_work`, `sample_work` and `Curve::read` (flowgo-legendplex).
-2. crates/flowgo-app/src/math.rs writes the working as one `Math` (title, place, formula, inputs, steps, result, notes), and a `math.*` command answers it: `math.stat`, `math.table`, `math.event`, `math.qfacs`, `math.legendplex`. Values that read better side by side go in `tables`.
+2. crates/flowgo-app/src/math.rs writes the working as one `Math` (title, place, formula, inputs, steps, result, notes), and a `math.*` command answers it: `math.stat`, `math.heatmap`, `math.table`, `math.event`, `math.qfacs`, `math.legendplex`. Values that read better side by side go in `tables`.
 3. The interface wraps the number in `MathNumber` (app/src/ui/math) with that command and its arguments. `MathSheet` shows any `Math`; it needs no change. Add the command to `MathRequest` in app/src/state/math.ts.
 4. An input that is derived too carries `open`, the command for its own math. The window goes there and Back.
 
@@ -28,6 +28,19 @@ See app-qfacs.md.
 ## LEGENDplex (`math.legendplex`, math_legendplex.rs)
 See legendplex.md.
 
+## Where a statistic's math opens
+- Statistics panel, table preview, the picked well and the two ends of a heat map, and the percents under a plot with a control: a click on the number.
+- Gating tree and sample list: right-click, "See the math". A click on a row there picks it, so the numbers are not buttons.
+- `math.heatmap` takes one sample and names the population and parameter as `plate.heatmap` does. The sample list uses it too, since its numbers come from that command.
+- `math.stat` with `front` (sample, x, y) counts a control in the gates of the sample in front, on the plot's scales, as the line under the plot does (`Session::behind`). Without it the control's own gates would be used.
+- Layouts draw no statistics, so there is nothing to open there.
+
+## Math in an exported table (math_export.rs)
+- `tables.export` with `math: true`, the box "With the math": a second sheet, Math, one row per formula, input, step, result and note, with a filter on the header. .xlsx in FlowJo's layout only. Sheet0 stays as it is without the math.
+- Hidden columns are explained when the table has a formula. The Mean and SD rows leave out their inputs, which are the column on the first sheet. A note is written once per column, or at every number without a value.
+- One level deep: the counts behind a percent are given, not the gates behind the counts, nor the events behind a median.
+- Written a sample at a time; a formula that reads another row waits for all of them. Past 1,048,576 rows it goes on in "Math 2" (`XlsxFile::add_sheet`). Measured once in a release build on 4 cores: 48 samples of about 8,000 events by 19 columns, 6,300 rows, 0.8 s against 0.2 s without (the first run, which also read the files).
+
 ## Rules kept
 - Numbers are text in full (shortest digits that read back the same), so a step redone by hand gives the next number.
 - The last step's result is the number on the screen. For a table that is the rounded cell; `result` stays the full value.
@@ -41,6 +54,6 @@ See legendplex.md.
 - `Work` keeps a copy of the population's values for the length of the call, 8 bytes per event.
 
 ## Not built
-The per-cell autofluorescence fit (no screen uses it), the curves' points on the qFACS charts, an agent tool for qFACS or LEGENDplex math (the agent cannot run them), heat maps, the counts in the gating tree and sample list, statistics on layouts and in the platforms, and math in an exported table.
+The per-cell autofluorescence fit (no screen uses it), the curves' points on the qFACS charts, an agent tool for qFACS or LEGENDplex math (the agent cannot run them), the platforms (cell cycle, proliferation, kinetics), how far a sample must be from its plate to be marked in the sample list, and the picked population's percent on a plate well's tooltip.
 
-Tests: crates/flowgo-app/tests/math.rs (each number against its math, each input against what it opens to), flowgo-gate/src/work.rs (redone from the shown numbers alone), flowgo-comp/src/work.rs, math_qfacs.rs and math_legendplex.rs (every number of a made-up plate, with its steps redone from their text by `math::testing::check`, which a new kind can use), app/e2e/math.spec.ts, qfacs.spec.ts and legendplex.spec.ts.
+Tests: crates/flowgo-app/tests/math.rs (each number against its math, each input against what it opens to), flowgo-gate/src/work.rs (redone from the shown numbers alone), flowgo-comp/src/work.rs, math_qfacs.rs and math_legendplex.rs (every number of a made-up plate, with its steps redone from their text by `math::testing::check`, which a new kind can use), app/e2e/math.spec.ts, compare.spec.ts, qfacs.spec.ts and legendplex.spec.ts.

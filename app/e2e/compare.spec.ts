@@ -94,6 +94,15 @@ test("a control lies behind the plot with both percents, and stays while steppin
   await expect(legend).toBeVisible();
   const after = await expected();
   await expect(legend).toContainText(after);
+  // The control's percent opens to its math, in the gate of the sample in front.
+  await legend.getByRole("button").last().click();
+  const math = page.getByRole("dialog", { name: "The math" });
+  await expect(math).toContainText("Cells · H12-control");
+  await expect(math).toContainText("is counted in the gates of A01-stained");
+  const result = Number(await math.locator('[data-math="result"]').innerText());
+  expect(percent(result)).toBe(after);
+  await page.keyboard.press("Escape");
+  await expect(math).toHaveCount(0);
 
   // It stays for the next sample, as a histogram too, and is hidden on the control itself.
   await page.getByRole("option", { name: /A02-stained/ }).first().click();

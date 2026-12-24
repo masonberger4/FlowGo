@@ -56,7 +56,7 @@ test("the population menu opens its groups in place, with the mouse and the keys
   await page.goto("/");
   await row(page, FORTESSA).click();
   await page.getByRole("treeitem").filter({ hasText: "Cells" }).click({ button: "right" });
-  const top = ["Show in the plot", "Rename", "Apply gates to", "Export", "Analyze", "Delete"];
+  const top = ["Show in the plot", "Rename", "See the math", "Apply gates to", "Export", "Analyze", "Delete"];
   await expect(labels(page, "Population")).toHaveText(top);
 
   await page.getByRole("menuitem", { name: "Export" }).click();

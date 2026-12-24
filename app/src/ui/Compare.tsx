@@ -9,6 +9,7 @@ import { type AxisChoice, AxisPicker, type AxisSection } from "../plot/AxisPicke
 import { wellOf } from "../plot/steps";
 import { useAppState, useStore } from "../state/store";
 import { formatPercent } from "./gateTree";
+import { MathNumber } from "./math/MathNumber";
 
 export interface Control {
   sample: SampleRow;
@@ -16,6 +17,8 @@ export interface Control {
   frame: PlotFrame | null;
   /** Percent of its events in the picked gate, of those in the gate's parent. */
   percent: number | null;
+  /** The plot in front, for the math of the percent. */
+  front: { sample: number; x: number; y: number | null };
   /** Why it cannot be shown. */
   problem: string | null;
 }
@@ -76,6 +79,7 @@ export function useControl(
     sample: chosen,
     frame: frame !== null && front !== null && fitsBehind(frame, front) ? frame : null,
     percent: own ? (frame?.header.gates?.find((gate) => gate.id === picked)?.of_parent ?? null) : null,
+    front: { sample: sample.id, x, y: y ?? null },
     problem: own ? answer.problem : null,
   };
 }
@@ -147,8 +151,14 @@ export function CompareSelect({ sample }: { sample: SampleRow }) {
 export function CompareLegend({ sample, control }: { sample: SampleRow; control: Control }) {
   const { tree, picked } = useAppState();
   const gate = tree !== null && tree.sample === sample.id ? tree.populations.find((row) => row.id === picked) : undefined;
-  const share = (percent: number | null | undefined) =>
-    gate === undefined || percent == null ? null : <b className="tabular">{formatPercent(percent)}%</b>;
+  const share = (percent: number | null | undefined, of: Record<string, unknown>) =>
+    gate === undefined || percent == null ? null : (
+      <b className="tabular">
+        <MathNumber request={{ command: "math.stat", args: { ...of, population: gate.id, stat: "freq_parent" } }}>
+          {formatPercent(percent)}%
+        </MathNumber>
+      </b>
+    );
   return (
     <span
       className="compare-legend"
@@ -162,10 +172,10 @@ export function CompareLegend({ sample, control }: { sample: SampleRow; control:
     >
       <i className="front" />
       <span className="clip">{wellOf(sample) ?? sample.name}</span>
-      {share(gate?.of_parent)}
+      {share(gate?.of_parent, { sample: sample.id })}
       <i className="behind" />
       <span className="clip">{control.sample.name}</span>
-      {control.problem === null ? share(control.percent) : <span className="clip problem">{control.problem}</span>}
+      {control.problem === null ? share(control.percent, { sample: control.sample.id, front: control.front }) : <span className="clip problem">{control.problem}</span>}
     </span>
   );
 }

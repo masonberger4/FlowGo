@@ -7,6 +7,7 @@ import { proliferationStore } from "../state/proliferation";
 import { embedStore } from "../state/embed";
 import { cellImagesStore } from "../state/cellImages";
 import { exportEvents } from "../state/exportEvents";
+import { mathStore } from "../state/math";
 import { useAppState, useStore } from "../state/store";
 import { pathOf } from "../state/tree";
 import {
@@ -174,6 +175,18 @@ export function GateTreePanel() {
     ];
     if (population !== undefined) {
       items.push({ label: "Rename", hint: "F2", run: () => setRenaming(population.id) });
+      if (sample !== null && current && population.count !== null) {
+        const math = (stat: string) => () =>
+          mathStore(store).show({ command: "math.stat", args: { sample: sample.id, population: population.id, stat } });
+        items.push({
+          label: "See the math",
+          items: [
+            { label: "Count", hint: formatCount(population.count), run: math("count") },
+            { label: "Percent of parent", hint: formatPercent(population.of_parent), run: math("freq_parent") },
+            { label: "Percent of total", hint: formatPercent(population.of_total), run: math("freq_total") },
+          ],
+        });
+      }
     }
     if (targets.length > 0) {
       items.push({
