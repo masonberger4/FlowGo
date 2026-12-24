@@ -22,5 +22,6 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `show-math.md`: the math behind one event's compensated, unmixed or derived value
 - `dim-stain.md`: a live/dead dye or other dim stain every cell carries
 - `dyed-controls.md`: stain controls that also carry the dye, agreement beyond the glow, two stains of one colour
+- `wrong-color.md`: a stain whose controls do not have the colour of the dye it is named after
 - `unexplained-light.md`: the check of a plate's samples for light no row explains, such as a dye without a control
 - `below-zero.md`: the check for cells that read below zero in the raw data, which makes stain values negative

@@ -12,7 +12,7 @@
 - Two controls agree at cosine 0.97 or more. The control with the most partners anchors the set. Poor controls count as partners, and can be the anchor, only while no two better ones agree; of the agreeing ones only those of the best grade are averaged, weighted by stained events. Poor controls are never averaged. With no two in agreement the best is used alone and the stain is at most weak. With autofluorescence rows the comparison is made beyond the glow, and a stain gives up a colour it shares with a dye: dyed-controls.md.
 - The limits were set on a private single-colour plate set with dozens of wells of one stain: signatures of wells above index 20 agreed closely, those between 10 and 20 less, those under 10 not. They are not checked on a multi-colour panel or on beads.
 - Spread factor: sqrt of `inverse(M Mt)[k][k] * (M Mt)[k][k]` (variance inflation). A note is written from 2.
-- A weak or poor control does not stop the step. The notes say it in a sentence.
+- A weak or poor control does not stop the step. The notes say it in a sentence. A stain named after a known dye whose controls have another colour gets no row: wrong-color.md.
 
 ## On the screen
 - "Build and apply" calls comp.unmix; "Samples to unmix" and "Take controls from" (`ui/comp/PlatePanel.tsx`) pick the plate and the map. Details: comp-screen.md.

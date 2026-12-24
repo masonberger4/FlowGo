@@ -82,6 +82,7 @@ pub mod below_zero;
 pub mod carried;
 pub mod controls;
 mod derive;
+pub mod dyes;
 mod error;
 pub mod flowjo;
 pub mod keyword;

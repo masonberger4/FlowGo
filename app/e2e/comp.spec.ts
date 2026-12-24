@@ -10,6 +10,7 @@ const data = join(scratch, "comp-data");
 const plates = join(scratch, "comp-plates");
 const hidden = join(scratch, "comp-hidden");
 const low = join(scratch, "comp-low");
+const dim = join(scratch, "comp-dim");
 const unnamed = join(scratch, "comp-unnamed");
 const workspace = join(scratch, "Compensation test.flowgo");
 
@@ -39,7 +40,8 @@ function random(seed: number): { unit: () => number; normal: () => number } {
 
 /**
  * Writes a little-endian FCS 3.1 file of 32-bit floats: cells of which 40% carry each of `stains`, from the
- * well of a plate when one is given. With `lost`, every fourth event reads that much less in B1-A.
+ * well of a plate when one is given. With `lost`, every fourth event reads that much less in B1-A. With `bands`,
+ * the file says which wavelengths the detectors collect.
  */
 function writeControl(
   path: string,
@@ -47,6 +49,7 @@ function writeControl(
   stains: number[],
   place?: { plate: string; well: string },
   lost = 0,
+  bands: number[] = [],
 ): void {
   const { unit, normal } = random(seed);
   const values = new Float32Array(EVENTS * NAMES.length);
@@ -81,6 +84,8 @@ function writeControl(
       out += `$P${n}B|32|$P${n}E|0,0|$P${n}N|${name}|$P${n}R|262144|`;
       const label = LABELS[at];
       if (label != null) out += `$P${n}S|${label}|`;
+      const band = bands[at - 2];
+      if (band !== undefined) out += `$P${n}L|488|$P${n}F|BP/${band}/16|`;
     });
     return out;
   };
@@ -143,6 +148,13 @@ test.beforeAll(() => {
   writeControl(join(low, "FITC.fcs"), 50, [0]);
   writeControl(join(low, "Unstained.fcs"), 51, []);
   [0, 400].forEach((lost, at) => writeControl(join(low, `Tube ${at + 1}.fcs`), 52 + at, [], undefined, lost));
+  // A PE control that shines where PE does not, and a tube that shows PE well.
+  mkdirSync(dim, { recursive: true });
+  const bands = [520, 576, 600, 625, 675, 780];
+  writeControl(join(dim, "FITC.fcs"), 60, [0], undefined, 0, bands);
+  writeControl(join(dim, "PE.fcs"), 61, [2], undefined, 0, bands);
+  writeControl(join(dim, "Unstained.fcs"), 62, [], undefined, 0, bands);
+  writeControl(join(dim, "Tube 1.fcs"), 63, [1], undefined, 0, bands);
   // A plate with a row of unstained wells and a row with one stain, and nothing about it in the names.
   mkdirSync(unnamed, { recursive: true });
   ["A", "B"].forEach((row, at) => {
@@ -479,6 +491,25 @@ test("says when the samples carry light that no row explains", async ({ page }) 
   await expect(said).toBeVisible();
   await savedRows(page).first().click();
   await expect(page.locator(".comp-banner", { hasText: "3 of 4 samples carried light that no row explains" })).toBeVisible();
+});
+
+test("gives a stain with the wrong color no result and names a better sample", async ({ page }) => {
+  await newWorkspace(page, join(scratch, "Wrong color.flowgo"), dim, 4);
+  await openScreen(page);
+  await page.getByLabel("Take controls from").selectOption("names");
+  await expect(page.locator(".comp-control")).toHaveCount(3);
+  await page.getByRole("radio", { name: "Spectral unmixing" }).click();
+  await page.getByRole("button", { name: "Build and apply" }).click();
+  await expect(page.getByRole("heading", { name: "Unmixing matrix, saved" })).toBeVisible();
+  const said = page.locator(".comp-banner", { hasText: "PE has no result: its controls have the wrong color" });
+  await expect(said).toContainText("brightest in B5-A, while PE shines in B2-A");
+  await expect(said).toContainText("These samples show PE well: Tube 1.fcs");
+  await expect(page.locator(".comp-stain-quality")).toHaveCount(1);
+  // And kept with the matrix.
+  await savedRows(page).first().click();
+  await expect(page.locator(".comp-banner", { hasText: "PE has no result here" })).toContainText(
+    "Build the matrix again with a brighter control",
+  );
 });
 
 test("names the samples in which cells read below zero", async ({ page }) => {
