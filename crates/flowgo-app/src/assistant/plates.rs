@@ -435,6 +435,13 @@ fn summary(preview: &Preview) -> Value {
         "quality": {
             "grade": preview.quality.as_ref().map(|quality| quality.grade.clone()),
             "stains_graded": preview.quality.as_ref().map(|quality| json!(quality.stains)),
+            "samples_checked_for_unexplained_light": preview.quality.as_ref().and_then(|quality| quality.samples_checked),
+            "unexplained_light": preview.quality.as_ref().and_then(|quality| quality.unexplained.as_ref()).map(|found| json!({
+                "samples_with_it": found.samples.len(),
+                "samples": shortened(found.samples.iter().map(|sample| json!(sample)).collect(), 2_000),
+                "detectors": found.detectors,
+                "share_of_light": found.share,
+            })),
             "unstained_events_checked": preview.quality.as_ref().and_then(|quality| quality.unstained_events),
             "controls": preview.controls.len(),
             "stains": count("stain"),
@@ -483,12 +490,13 @@ pub fn preview(session: &Session, mut arguments: Map<String, Value>) -> Result<V
 /// some two thousand values could change one, and the engine is the only
 /// one that should decide them.
 pub fn apply(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
-    let run = run_arguments(session, &mut arguments)?;
+    let mut run = run_arguments(session, &mut arguments)?;
     let to: Vec<u64> = if picks(&arguments) {
         pick(session, &mut arguments)?.iter().map(|row| row.id).collect()
     } else {
         Vec::new()
     };
+    run.samples.clone_from(&to);
     let preview = session.comp_run(&run)?;
     let Some(matrix) = preview.matrix.clone() else {
         return Err(AppError::invalid(format!(
