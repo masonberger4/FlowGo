@@ -134,6 +134,16 @@ fn a_plate_is_gated_as_one_step_of_undo() {
     assert_eq!(report["label"], "Auto gate 1 sample");
     assert_eq!(report["gated"], 1);
     assert_eq!(report["skipped"], json!([]));
+    // A sample alone has no plate to differ from.
+    assert!(
+        report["review"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["gate"] != "Cells"),
+        "{}",
+        report["review"]
+    );
     assert_eq!(report["ids"].as_array().unwrap().len(), 2);
 
     // The second gate is inside the first, and both count events.

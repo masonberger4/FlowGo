@@ -129,6 +129,7 @@ mod gate;
 mod grid;
 mod mask;
 mod scale;
+mod scatter;
 mod source;
 mod stats;
 mod transform;
@@ -136,7 +137,7 @@ mod tree;
 mod work;
 
 pub use auto::{
-    AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, OWN_FIT_EVENTS, Placement, Side, auto_gate,
+    AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, Check, OWN_FIT_EVENTS, Placement, Side, auto_gate,
     auto_gate_chain, auto_gate_each,
 };
 pub use axis::{AxisSettings, LinearSettings, WspTransform};

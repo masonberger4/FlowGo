@@ -4,6 +4,7 @@
 
 import { chosenAxes, gateAxes, onAxes } from "../plot/axes";
 import type { HistogramY, PlotKind } from "../plot/paint";
+import { autoOutcome } from "../plot/plateGates";
 import { useSyncExternalStore } from "react";
 import {
   type AutoPlateReport,
@@ -560,20 +561,8 @@ export class Store {
       await this.follow(report.state);
     }).then(() => report);
     if (done === null) return null;
-    const notes: string[] = [];
-    if (done.shared > 0) {
-      notes.push(`${plural(done.shared, "sample has", "samples have")} too few events for gates of their own and share the plate's.`);
-    }
-    if (done.lone > 0) {
-      notes.push(`${plural(done.lone, "sample has", "samples have")} one cluster on the live plot, so the live gate is worth a look.`);
-    }
-    for (const skipped of done.skipped.slice(0, 5)) notes.push(`${skipped.name} was left as it was. ${skipped.reason}`);
-    if (done.skipped.length > 5) notes.push(`${plural(done.skipped.length - 5, "more sample was", "more samples were")} left as they were.`);
-    this.toast(
-      "info",
-      done.gated > 0 ? `Auto gated ${plural(done.gated, "sample", "samples")}.` : "No sample was auto gated.",
-      notes,
-    );
+    const { text, notes } = autoOutcome(done);
+    this.toast("info", text, notes);
     return done;
   }
 
