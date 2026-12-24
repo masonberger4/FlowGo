@@ -128,16 +128,36 @@ fn solve(a: &mut [f64], b: &mut [f64], n: usize) -> bool {
 
 /// Median of finite values; `None` when there are none.
 pub(crate) fn median(values: &[f64]) -> Option<f64> {
+    middle(values).map(|m| m.median)
+}
+
+/// The middle of a set of values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Middle {
+    /// The finite values, the only ones that count.
+    pub values: usize,
+    /// The middle value, or the lower one of the two in the middle.
+    pub low: f64,
+    /// The middle value, or the upper one of the two in the middle.
+    pub high: f64,
+    /// The median: halfway between them.
+    pub median: f64,
+}
+
+/// The median of the finite values, with the values it lies between.
+pub fn middle(values: &[f64]) -> Option<Middle> {
     let mut v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
     if v.is_empty() {
         return None;
     }
     v.sort_by(f64::total_cmp);
     let n = v.len();
-    Some(if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    let (low, high) = (v[(n - 1) / 2], v[n / 2]);
+    Some(Middle {
+        values: n,
+        low,
+        high,
+        median: if n % 2 == 1 { low } else { (low + high) / 2.0 },
     })
 }
 

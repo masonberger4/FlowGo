@@ -1,10 +1,10 @@
 # Show the math: formula, inputs and steps behind a derived number
 
-Click a number in the statistics panel or the table preview to open its math. Built for every statistic, table cells, formula columns, the Mean and SD rows, one event's compensated, unmixed or derived value, and the qFACS screen's numbers.
+Click a number in the statistics panel or the table preview to open its math. Built for every statistic, table cells, formula columns, the Mean and SD rows, one event's compensated, unmixed or derived value, and the numbers of the qFACS and LEGENDplex screens.
 
 ## The pattern, for the next kind of number
-1. The engine that computes the number also gives its working, from the same code, never from a second version of the formula: `Evaluation::work` (flowgo-gate/src/work.rs), `formula::explain` and `explain_summary` (flowgo-table), `BoundFormula::work` (flowgo-analysis), `well_work` and `fit_row_work` (flowgo-qfacs/src/work.rs).
-2. crates/flowgo-app/src/math.rs writes the working as one `Math` (title, place, formula, inputs, steps, result, notes), and a `math.*` command answers it: `math.stat`, `math.table`, `math.event`, `math.qfacs`. Values that read better side by side go in `tables`.
+1. The engine that computes the number also gives its working, from the same code, never from a second version of the formula: `Evaluation::work` (flowgo-gate/src/work.rs), `formula::explain` and `explain_summary` (flowgo-table), `BoundFormula::work` (flowgo-analysis), `well_work` and `fit_row_work` (flowgo-qfacs/src/work.rs), `analyte_work`, `sample_work` and `Curve::read` (flowgo-legendplex).
+2. crates/flowgo-app/src/math.rs writes the working as one `Math` (title, place, formula, inputs, steps, result, notes), and a `math.*` command answers it: `math.stat`, `math.table`, `math.event`, `math.qfacs`, `math.legendplex`. Values that read better side by side go in `tables`.
 3. The interface wraps the number in `MathNumber` (app/src/ui/math) with that command and its arguments. `MathSheet` shows any `Math`; it needs no change. Add the command to `MathRequest` in app/src/state/math.ts.
 4. An input that is derived too carries `open`, the command for its own math. The window goes there and Back.
 
@@ -25,6 +25,9 @@ Click a number in the statistics panel or the table preview to open its math. Bu
 ## qFACS (`math.qfacs`, math_qfacs.rs)
 See app-qfacs.md.
 
+## LEGENDplex (`math.legendplex`, math_legendplex.rs)
+See legendplex.md.
+
 ## Rules kept
 - Numbers are text in full (shortest digits that read back the same), so a step redone by hand gives the next number.
 - The last step's result is the number on the screen. For a table that is the rounded cell; `result` stays the full value.
@@ -38,6 +41,6 @@ See app-qfacs.md.
 - `Work` keeps a copy of the population's values for the length of the call, 8 bytes per event.
 
 ## Not built
-The per-cell autofluorescence fit (no screen uses it), LEGENDplex, the curves' points on the qFACS charts, an agent tool for qFACS math (the agent cannot run qFACS), heat maps, the counts in the gating tree and sample list, statistics on layouts and in the platforms, and math in an exported table.
+The per-cell autofluorescence fit (no screen uses it), the curves' points on the qFACS charts, an agent tool for qFACS or LEGENDplex math (the agent cannot run them), heat maps, the counts in the gating tree and sample list, statistics on layouts and in the platforms, and math in an exported table.
 
-Tests: crates/flowgo-app/tests/math.rs (each number against its math, each input against what it opens to), flowgo-gate/src/work.rs (redone from the shown numbers alone), flowgo-comp/src/work.rs, math_qfacs.rs (every number of the made-up plate, with its steps redone from their text), app/e2e/math.spec.ts and qfacs.spec.ts.
+Tests: crates/flowgo-app/tests/math.rs (each number against its math, each input against what it opens to), flowgo-gate/src/work.rs (redone from the shown numbers alone), flowgo-comp/src/work.rs, math_qfacs.rs and math_legendplex.rs (every number of a made-up plate, with its steps redone from their text by `math::testing::check`, which a new kind can use), app/e2e/math.spec.ts, qfacs.spec.ts and legendplex.spec.ts.

@@ -59,6 +59,12 @@ impl Curve {
 
     /// Concentration giving MFI `y`; `None` outside the curve's range (a, d).
     pub fn concentration(&self, y: f64) -> Option<f64> {
+        self.read(y)?.concentration
+    }
+
+    /// Reads MFI `y` back to a concentration, with each step; `None` outside the curve's range
+    /// (a, d).
+    pub fn read(&self, y: f64) -> Option<ReadBack> {
         let (lo, hi) = if self.a < self.d {
             (self.a, self.d)
         } else {
@@ -67,13 +73,138 @@ impl Curve {
         if !(y > lo && y < hi) {
             return None;
         }
-        let t = ((self.a - self.d) / (y - self.d)).powf(1.0 / self.g) - 1.0;
-        if t <= 0.0 {
-            return Some(0.0);
-        }
-        let x = self.c * t.powf(1.0 / self.b);
-        x.is_finite().then_some(x)
+        let ratio = (self.a - self.d) / (y - self.d);
+        let root = ratio.powf(1.0 / self.g);
+        let above_one = root - 1.0;
+        let power = if above_one <= 0.0 {
+            0.0
+        } else {
+            above_one.powf(1.0 / self.b)
+        };
+        let x = self.c * power;
+        Some(ReadBack {
+            ratio,
+            root,
+            above_one,
+            power,
+            concentration: x.is_finite().then_some(x),
+        })
     }
+
+    /// The sum of squared distances of log10 MFI from the curve, or nothing where the curve has
+    /// no logarithm.
+    fn left_over(&self, points: &[FittedPoint]) -> Option<f64> {
+        points
+            .iter()
+            .map(|p| Some((p.log_mfi - log_of(self.mfi(p.concentration))?).powi(2)))
+            .sum()
+    }
+}
+
+/// The steps from an MFI to its concentration on a curve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReadBack {
+    /// (a - d) / (y - d)
+    pub ratio: f64,
+    /// `ratio` ^ (1 / g)
+    pub root: f64,
+    /// `root` - 1
+    pub above_one: f64,
+    /// `above_one` ^ (1 / b), or 0 when that is not above 0.
+    pub power: f64,
+    /// c x `power`, or nothing when it is not a finite number.
+    pub concentration: Option<f64>,
+}
+
+/// A point of a fit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FittedPoint {
+    /// Its concentration.
+    pub concentration: f64,
+    /// Its MFI.
+    pub mfi: f64,
+    /// log10 of the MFI, which is fitted; an MFI under [`LOWEST_MFI`] counts as that.
+    pub log_mfi: f64,
+    /// log10 of the curve there.
+    pub log_curve: f64,
+}
+
+/// How one number of a curve holds the fit together.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Nudged {
+    /// Its letter.
+    pub letter: char,
+    /// Its fitted value.
+    pub value: f64,
+    /// The sum of squares with it 1% lower and the others as fitted.
+    pub lower: Option<f64>,
+    /// The sum of squares with it 1% higher.
+    pub higher: Option<f64>,
+}
+
+/// A fitted curve and what decided it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FitWork {
+    /// The curve that was kept.
+    pub curve: Curve,
+    /// The points it was fitted to.
+    pub points: Vec<FittedPoint>,
+    /// What is left over: the sum of squared distances on log10 MFI, the smallest found.
+    pub sse: f64,
+    /// The mean of the points' log10 MFI.
+    pub mean: f64,
+    /// The sum of squared distances from that mean.
+    pub sst: f64,
+    /// The 4PL curve's sum, when it was fitted.
+    pub sse_four: Option<f64>,
+    /// The 5PL curve's sum, when it was fitted.
+    pub sse_five: Option<f64>,
+    /// The F of 5PL against 4PL, when both were fitted, with 1 and `n - 5` degrees of freedom.
+    pub f: Option<f64>,
+}
+
+impl FitWork {
+    /// Each number of the curve with what the fit leaves over 1% to either side of it.
+    pub fn nudged(&self) -> Vec<Nudged> {
+        type Set = fn(&mut Curve, f64);
+        let c = &self.curve;
+        let mut all: Vec<(char, f64, Set)> = vec![
+            ('a', c.a, |c, v| c.a = v),
+            ('b', c.b, |c, v| c.b = v),
+            ('c', c.c, |c, v| c.c = v),
+            ('d', c.d, |c, v| c.d = v),
+        ];
+        if c.model == Model::FivePl {
+            all.push(('g', c.g, |c, v| c.g = v));
+        }
+        all.into_iter()
+            .map(|(letter, value, set)| {
+                let at = |factor: f64| {
+                    let mut moved = self.curve.clone();
+                    set(&mut moved, value * factor);
+                    moved.left_over(&self.points)
+                };
+                Nudged {
+                    letter,
+                    value,
+                    lower: at(0.99),
+                    higher: at(1.01),
+                }
+            })
+            .collect()
+    }
+}
+
+/// MFIs under this count as this in a fit, since 0 has no logarithm.
+pub const LOWEST_MFI: f64 = 1e-3;
+
+fn log_mfi(mfi: f64) -> f64 {
+    mfi.max(LOWEST_MFI).log10()
+}
+
+fn log_of(value: f64) -> Option<f64> {
+    let log = value.log10();
+    log.is_finite().then_some(log)
 }
 
 /// Parameters [a, d, ln c, b, ln g].
@@ -86,8 +217,8 @@ fn eval(p: &[f64], x: f64) -> f64 {
 }
 
 fn fit_one(xs: &[f64], ys: &[f64], five: bool) -> Option<(Vec<f64>, f64)> {
-    let ly: Vec<f64> = ys.iter().map(|y| y.max(1e-3).log10()).collect();
-    let ymin = ys.iter().copied().fold(f64::INFINITY, f64::min).max(1e-3);
+    let ly: Vec<f64> = ys.iter().map(|y| log_mfi(*y)).collect();
+    let ymin = ys.iter().copied().fold(f64::INFINITY, f64::min).max(LOWEST_MFI);
     let ymax = ys
         .iter()
         .copied()
@@ -141,6 +272,11 @@ fn fit_one(xs: &[f64], ys: &[f64], five: bool) -> Option<(Vec<f64>, f64)> {
 /// choice, BioLegend's manual does not say how its software weights. `None` with fewer than
 /// four usable points.
 pub fn fit_curve(points: &[(f64, f64)], choice: ModelChoice) -> Option<Curve> {
+    fit_work(points, choice).map(|work| work.curve)
+}
+
+/// [`fit_curve`] with what decided the curve.
+pub fn fit_work(points: &[(f64, f64)], choice: ModelChoice) -> Option<FitWork> {
     let (xs, ys): (Vec<f64>, Vec<f64>) = points
         .iter()
         .copied()
@@ -162,18 +298,17 @@ pub fn fit_curve(points: &[(f64, f64)], choice: ModelChoice) -> Option<Curve> {
     } else {
         None
     };
-    let f_test_p = match (&four, &five) {
-        (Some((_, s4)), Some((_, s5))) if n > 5 => {
-            let df5 = (n - 5) as f64;
-            let f = if *s5 <= 0.0 {
-                f64::INFINITY
-            } else {
-                ((s4 - s5).max(0.0) / 1.0) / (s5 / df5)
-            };
-            Some(f_sf(f, 1.0, df5))
-        }
+    let df5 = n as f64 - 5.0;
+    let f = match (&four, &five) {
+        (Some((_, s4)), Some((_, s5))) if n > 5 => Some(if *s5 <= 0.0 {
+            f64::INFINITY
+        } else {
+            (s4 - s5).max(0.0) / (s5 / df5)
+        }),
         _ => None,
     };
+    let f_test_p = f.map(|f| f_sf(f, 1.0, df5));
+    let (sse_four, sse_five) = (four.as_ref().map(|f| f.1), five.as_ref().map(|f| f.1));
     let use_five = match choice {
         ModelChoice::FourPl => false,
         ModelChoice::FivePl => five.is_some(),
@@ -189,11 +324,11 @@ pub fn fit_curve(points: &[(f64, f64)], choice: ModelChoice) -> Option<Curve> {
         }))?;
         (p, s, Model::FourPl)
     };
-    let ly: Vec<f64> = ys.iter().map(|y| y.max(1e-3).log10()).collect();
+    let ly: Vec<f64> = ys.iter().map(|y| log_mfi(*y)).collect();
     let mean = ly.iter().sum::<f64>() / n as f64;
     let sst = sum_sq(&ly.iter().map(|l| l - mean).collect::<Vec<_>>());
     let r2 = if sst > 0.0 { 1.0 - sse / sst } else { f64::NAN };
-    Some(Curve {
+    let curve = Curve {
         model,
         a: p[0],
         b: p[3],
@@ -203,6 +338,26 @@ pub fn fit_curve(points: &[(f64, f64)], choice: ModelChoice) -> Option<Curve> {
         r2,
         n,
         f_test_p,
+    };
+    let points = xs
+        .iter()
+        .zip(&ys)
+        .map(|(x, y)| FittedPoint {
+            concentration: *x,
+            mfi: *y,
+            log_mfi: log_mfi(*y),
+            log_curve: curve.mfi(*x).log10(),
+        })
+        .collect();
+    Some(FitWork {
+        curve,
+        points,
+        sse,
+        mean,
+        sst,
+        sse_four,
+        sse_five,
+        f,
     })
 }
 

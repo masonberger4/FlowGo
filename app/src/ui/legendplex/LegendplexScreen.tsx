@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, type KeyboardEvent, useEffect, useState } from "react";
 import {
   type Analyte,
   type AnalyteResult,
@@ -18,14 +18,18 @@ import {
   type LegendplexStore,
   legendplexStore,
   type ModelChoice,
+  type SampleResult,
   type SampleWell,
+  type WellResult,
   type Setup,
   standardConcentration,
   useLegendplexState,
 } from "../../state/legendplex";
+import { type MathRequest, mathStore } from "../../state/math";
 import { useAppState, useStore } from "../../state/store";
 import { BackIcon } from "../comp/icons";
 import { WarningIcon } from "../icons";
+import { MathNumber } from "../math/MathNumber";
 import { GatingReview } from "./GatingReview";
 import { decades, Frame, H, PAD, scale, W } from "../qfacs/charts";
 import { short } from "../qfacs/format";
@@ -677,7 +681,24 @@ function ReplicateLayout({
   );
 }
 
-/** A standard curve: reporter MFI against concentration, log on both, with the samples on it. */
+/** The math of one number of the last run. */
+const lpMath = (args: Record<string, unknown>): MathRequest => ({ command: "math.legendplex", args });
+
+const curveMath = (analyte: string, number: "curve" | "r2" | "f_test_p") => lpMath({ of: "curve", analyte, number });
+
+const wellMath = ({ well, sample, analyte }: WellResult, number: "mfi" | "concentration" | "final") =>
+  lpMath({ of: "well", well, sample, analyte, number });
+
+/** What the grid shows for a sample, as the results workbook does: its mean, or why there is none. */
+function sampleText(r: SampleResult | undefined): string {
+  if (r === undefined) return "–";
+  if (r.mean !== null) return short(r.mean, 4);
+  if (r.flags.includes("belowLod")) return r.lod !== null ? `< ${short(r.lod, 3)}` : "< LOD";
+  return r.flags.includes("aboveCurve") ? "> curve" : "–";
+}
+
+/** A standard curve: reporter MFI against concentration, log on both, with the samples on it. Its points open to
+ * their math. */
 function CurveChart({
   analyte,
   samples,
@@ -685,10 +706,23 @@ function CurveChart({
   onRestore,
 }: {
   analyte: AnalyteResult;
-  samples: { mfi: number; conc: number | null; label: string }[];
+  samples: { mfi: number; conc: number | null; label: string; math: MathRequest }[];
   excluded: { well: string; level: string; conc: number; mfi: number }[];
   onRestore: (well: string) => void;
 }) {
+  const store = useStore();
+  const opens = (label: string, request: MathRequest) => ({
+    role: "button",
+    tabIndex: 0,
+    "aria-haspopup": "dialog" as const,
+    "aria-label": label,
+    onClick: () => mathStore(store).show(request),
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      mathStore(store).show(request);
+    },
+  });
   const points = analyte.standards.filter((p) => p.expected > 0 && p.mfi_mean > 0);
   const blank = analyte.standards.find((p) => p.level === 0);
   const xs = points.map((p) => p.expected);
@@ -768,7 +802,8 @@ function CurveChart({
             cx={x(clampX(s.conc ?? xAxis.min))}
             cy={y(s.mfi)}
             r={3}
-            className={s.conc === null ? "legendplex-sample off" : "legendplex-sample"}
+            className={s.conc === null ? "legendplex-sample legendplex-math off" : "legendplex-sample legendplex-math"}
+            {...opens(`See the math of ${s.label} for ${analyte.name}`, s.math)}
           >
             <title>{`${s.label}: MFI ${short(s.mfi, 4)}`}</title>
           </circle>
@@ -780,7 +815,11 @@ function CurveChart({
           cx={x(p.expected)}
           cy={y(p.mfi_mean)}
           r={4}
-          className={p.flags.length > 0 ? "qfacs-point legendplex-flagged" : "qfacs-point"}
+          className={p.flags.length > 0 ? "qfacs-point legendplex-math legendplex-flagged" : "qfacs-point legendplex-math"}
+          {...opens(
+            `See the math of C${p.level} for ${analyte.name}`,
+            lpMath({ of: "standard", analyte: analyte.name, level: p.level }),
+          )}
         >
           <title>
             {`C${p.level}: ${short(p.expected, 4)} ${analyte.units}, MFI ${short(p.mfi_mean, 4)}` +
@@ -921,15 +960,15 @@ function Outputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState })
                   {analytes.map((a) => {
                     const r = cell(name, a.name);
                     const flags = r?.flags ?? [];
-                    const value =
-                      r?.mean != null ? short(r.mean, 4) : r?.lod != null ? `< ${short(r.lod, 3)}` : "–";
                     return (
                       <td
                         key={a.name}
                         className={flags.length > 0 ? "legendplex-value flagged" : "legendplex-value"}
                         title={`${r?.wells.join(", ") ?? ""}${r?.cv != null ? ` · CV ${short(r.cv, 3)}%` : ""} · ${flagText(flags)}`}
                       >
-                        {value}
+                        <MathNumber request={r ? lpMath({ of: "sample", analyte: a.name, sample: name }) : null}>
+                          {sampleText(r)}
+                        </MathNumber>
                         {flags.length > 0 && <span className="legendplex-flags">{flagText(flags)}</span>}
                       </td>
                     );
@@ -942,7 +981,7 @@ function Outputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState })
       )}
       <p className="qfacs-hint">
         Mean of replicate wells times the sample's dilution. Flags are QC notes. Tick a sample to show it on the
-        curves; exclude a well under Every well.
+        curves; exclude a well under Every well. Click a number, or a point of a curve, to see its math.
       </p>
 
       <h2>Standard curves</h2>
@@ -957,7 +996,7 @@ function Outputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState })
                 overlay.has(w.sample) &&
                 !w.flags.includes("excluded"),
             )
-            .map((w) => ({ mfi: w.mfi as number, conc: w.concentration, label: `${w.sample} (${w.well})` }));
+            .map((w) => ({ mfi: w.mfi as number, conc: w.concentration, label: `${w.sample} (${w.well})`, math: wellMath(w, "concentration") }));
           const excluded = results.wells
             .filter((w) => w.is_standard && w.analyte === a.name && w.flags.includes("excluded") && w.mfi !== null)
             .map((w) => {
@@ -977,12 +1016,34 @@ function Outputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState })
               <CurveChart analyte={a} samples={samples} excluded={excluded} onRestore={(w) => restore(w, a.name)} />
               <figcaption>
                 <strong>{a.name}</strong>
-                {a.curve
-                  ? ` · ${a.curve.model === "fivepl" ? "5PL" : "4PL"} · R² ${a.curve.r2.toFixed(4)}` +
-                    (a.curve.f_test_p !== null ? ` · F-test p ${short(a.curve.f_test_p, 2)}` : "")
-                  : " · no curve"}
-                {a.lod !== null ? ` · LOD ${short(a.lod, 3)} ${a.units}` : ""}
-                {a.loq !== null ? ` · LOQ ${short(a.loq, 3)} ${a.units}` : ""}
+                {a.curve ? (
+                  <>
+                    {" · "}
+                    <MathNumber request={curveMath(a.name, "curve")}>
+                      {a.curve.model === "fivepl" ? "5PL" : "4PL"}
+                    </MathNumber>
+                    {" · R² "}
+                    <MathNumber request={curveMath(a.name, "r2")}>{a.curve.r2?.toFixed(4) ?? "–"}</MathNumber>
+                    {a.curve.f_test_p !== null && (
+                      <>
+                        {" · F-test p "}
+                        <MathNumber request={curveMath(a.name, "f_test_p")}>{short(a.curve.f_test_p, 2)}</MathNumber>
+                      </>
+                    )}
+                  </>
+                ) : (
+                  " · no curve"
+                )}
+                {(["lod", "loq"] as const).map(
+                  (of) =>
+                    a[of] !== null && (
+                      <Fragment key={of}>
+                        {` · ${of.toUpperCase()} `}
+                        <MathNumber request={lpMath({ of, analyte: a.name })}>{short(a[of], 3)}</MathNumber>
+                        {` ${a.units}`}
+                      </Fragment>
+                    ),
+                )}
                 <select
                   className="legendplex-model"
                   aria-label={`${a.name} curve form`}
@@ -1024,10 +1085,16 @@ function Outputs({ lp, state }: { lp: LegendplexStore; state: LegendplexState })
                 <td>{w.well}</td>
                 <td>{w.sample}</td>
                 <td>{w.analyte}</td>
-                <td>{short(w.mfi, 4)}</td>
+                <td>
+                  <MathNumber request={w.mfi === null ? null : wellMath(w, "mfi")}>{short(w.mfi, 4)}</MathNumber>
+                </td>
                 <td>{w.count}</td>
-                <td>{short(w.concentration, 4)}</td>
-                <td>{short(w.final_concentration, 4)}</td>
+                <td>
+                  <MathNumber request={wellMath(w, "concentration")}>{short(w.concentration, 4)}</MathNumber>
+                </td>
+                <td>
+                  <MathNumber request={wellMath(w, "final")}>{short(w.final_concentration, 4)}</MathNumber>
+                </td>
                 <td>{flagText(w.flags)}</td>
                 <td>
                   {isExcluded(w.well, w.analyte) ? (

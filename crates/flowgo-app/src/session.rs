@@ -381,6 +381,8 @@ pub struct Session {
     pub(crate) jobs: crate::embed::Jobs,
     /// The open workspace's last qFACS run.
     pub(crate) last_qfacs: Mutex<Option<Arc<crate::qfacs::LastRun>>>,
+    /// The open workspace's last LEGENDplex run.
+    pub(crate) last_legendplex: Mutex<Option<Arc<crate::legendplex::LastRun>>>,
     /// The assistant's settings, activity and tool server state.
     pub(crate) assistant: crate::assistant::AssistantState,
 }
@@ -403,6 +405,7 @@ impl Session {
             fitted_scales: Mutex::new(HashMap::new()),
             jobs: crate::embed::Jobs::default(),
             last_qfacs: Mutex::new(None),
+            last_legendplex: Mutex::new(None),
         }
     }
 
@@ -501,6 +504,10 @@ impl Session {
     fn forget_results(&self) {
         self.evaluations.clear();
         *self.last_qfacs.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self
+            .last_legendplex
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Closes the open workspace. Nothing needs saving: every edit was
