@@ -20,10 +20,14 @@ const PER_DECADE: f64 = N as f64 / DECADES;
 /// be debris, in decades: 2.2 times. Doublets have twice that of single
 /// cells, and the white cells of blood differ by less.
 const GAP: f64 = 0.35;
+/// How much more side scatter it must have as well: twice. Dead cells of some
+/// kinds have as little forward scatter as this against live ones, at the
+/// same side scatter, and are no debris.
+const LIFT: f64 = 0.3;
 /// The least share of the events the clusters above debris hold together.
 const LEAST_CELLS: f64 = 0.12;
 /// How far the cells of a sample lie from those of every other when they do
-/// not fit the plate, in decades.
+/// not fit the plate, in decades. Nearer ones pass for the same cells.
 const ALONE: f64 = 0.2;
 /// How far down its sides the cluster of the cells ends on the logarithmic
 /// grid, as a share of its peak. No gate reaches past it: on a linear axis
@@ -32,6 +36,9 @@ const END: f64 = 0.03;
 /// A cluster smaller than this share of the largest one is not taken for the
 /// cells because the rest of the plate has its cells there.
 const RIVAL: f64 = 0.5;
+/// With this share of its events above the debris, a sample is not mostly
+/// debris, even where that is its highest peak.
+const MOST: f64 = 0.5;
 /// How near a cluster lies to the debris of another sample to pass for
 /// debris too, in decades.
 const SAME: f64 = 0.1;
@@ -114,9 +121,24 @@ struct Line {
 }
 
 impl Line {
-    fn keeps(&self, point: [f64; 2]) -> bool {
-        point[0] * self.toward[0] + point[1] * self.toward[1] >= self.at
+    fn along(&self, point: [f64; 2]) -> f64 {
+        point[0] * self.toward[0] + point[1] * self.toward[1]
     }
+
+    fn keeps(&self, point: [f64; 2]) -> bool {
+        self.along(point) >= self.at
+    }
+}
+
+/// The debris of a sample that shows it beside its cells.
+#[derive(Debug, Clone, Copy)]
+struct Seen {
+    /// Where the debris peaks.
+    debris: [f64; 2],
+    /// Where the cells peak.
+    cells: [f64; 2],
+    /// The line between the two.
+    line: Line,
 }
 
 /// What the samples of a plate have in common.
@@ -124,7 +146,7 @@ impl Line {
 pub(crate) struct Plate {
     /// Where each sample that shows debris beside its cells has it, and the
     /// line above it.
-    debris: Vec<([f64; 2], Line)>,
+    debris: Vec<Seen>,
     /// Where the cells of the middle sample peak.
     cells: [f64; 2],
     /// Where the cells of every sample peak.
@@ -218,7 +240,8 @@ impl Survey {
         for at in 1..self.clusters.len() {
             let above: f64 = self.clusters[at..].iter().map(|c| c.share).sum();
             let gap = (self.clusters[at].at[0] - self.clusters[at - 1].at[0]) / PER_DECADE;
-            if gap >= GAP && above >= LEAST_CELLS && self.clusters[at].at[1] > self.clusters[at - 1].at[1] {
+            let lift = (self.clusters[at].at[1] - self.clusters[at - 1].at[1]) / PER_DECADE;
+            if gap >= GAP && lift >= LIFT && above >= LEAST_CELLS {
                 from = at;
             }
         }
@@ -269,6 +292,13 @@ impl Survey {
             toward,
             at: lowest as f64 + 0.5 + start,
         })
+    }
+
+    /// [`Survey::line_between`] where the events thin out between the two:
+    /// `None` when they only grow denser from the debris to the cells.
+    fn valley_between(&self, debris: [f64; 2], cells: [f64; 2]) -> Option<Line> {
+        self.line_between(debris, cells)
+            .filter(|line| line.at > line.along(debris) + 2.0)
     }
 
     /// Where the cells end on the grid, debris left out.
@@ -327,11 +357,20 @@ impl Survey {
         {
             // One cluster, where other samples have their debris: whatever
             // cells there are lie above the line of those.
-            region.on_debris = true;
-            if self.share_above(line) >= LEAST_CELLS {
+            let above = self.share_above(line);
+            region.on_debris = above < MOST;
+            if above >= LEAST_CELLS {
                 region.line = Some(line);
                 region.cells = None;
             }
+        }
+        if region.line.is_none()
+            && let Some((debris, line)) = plate.and_then(|p| p.debris_below(reading.cells.at))
+        {
+            // The same cells have debris in other samples. Here the two have
+            // grown together into one cluster, so the line goes where the
+            // events thin out between them, or else where the others have it.
+            region.line = self.valley_between(debris, reading.cells.at).or(Some(line));
         }
         region.outline = self.outline(&region);
         Some(region)
@@ -340,7 +379,7 @@ impl Survey {
 
 /// What one sample tells about its plate.
 pub(crate) struct Summary {
-    debris: Option<([f64; 2], Line)>,
+    debris: Option<Seen>,
     cells: [f64; 2],
 }
 
@@ -348,9 +387,13 @@ impl Summary {
     pub(crate) fn of(survey: &Survey) -> Option<Summary> {
         let reading = survey.read(None)?;
         Some(Summary {
-            debris: reading
-                .debris
-                .and_then(|debris| Some((debris, survey.line_between(debris, reading.cells.at)?))),
+            debris: reading.debris.and_then(|debris| {
+                Some(Seen {
+                    debris,
+                    cells: reading.cells.at,
+                    line: survey.line_between(debris, reading.cells.at)?,
+                })
+            }),
             cells: reading.cells.at,
         })
     }
@@ -378,13 +421,26 @@ impl Plate {
         alone(at) && 2 * self.all.iter().filter(|other| alone(**other)).count() < self.all.len()
     }
 
+    /// Where the samples whose cells lie near these show their debris, and
+    /// the line above it in the nearest of them.
+    fn debris_below(&self, cells: [f64; 2]) -> Option<([f64; 2], Line)> {
+        let mut near: Vec<&Seen> = self
+            .debris
+            .iter()
+            .filter(|seen| apart(seen.cells, cells) <= ALONE)
+            .collect();
+        near.sort_by(|a, b| apart(a.cells, cells).total_cmp(&apart(b.cells, cells)));
+        let line = near.get(WITNESSES - 1).and(near.first())?.line;
+        Some((middle_point(near.iter().map(|seen| seen.debris))?, line))
+    }
+
     /// The line above the debris of the nearest sample, for a cluster that
     /// lies where several samples have their debris.
     fn debris_line(&self, at: [f64; 2]) -> Option<Line> {
         let mut near: Vec<(f64, Line)> = self
             .debris
             .iter()
-            .map(|(debris, line)| (apart(*debris, at), *line))
+            .map(|seen| (apart(seen.debris, at), seen.line))
             .filter(|(distance, _)| *distance <= SAME)
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));

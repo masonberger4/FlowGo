@@ -10,6 +10,10 @@ FCS files itself and compares its numbers with FlowJo's.
         --wsp "Plate 1.wsp" --manifest manifest.csv \\
         --wsp 30-Jul-2026.wsp --fcs-dir /path/to/unpacked/fcs
 
+--look in place of --wsp takes a workspace whose gates are known not to be a standard
+for automatic ones: tests/private_autogate.rs then prints how far apart they are and
+sets no floor.
+
 Each --wsp is followed by where its FCS files are: --manifest, a CSV with the columns
 path, plate_id, well and begin (matched on $PLATEID, $WELLID and $BEGINDATETIME), or
 --fcs-dir, a folder searched for the sample's $FIL name.
@@ -123,7 +127,8 @@ def by_manifest(path):
 def by_folder(folder):
     def resolve(kw):
         path = os.path.join(folder, os.path.basename(kw.get('$FIL') or ''))
-        return path if os.path.isfile(path) else None
+        # Some instruments leave the extension out of $FIL.
+        return next((p for p in (path, path + '.fcs') if os.path.isfile(p)), None)
     return resolve
 
 
@@ -136,10 +141,10 @@ def main(argv):
     sets = []
     for i in range(1, len(argv), 4):
         flag, wsp_path, where, source = argv[i:i + 4]
-        if flag != '--wsp' or where not in ('--manifest', '--fcs-dir'):
+        if flag not in ('--wsp', '--look') or where not in ('--manifest', '--fcs-dir'):
             sys.exit(__doc__)
         samples, missing = load(wsp_path, by_manifest(source) if where == '--manifest' else by_folder(source))
-        sets.append({'label': 'workspace %d' % (len(sets) + 1), 'samples': samples})
+        sets.append({'label': 'workspace %d' % (len(sets) + 1), 'look': flag == '--look', 'samples': samples})
         gates = sum(len(s['populations']) for s in samples)
         stats = sum(len(p['statistics']) for s in samples for p in s['populations']) + sum(len(s['statistics']) for s in samples)
         print('workspace %d: %d samples, %d populations, %d statistics, %d samples without an FCS file'

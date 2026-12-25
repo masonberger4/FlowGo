@@ -20,7 +20,7 @@
 //! * the overlap of the two sets of events (F1: 1 is the same events).
 //!
 //! A hand-drawn gate is a judgement, so the numbers are a measure and only
-//! a loose floor is asserted.
+//! a loose floor is asserted, and none for a workspace added with `--look`.
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -308,8 +308,11 @@ fn automatic_gates_are_close_to_hand_drawn_ones() {
             }
         }
         if wells > 0 {
-            lowest = lowest.min(by_group.print("one gate for each group", names));
-            lowest = lowest.min(by_well.print("gates fitted to each sample", names));
+            let of_group = by_group.print("one gate for each group", names);
+            let of_well = by_well.print("gates fitted to each sample", names);
+            if set["look"].as_bool() != Some(true) {
+                lowest = lowest.min(of_group).min(of_well);
+            }
         }
     }
     assert!(

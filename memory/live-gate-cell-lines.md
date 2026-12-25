@@ -18,7 +18,7 @@ A well with one group near its own line's gap takes that gap as it is, and is ma
 
 ## Checked
 - Whether the cells kept are free of dye (raw dye per side scatter on one detector, nine half plates of one kind of cells each, December 2026): undyed groups peak at 0.005 to 0.008 and dyed ones at 0.03 to 0.11. The two kinds whose gates changed got a gap of 0.015, between the two; the plate's were 0.020 and 0.056. In the half the plate's gap got most wrong, that gap lay above most of the dyed cells and kept 93% of all cells; the line of its own keeps the 40% with little dye.
-- One kind has a third group at 0.015, between undyed and dyed. Its gap is above that group, with and without a line of its own, so those cells are kept.
+- One kind has a third group at 0.015, between undyed and dyed. Its gap is above that group, with and without a line of its own, so those events are kept by this gate. They are debris without dye, and the cells gate now leaves most of them out (cells-gate-debris.md).
 - Gates drawn by hand on these plates are no proof: some keep a whole dyed group as live. Do not set a limit by them.
 - Eight private unmixed plates with 9 to 21 cell lines: 4 of 669 wells move by over 10 points, all of one line in one dyed group, and all to fewer live cells.
 - The limits were set on these same plates.
