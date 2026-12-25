@@ -1,6 +1,6 @@
 # Results by condition: one table row per condition, against a control (fold change, ratio to isotype)
 
-- Code: crates/flowgo-app/src/conditions.rs (`Conditions` on a TableRecord; reached through tables.create, update, preview and export; `math.condition`), assistant `results_table` with `by`. Interface: app/src/state/conditions.ts, app/src/ui/tables/ConditionsForm.tsx. Tests: crates/flowgo-app/tests/conditions.rs, app/tests/tables.test.ts, app/e2e/conditions.spec.ts.
+- Code: crates/flowgo-app/src/conditions.rs (`Conditions` on a TableRecord; reached through tables.create, update, preview and export; `math.condition`), assistant `results_table` with `by`. Interface: app/src/state/conditions.ts, app/src/ui/tables/ConditionsForm.tsx (settings), ConditionsGrid.tsx (the table; how it is laid out: app-tables.md). Tests: crates/flowgo-app/tests/conditions.rs, app/tests/tables.test.ts, app/e2e/conditions.spec.ts.
 - A condition is a combination of values of plate-map columns (app-plate-map.md); the engine takes any keyword. The table is first computed per sample, formulas included, and then put together: mean, SD (n − 1), n, and ratio to or difference from the control.
 - Unlike the Mean and SD rows of a table per sample, which use rounded numbers as FlowJo does (flowjo-table-export.md), a condition uses the wells' values in full. The screen rounds; files hold full numbers, percentages as numbers.
 
@@ -8,6 +8,8 @@
 - One value of one column (`column`, `control`), looked for among the wells that hold the same in `within`, by default every other column of `by`. All of its wells are pooled, also when they fill several rows.
 - `controls` gives a value another control, or none (null): two antibodies of different isotypes on one plate need it. A value that is a control is compared with itself, so it reads 1 or 0.
 - The ratio is mean ÷ mean, not a mean of ratios, and has no SD. It is empty when the control's mean is not above zero, which unmixed medians of dim cells often are; the reply counts those rows and says to use the difference.
+
+- Counts and percentages are not compared unless `compare.counts` is set ("Counts and percentages too", `compare_counts` for the assistant): how many cells a well gave says little beside another's. The form sets it when a table has nothing else at the moment its control is picked. A table stored before this rule loses those columns until the box is ticked. The Tableau layout keeps the field and leaves it empty.
 
 ## Choices
 - Rows follow the columns of `by` in order; values go by size when all are numbers, else as the samples have them. Values must match exactly, case included.

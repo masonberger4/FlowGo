@@ -70,6 +70,11 @@ pub struct Compare {
     /// The mean divided by the control's, or less the control's.
     #[serde(default, rename = "as")]
     pub how: How,
+    /// Compares counts and percentages too. Left out otherwise: how many
+    /// cells a well gave says little beside another's, and each would take
+    /// up a column.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub counts: bool,
 }
 
 /// How a mean is set against its control's.
@@ -436,6 +441,14 @@ impl<'t> Results<'t> {
         })
     }
 
+    /// Whether a column of the table is set against the control's.
+    fn compares(&self, column: &ColumnRecord) -> bool {
+        self.conditions
+            .compare
+            .as_ref()
+            .is_some_and(|compare| compare.counts || !counts_cells(column))
+    }
+
     fn places(&self) -> Vec<Place> {
         let place = |part, column| Place { part, column };
         let mut places = vec![place(Part::Condition, None); self.conditions.by.len()];
@@ -448,7 +461,7 @@ impl<'t> Results<'t> {
                 continue;
             }
             places.extend([Part::Mean, Part::Sd, Part::N].map(|part| place(part, Some(at))));
-            if self.conditions.compare.is_some() {
+            if self.compares(column) {
                 places.push(place(Part::Compare, Some(at)));
             }
         }
@@ -593,6 +606,19 @@ impl<'t> Results<'t> {
                 if rows.len() == 1 { "it has" } else { "they have" },
                 some_of(&rows)
             ));
+        }
+        let mut calculated = self
+            .shown()
+            .filter(|(_, column)| !matches!(column.value, ColumnSpec::Keyword { .. }))
+            .peekable();
+        if self.conditions.compare.is_some()
+            && calculated.peek().is_some()
+            && !calculated.any(|(_, column)| self.compares(column))
+        {
+            problems.add(
+                "The table has only counts and percentages, which are not compared with the control unless asked for."
+                    .to_owned(),
+            );
         }
         for (at, column) in self.shown() {
             let is_formula = matches!(column.value, ColumnSpec::Formula { .. });
@@ -759,6 +785,11 @@ impl<'t> Results<'t> {
             .collect();
         label(&holds)
     }
+}
+
+/// Whether a column says how many cells there are, as a number or a share.
+fn counts_cells(column: &ColumnRecord) -> bool {
+    matches!(&column.value, ColumnSpec::Statistic { stat, .. } if stat == "count" || stat.starts_with("freq_"))
 }
 
 fn conditions_of(table: &TableRecord) -> Result<&Conditions, AppError> {
@@ -1033,6 +1064,8 @@ impl Results<'_> {
                 let mut cells = about.clone();
                 cells.extend(measure);
                 cells.extend(self.cells(row, &of_column, NumberStyle::Full, no_ratio));
+                // A measure that is not compared leaves that field empty.
+                cells.resize(header.len(), Cell::Empty);
                 rows.push(cells);
             }
         }
@@ -1125,6 +1158,7 @@ mod tests {
             controls: BTreeMap::new(),
             within: within.map(|names| names.iter().map(|name| (*name).to_owned()).collect()),
             how: How::Ratio,
+            counts: false,
         };
         let by = |names: &[&str], compare: Option<Compare>| {
             checked(Some(Conditions {

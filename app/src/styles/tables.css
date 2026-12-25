@@ -1,8 +1,13 @@
 /* The table editor (ui/tables/TableEditor.tsx). */
 
-.tables-sheet {
-  width: min(1200px, 100%);
-  height: min(760px, 100%);
+.fj-veil.tables-veil {
+  padding: 12px;
+}
+
+/* A table of results needs the page. */
+.fj-sheet.tables-sheet {
+  width: 100%;
+  height: 100%;
 }
 
 .tables-body {
@@ -12,6 +17,70 @@
   flex: 1 1 auto;
   min-height: 0;
   padding: 14px 20px 18px;
+}
+
+/* The settings folded away: the table alone scrolls. */
+.tables-body.folded {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.folded .tables-main {
+  overflow: hidden;
+}
+
+.folded .tables-preview {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.folded .tables-grid {
+  flex: 0 1 auto;
+  max-height: none;
+}
+
+.folded .tables-preview > details {
+  flex: none;
+  max-height: 30%;
+  overflow: auto;
+}
+
+.tables-line {
+  margin: 0 0 8px;
+  color: var(--text-soft);
+}
+
+/* The rows and columns of a table, with headings that stay in view. */
+.tables-grid {
+  max-height: 65vh;
+  min-height: 120px;
+  overflow: auto;
+}
+
+.tables-grid .fj-table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.tables-grid thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.tables-grid thead th {
+  position: static;
+  vertical-align: bottom;
+}
+
+.tables-grid tbody th {
+  top: auto;
+  left: 0;
+  z-index: 1;
+  white-space: nowrap;
 }
 
 .tables-side {
@@ -188,5 +257,44 @@
 }
 
 .tables-preview td.tables-held {
+  max-width: 220px;
+  overflow: hidden;
   text-align: left;
+  text-overflow: ellipsis;
+}
+
+/* The columns of one statistic, under its name. */
+.tables-conditions-grid thead .tables-block {
+  padding: 6px 10px 2px;
+  border-bottom: 0;
+  color: var(--text);
+}
+
+.tables-block > span {
+  display: block;
+  max-width: 200px;
+  overflow-wrap: anywhere;
+}
+
+.tables-conditions-grid thead .tables-number {
+  text-align: right;
+}
+
+.tables-grid .tables-conditions-grid td,
+.tables-grid .tables-conditions-grid th {
+  padding: 0 10px;
+}
+
+.tables-grid .tables-conditions-grid td {
+  height: 26px;
+}
+
+.tables-conditions-grid .tables-first {
+  border-left: 1px solid var(--line);
+}
+
+.tables-conditions-grid .tables-stuck {
+  position: sticky;
+  z-index: 1;
+  background: var(--panel);
 }

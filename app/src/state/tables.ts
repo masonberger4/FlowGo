@@ -189,6 +189,8 @@ export interface TablesState {
   parameters: ScaleRow[];
   preview: TablePreview | null;
   loading: boolean;
+  /** What makes up the table is shown; folded away, the table has the page. */
+  settings: boolean;
   /** An export has the math of its numbers on a second sheet. */
   math: boolean;
 }
@@ -205,8 +207,14 @@ const EMPTY: TablesState = {
   parameters: [],
   preview: null,
   loading: false,
+  settings: true,
   math: false,
 };
+
+/** Whether a table opens with its settings: not when its rows are conditions already. */
+function unfolded(tables: readonly TableRow[], id: number | null): boolean {
+  return tables.find((table) => table.id === id)?.conditions === undefined;
+}
 
 export class TablesStore {
   private state: TablesState = EMPTY;
@@ -259,7 +267,9 @@ export class TablesStore {
       picked = paths[tree?.populations.findIndex((row) => row.id === pickedId) ?? -1] ?? [];
       parameters = await host.call<ScaleRow[]>("scales.list", { sample }).catch(() => [] as ScaleRow[]);
     }
-    this.set({ ready: true, tables, groups, current, group, paths, picked, parameters });
+    // Results by condition open as the table alone.
+    const settings = this.state.ready ? this.state.settings : unfolded(tables, current);
+    this.set({ ready: true, settings, tables, groups, current, group, paths, picked, parameters });
     await this.refresh();
   }
 
@@ -283,7 +293,7 @@ export class TablesStore {
   }
 
   pick = (id: number): void => {
-    this.set({ current: id, preview: null });
+    this.set({ current: id, preview: null, settings: unfolded(this.state.tables, id) });
     void this.refresh();
   };
 
@@ -301,6 +311,7 @@ export class TablesStore {
   /** Makes a table, empty or with these columns, as one step of undo. */
   async create(start: { name?: string; columns?: ColumnRecord[] } = {}): Promise<void> {
     const report = await this.main.command<TableReport>("tables.create", start);
+    if (report !== null) this.set({ settings: true });
     await this.adopt(report, report?.ids[0]);
   }
 
@@ -362,6 +373,8 @@ export class TablesStore {
     this.main.toast("info", text, notes);
     await this.load();
   }
+
+  setSettings = (settings: boolean): void => this.set({ settings });
 
   setMath = (math: boolean): void => this.set({ math });
 

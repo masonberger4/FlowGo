@@ -194,6 +194,7 @@ pub(super) fn conditions(
         ("controls", "controls"),
         ("within", "within"),
         ("compare_as", "as"),
+        ("compare_counts", "counts"),
     ] {
         compare.extend(take(key).map(|value| (name.to_owned(), value)));
     }

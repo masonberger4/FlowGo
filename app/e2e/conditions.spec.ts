@@ -50,15 +50,21 @@ test("a table has one row per condition, against its control", async ({ page }) 
   await open();
   await dialog.getByLabel("One row per").selectOption("condition");
   const preview = dialog.getByRole("table", { name: "Preview" });
-  await expect(preview.getByRole("row")).toHaveCount(3);
-  await expect(preview.getByRole("row", { name: "HeLa IgG 1500 707 2" })).toBeVisible();
+  // Two rows of headings and two conditions.
+  await expect(preview.getByRole("row")).toHaveCount(4);
+  await expect(preview.getByRole("row", { name: "HeLa IgG 2 1500 707" })).toBeVisible();
 
   await dialog.getByLabel("Compare by").selectOption("Stain");
   await dialog.getByLabel("Control", { exact: true }).selectOption("IgG");
-  await expect(preview.getByRole("columnheader", { name: "Count | Ratio to control" })).toBeVisible();
-  await expect(preview.getByRole("row", { name: "HeLa HER2 IgG 3500 707 2 2.33" })).toBeVisible();
+  await expect(preview.getByRole("columnheader", { name: "Ratio", exact: true })).toBeVisible();
+  await expect(preview.getByRole("row", { name: "HeLa HER2 2 3500 707 2.33" })).toBeVisible();
+  // Counts are compared since the table has nothing else; unticked, they are not.
+  await dialog.getByLabel("Counts and percentages too").click();
+  await expect(preview.getByRole("columnheader", { name: "Ratio", exact: true })).toHaveCount(0);
+  await dialog.getByLabel("Counts and percentages too").click();
+  await expect(preview.getByRole("columnheader", { name: "Ratio", exact: true })).toBeVisible();
   await dialog.getByLabel("Shown as").selectOption("difference");
-  await expect(preview.getByRole("row", { name: "HeLa HER2 IgG 3500 707 2 2000" })).toBeVisible();
+  await expect(preview.getByRole("row", { name: "HeLa HER2 2 3500 707 2000" })).toBeVisible();
 
   // The difference opens to its two means, and a mean to its wells.
   await preview.getByRole("button", { name: "2000" }).click();
@@ -69,10 +75,11 @@ test("a table has one row per condition, against its control", async ({ page }) 
   await page.keyboard.press("Escape");
   await expect(math).toHaveCount(0);
 
-  // A stain can have no control, and undo gives it back.
+  // A stain can have no control, which then has a column, and undo gives it back.
   await dialog.getByText("Another control for some").click();
   await dialog.getByLabel("Control of HER2").selectOption("none");
-  await expect(preview.getByRole("row", { name: "HeLa HER2 3500 707 2" })).toBeVisible();
+  await expect(preview.getByRole("row", { name: "HeLa HER2 2 3500 707" })).toBeVisible();
+  await expect(preview.getByRole("row", { name: "HeLa IgG IgG 2 1500 707" })).toBeVisible();
   await engine(page, "history.undo");
   await dialog.getByLabel("One row per").selectOption("sample");
   await expect(preview.getByRole("row")).toHaveCount(7);
@@ -101,6 +108,14 @@ test("a table by condition gets percent positive against its control", async ({ 
   const dialog = page.getByRole("dialog", { name: "Tables" });
   const preview = dialog.getByRole("table", { name: "Preview" });
 
+  // Results by condition open as the table alone, on the whole page.
+  await expect(dialog.getByText("3 conditions")).toBeVisible();
+  await expect(dialog.getByText("One row per Cells and Stain. Ratio to IgG with the same Cells.")).toBeVisible();
+  await expect(dialog.getByText("No SD is shown")).toBeVisible();
+  await expect(dialog.getByLabel("Compare by")).toHaveCount(0);
+  await expect(dialog.getByRole("table", { name: "Columns" })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Settings", exact: true }).click();
+
   // Only a percentile from 50 to below 100 can be asked for.
   const add = dialog.getByRole("button", { name: "Add percent positive" });
   await dialog.getByLabel("Percentile of the control").fill("100");
@@ -110,9 +125,22 @@ test("a table by condition gets percent positive against its control", async ({ 
   // The well without a control is told of, and the column stands after the median.
   await expect(page.getByText("Gated the positive cells of 2 samples.")).toBeVisible();
   const headers = preview.getByRole("columnheader");
-  await expect(headers.filter({ hasText: "CD3 FITC+ | Freq. of Parent" })).toHaveCount(4);
+  await expect(headers.filter({ hasText: "CD3 FITC+ | Freq. of Parent" })).toHaveCount(1);
   await expect(headers.nth(3)).toContainText("Median");
-  await expect(headers.nth(7)).toContainText("CD3 FITC+");
+  await expect(headers.nth(4)).toContainText("CD3 FITC+");
+  await expect(headers.nth(5)).toContainText("Count");
+  // Only the median has a ratio: the percentage and the count are not compared.
+  await expect(preview.getByRole("columnheader", { name: "Ratio", exact: true })).toHaveCount(1);
+
+  // The headings stay in view on the way down, the condition on the way to the right.
+  await dialog.getByRole("button", { name: "Hide settings" }).click();
+  await page.setViewportSize({ width: 430, height: 330 });
+  const cells = headers.filter({ hasText: "Cells" });
+  const before = await cells.boundingBox();
+  await dialog.locator(".tables-grid").evaluate((grid) => grid.scrollTo(1000, 1000));
+  expect(await dialog.locator(".tables-grid").evaluate((grid) => [grid.scrollLeft > 0, grid.scrollTop > 0])).toEqual([true, true]);
+  expect(await cells.boundingBox()).toEqual(before);
+  await page.setViewportSize({ width: 1280, height: 720 });
 
   // The gate is an ordinary one of the sample, and says why it is there.
   await dialog.getByRole("button", { name: "Close" }).click();
