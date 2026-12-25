@@ -23,6 +23,7 @@ import {
   type SampleRow,
   type StoredMatrix,
   type UnmixReply,
+  type AskedStain,
 } from "../engine/types";
 import { type PlateSource, plateSources } from "../ui/heatmap/plate";
 import { groupStore } from "./groups";
@@ -54,13 +55,43 @@ export interface ControlDraft {
 export type Target = string;
 
 /**
- * Where the controls are taken from: by hand (""), the samples' names ("names"), a control map ("map:<name>"), or
- * what the cells show, of the samples to unmix ("cells") or of the whole workspace ("cells-all").
+ * Where the controls are taken from: by hand (""), the plate map ("plate-map"), the samples' names ("names"), a
+ * control map ("map:<name>"), or what the cells show, of the samples to unmix ("cells") or of the whole workspace ("cells-all").
  */
 export type ControlSource = string;
 
 /** Whether the controls come from a look at the cells, which takes some seconds and is for the person to confirm. */
 export const fromCells = (source: ControlSource): boolean => source === "cells" || source === "cells-all";
+
+export const PLATE_MAP: ControlSource = "plate-map";
+
+/** The controls the plate map gave for one use, for a line that sums them up. */
+export interface TakenFromMap {
+  /** The stain's name, or null for the unstained ones. */
+  stain: string | null;
+  wells: number;
+  /** How many of them are not among the samples to unmix. */
+  elsewhere: number;
+  /** The map's texts with how many wells have each, the most common first. */
+  says: [string, number][];
+}
+
+/** Sums up what a plate map gave, one entry per use, in the order the controls come. */
+export function takenFromMap(proposed: readonly Proposed[]): TakenFromMap[] {
+  const taken: TakenFromMap[] = [];
+  for (const control of proposed) {
+    const stain = control.stain ?? null;
+    let row = taken.find((known) => known.stain === stain);
+    if (row === undefined) taken.push((row = { stain, wells: 0, elsewhere: 0, says: [] }));
+    row.wells++;
+    if (control.elsewhere) row.elsewhere++;
+    const text = row.says.find(([known]) => known === control.says);
+    if (text === undefined) row.says.push([control.says ?? "", 1]);
+    else text[1]++;
+  }
+  for (const row of taken) row.says.sort((a, b) => b[1] - a[1]);
+  return taken;
+}
 
 export const mapSource = (name: string): ControlSource => `map:${name}`;
 
@@ -87,6 +118,14 @@ export interface CompState {
   maps: ControlMap[];
   /** What the engine said about the controls it took, as sentences. */
   notes: string[];
+  /** What the plate map gave, summed up. */
+  taken: TakenFromMap[];
+  /** What the plate map says that FlowGo cannot read, for the person to answer. */
+  unread: AskedStain[];
+  /** What the person answered, by the map's text: "unstained", "not a control" or a stain. */
+  answers: Record<string, string>;
+  /** Samples the person took out of the controls the plate map gave. They stay out when it is asked again. */
+  rejected: number[];
   /** What the engine is doing for this screen. */
   working: "run" | "apply" | "edit" | "propose" | "unmix" | null;
   saved: MatrixRow[];
@@ -238,6 +277,10 @@ const START: CompState = {
   source: "",
   maps: [],
   notes: [],
+  taken: [],
+  unread: [],
+  answers: {},
+  rejected: [],
   working: null,
   saved: [],
   viewing: null,
@@ -287,6 +330,21 @@ export class CompStore {
     void this.loadChannels();
     void this.loadSaved();
     void this.loadMaps();
+    void this.offerPlateMap();
+  };
+
+  /** Fills an empty list from the plate map, when there is one that says what the wells were stained with. */
+  private offerPlateMap = async (): Promise<void> => {
+    const { controls, source, working } = this.state;
+    if (controls.length > 0 || working !== null || (source !== "" && source !== PLATE_MAP)) return;
+    const labelled = this.main.get().samples.some((row) => Object.keys(row.labels ?? {}).length > 0);
+    if (!labelled) return;
+    await this.takeControls(PLATE_MAP);
+    const now = this.state;
+    // A map about other things is no reason to say anything before the person asks.
+    if (now.source === PLATE_MAP && now.controls.length === 0 && now.unread.length === 0) {
+      this.set({ source: "", notes: [] });
+    }
   };
 
   hide = (): void => this.set({ open: false });
@@ -322,7 +380,11 @@ export class CompStore {
 
   removeControl = (sample: number): void => {
     const first = this.state.controls[0]?.sample;
-    this.edited({ controls: this.state.controls.filter((control) => control.sample !== sample) });
+    const { source, rejected } = this.state;
+    this.edited({
+      controls: this.state.controls.filter((control) => control.sample !== sample),
+      ...(source === PLATE_MAP ? { rejected: [...rejected, sample] } : {}),
+    });
     if (first === sample) void this.loadChannels();
   };
 
@@ -331,6 +393,7 @@ export class CompStore {
     this.proposing++;
     if (this.state.working === "propose") this.set({ working: null });
     this.set({ controls: [], preview: null, stale: false, channels: null, storedAs: null, source: "", notes: [], asking: null });
+    this.set({ taken: [], unread: [], rejected: [] });
   };
 
   private change(sample: number, patch: Partial<ControlDraft>): void {
@@ -391,18 +454,20 @@ export class CompStore {
   };
 
   /**
-   * Takes the controls a control map or the samples' names give for the samples being unmixed, in place of
-   * those of an earlier proposal. Reads no events, unless it is the cells that are asked, and stores nothing.
+   * Takes the controls a control map, the plate map or the samples' names give for the samples being unmixed, in
+   * place of those of an earlier proposal. Reads no events, unless it is the cells that are asked, and stores nothing.
    */
   takeControls = async (source: ControlSource): Promise<void> => {
     if (this.state.working !== null && this.state.working !== "propose") return;
     const asked = ++this.proposing;
+    if (source !== this.state.source) this.set({ rejected: [] });
     if (source === "") {
-      this.set({ source, notes: [], working: null });
+      this.set({ source, notes: [], taken: [], unread: [], working: null });
       return;
     }
     this.set({ source, working: "propose" });
     let proposed: Proposed[] = [];
+    let unread: AskedStain[] = [];
     let notes: string[];
     try {
       const reply = await this.main.host.call<Proposal>("comp.propose", {
@@ -410,10 +475,14 @@ export class CompStore {
         ...(fromCells(source)
           ? { cells: true, ...(source === "cells-all" ? { beside: this.samplesOf("all") } : {}) }
           : source === "names"
-            ? {}
-            : { map: source.slice(mapSource("").length) }),
+            ? { by: "names" }
+            : source === PLATE_MAP
+              ? { by: "plate_map", stains: this.state.answers }
+              : { map: source.slice(mapSource("").length) }),
       });
-      proposed = reply.controls;
+      const { rejected } = this.state;
+      proposed = reply.controls.filter((control) => !rejected.includes(control.sample));
+      unread = reply.asked;
       notes = reply.notes;
     } catch (error) {
       // Said beside the lists, because another choice there is what puts it right.
@@ -421,17 +490,26 @@ export class CompStore {
     }
     if (asked !== this.proposing) return;
     this.edited({ controls: withProposed(this.state.controls, proposed, fromCells(source)), notes, working: null });
+    this.set({ taken: source === PLATE_MAP ? takenFromMap(proposed) : [], unread });
     await this.loadChannels();
+  };
+
+  /** Says what a text of the plate map means, or takes the answer back with null, and asks the map again. */
+  answerStain = async (text: string, meaning: string | null): Promise<void> => {
+    const { [text]: _, ...answers } = this.state.answers;
+    this.set({ answers: meaning === null ? answers : { ...answers, [text]: meaning } });
+    await this.takeControls(PLATE_MAP);
   };
 
   /**
    * Unmixes the plate in one step: builds the matrix from the controls listed, stores it and gives it to the
    * samples, as one step of undo. With no control listed it first takes those the samples' names give. What the
-   * cells show is only listed: the person has to look at it before it is used.
+   * cells or the plate map give is only listed: the person has to look at it before it is used.
    */
   unmix = async (): Promise<void> => {
     if (this.state.working !== null || this.scoped().length === 0) return;
-    if (this.state.controls.length === 0 && fromCells(this.state.source)) return this.takeControls(this.state.source);
+    const { source } = this.state;
+    if (this.state.controls.length === 0 && (fromCells(source) || source === PLATE_MAP)) return this.takeControls(source);
     if (this.state.controls.length === 0) await this.takeControls(this.state.source === "" ? "names" : this.state.source);
     else if (this.state.channels === null) await this.loadChannels();
     // What is missing is said beside the lists and the button.

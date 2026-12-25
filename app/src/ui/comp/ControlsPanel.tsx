@@ -258,7 +258,7 @@ export function ControlsPanel({ comp, state }: { comp: CompStore; state: CompSta
           {targets === 0
             ? "Pick the samples to unmix first."
             : controls.length === 0
-              ? "With no control listed, FlowGo looks for them in the samples' names."
+              ? "With no control listed, FlowGo looks for them in the plate map or the samples' names."
               : (blocked ??
                 `Build and apply gives the matrix to ${targets.toLocaleString("en-US")} ${targets === 1 ? "sample" : "samples"} in one step, which undo takes back.`)}
         </span>

@@ -8,8 +8,9 @@
 //!
 //! * `comp.propose` answers, for the samples of a plate, which of them
 //!   FlowGo would take as controls and why: from a control map by well, or
-//!   else from what the samples' names say. When asked to, it looks at the
-//!   cells instead ([`flowgo_comp::suggest`]), for plates whose names say
+//!   else from what the plate map says of the wells
+//!   ([`crate::map_controls`]), or else from the samples' names. When asked
+//!   to, it looks at the cells instead ([`flowgo_comp::suggest`]), for plates whose names say
 //!   nothing. It stores nothing.
 //! * `comp.unmix` does the whole step: it takes the controls given, those
 //!   of a control map, or else FlowGo's own proposal, builds the matrix
@@ -23,6 +24,7 @@
 //! ones that agree and says which it left out
 //! ([`flowgo_comp::quality`]).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -36,6 +38,7 @@ use crate::comp::{
     ApplyArgs, ChannelArgs, CompReport, ControlSpec, ControlUse, Method, Preview, RunArgs, Setup, comp_error,
 };
 use crate::error::AppError;
+use crate::map_controls::{self, AskedStain};
 use crate::session::Session;
 
 /// The most control maps that are kept.
@@ -79,14 +82,32 @@ pub struct MapName {
     pub name: String,
 }
 
+/// Where a proposal without a control map comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposeBy {
+    /// What the samples' names say.
+    Names,
+    /// What the plate map says of the wells.
+    PlateMap,
+}
+
 /// The arguments of `comp.propose`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProposeArgs {
     /// The samples of the plate.
     pub samples: Vec<u64>,
-    /// The control map to go by. Without one the samples' names decide.
+    /// The control map to go by.
     #[serde(default)]
     pub map: Option<String>,
+    /// What to go by without a control map. When it is left out, the plate
+    /// map when it says what the wells were stained with, else the names.
+    #[serde(default)]
+    pub by: Option<ProposeBy>,
+    /// What texts of the plate map's stain columns mean, as the person said:
+    /// "unstained", "not a control", or the name of the one stain.
+    #[serde(default)]
+    pub stains: BTreeMap<String, String>,
     /// Look at the cells of the samples instead of at names or a map. Reads
     /// a part of every file and takes some seconds.
     #[serde(default)]
@@ -109,17 +130,27 @@ pub struct Proposed {
     pub well: Option<String>,
     /// Why FlowGo would take it, as a sentence.
     pub why: String,
+    /// What the plate map says of it, when that is why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub says: Option<String>,
+    /// Whether it is not among the samples asked about.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
 }
 
 /// The reply of `comp.propose`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Proposal {
-    /// Where the proposal comes from: "map", "names", "cells" or "none".
+    /// Where the proposal comes from: "map", "plate_map", "names", "cells"
+    /// or "none".
     pub source: &'static str,
     /// The control map that was used.
     pub map: Option<String>,
     /// The controls, in the samples' order.
     pub controls: Vec<Proposed>,
+    /// What the plate map says that FlowGo cannot read, for the person to
+    /// answer in `stains`.
+    pub asked: Vec<AskedStain>,
     /// What the person should know, as sentences.
     pub notes: Vec<String>,
     /// The names of the control maps that are kept.
@@ -138,6 +169,15 @@ pub struct UnmixArgs {
     /// to `controls`.
     #[serde(default)]
     pub map: Option<String>,
+    /// Add the controls that `comp.propose` gives by this.
+    #[serde(default)]
+    pub by: Option<ProposeBy>,
+    /// What texts of the plate map mean, as for `comp.propose`.
+    #[serde(default)]
+    pub stains: BTreeMap<String, String>,
+    /// Samples not to take as controls, whatever a map or a proposal says.
+    #[serde(default)]
+    pub leave_out: Vec<u64>,
     /// Keep the controls that are among `samples` as a control map of this
     /// name, for the next plate.
     #[serde(default)]
@@ -233,14 +273,16 @@ fn stains_named<'a>(text: &str, known: &'a [String]) -> Vec<&'a str> {
 }
 
 /// One sample of the plate, copied out of the workspace.
-struct Member {
-    id: u64,
-    name: String,
-    well: Option<String>,
+pub(crate) struct Member {
+    pub(crate) id: u64,
+    pub(crate) name: String,
+    pub(crate) well: Option<String>,
     plate: Option<String>,
     /// The name and the keywords that may say what the sample is.
     texts: Vec<String>,
-    path: String,
+    pub(crate) path: String,
+    /// What the workspace says it holds, such as a plate map's columns.
+    pub(crate) labels: BTreeMap<String, String>,
 }
 
 /// The row and the column a sample stands in, each with its plate, so that
@@ -385,7 +427,13 @@ impl Session {
             .ok_or_else(|| AppError::not_found(format!("There is no control map named {}.", name.trim())))
     }
 
-    fn members(&self, samples: &[u64]) -> Result<Vec<Member>, AppError> {
+    pub(crate) fn sample_ids(&self) -> Result<Vec<u64>, AppError> {
+        let guard = self.lock();
+        let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+        Ok(open.samples.keys().copied().collect())
+    }
+
+    pub(crate) fn members(&self, samples: &[u64]) -> Result<Vec<Member>, AppError> {
         let guard = self.lock();
         let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
         samples
@@ -409,6 +457,7 @@ impl Session {
                     plate: record.plate().map(str::to_owned),
                     texts,
                     path: record.path.clone(),
+                    labels: record.labels(),
                 })
             })
             .collect()
@@ -443,6 +492,8 @@ impl Session {
                         name: member.name.clone(),
                         well: member.well.clone(),
                         why: format!("Well {} in the control map {}.", entry.well, map.name),
+                        says: None,
+                        elsewhere: false,
                     }),
                     (Some(_), Some(_)) => {
                         return Err(AppError::invalid(format!(
@@ -465,7 +516,29 @@ impl Session {
                 source: "map",
                 map: Some(map.name),
                 controls,
+                asked: Vec::new(),
                 notes,
+                maps,
+            });
+        }
+
+        let by_plate_map = match arguments.by {
+            Some(by) => by == ProposeBy::PlateMap,
+            None => map_controls::names_stains(&members),
+        };
+        if by_plate_map && map_controls::names_stains(&members) {
+            return self.propose_from_plate_map(&arguments.samples, &arguments.stains, maps);
+        }
+        if by_plate_map {
+            return Ok(Proposal {
+                source: "none",
+                map: None,
+                controls: Vec::new(),
+                asked: Vec::new(),
+                notes: vec![map_controls::no_stain_column(&members).unwrap_or_else(|| {
+                    "These samples have no plate map. Paste or import one that says what the wells were stained with, or take the controls from elsewhere."
+                        .to_owned()
+                })],
                 maps,
             });
         }
@@ -496,6 +569,8 @@ impl Session {
                     name: member.name.clone(),
                     well: member.well.clone(),
                     why: "Its name says it is unstained.".to_owned(),
+                    says: None,
+                    elsewhere: false,
                 });
                 continue;
             }
@@ -519,10 +594,13 @@ impl Session {
                     name: member.name.clone(),
                     well: member.well.clone(),
                     why: format!("Its name holds the stain {stain} and no other."),
+                    says: None,
+                    elsewhere: false,
                 });
             }
         }
         if controls.is_empty() {
+            notes.extend(map_controls::no_stain_column(&members));
             notes.push(
                 "The samples' names do not say which are controls. Pick the control wells and say what each is for, or let FlowGo look for them in the cells; they can then be kept as a control map for the next plate."
                     .to_owned(),
@@ -537,6 +615,7 @@ impl Session {
             source: if controls.is_empty() { "none" } else { "names" },
             map: None,
             controls,
+            asked: Vec::new(),
             notes,
             maps,
         })
@@ -588,6 +667,8 @@ impl Session {
                 name: looked[at].name.clone(),
                 well: looked[at].well.clone(),
                 why,
+                says: None,
+                elsewhere: false,
             });
         };
         let step = found.plain.len().div_ceil(PLAIN_LIMIT).max(1);
@@ -708,6 +789,7 @@ impl Session {
             source: if controls.is_empty() { "none" } else { "cells" },
             map: None,
             controls,
+            asked: Vec::new(),
             notes,
             maps,
         })
@@ -739,22 +821,44 @@ impl Session {
                 name: member.name,
                 well: member.well,
                 why: "Picked.".to_owned(),
+                says: None,
+                elsewhere: false,
             })
             .collect();
         let named_map = arguments.map.as_deref().filter(|name| !name.trim().is_empty());
-        if named_map.is_some() || controls.is_empty() {
+        if named_map.is_some() || arguments.by.is_some() || controls.is_empty() {
             let proposal = self.comp_propose(&ProposeArgs {
                 samples: arguments.samples.clone(),
                 map: named_map.map(str::to_owned),
+                by: arguments.by,
+                stains: arguments.stains.clone(),
                 // What the cells show is for a person to confirm first.
                 cells: false,
                 beside: Vec::new(),
             })?;
             notes.extend(proposal.notes);
+            notes.extend(proposal.asked.iter().map(|asked| {
+                format!(
+                    "The plate map says {} for {}, which FlowGo cannot read, so {} not used as {}.",
+                    asked.text,
+                    if asked.samples == 1 {
+                        "1 sample".to_owned()
+                    } else {
+                        format!("{} samples", asked.samples)
+                    },
+                    if asked.samples == 1 { "it was" } else { "they were" },
+                    if asked.samples == 1 {
+                        "a control"
+                    } else {
+                        "controls"
+                    },
+                )
+            }));
             for proposed in proposal.controls {
-                if !controls
-                    .iter()
-                    .any(|known| known.control.sample == proposed.control.sample)
+                if !arguments.leave_out.contains(&proposed.control.sample)
+                    && !controls
+                        .iter()
+                        .any(|known| known.control.sample == proposed.control.sample)
                 {
                     controls.push(proposed);
                 }

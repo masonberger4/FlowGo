@@ -5,7 +5,7 @@
 - Quality is stored with the matrix: `Setup.quality` under SETUP_KIND, returned by comp.get. The screen passes the preview's quality along at apply.
 - The samples themselves are checked for light no row explains (unexplained-light.md) and for detectors that read below zero (below-zero.md).
 - Control maps are by well and live in `<data_dir>/control-maps.json`, not in a workspace. A map covers the wells of the plate being unmixed only: a control on another plate is used but not kept in the map, and the reply says so. Wells are matched without regard to case or a leading zero.
-- comp.propose reads no events unless asked to look at the cells (suggest-controls.md): a map by well, else names ("Unstained" and the like; a stain when the name holds exactly one of the stain names the instrument wrote for its detectors).
+- comp.propose reads no events unless asked to look at the cells (suggest-controls.md): a map by well, else the plate map (map-controls.md), else names ("Unstained" and the like; a stain when the name holds exactly one of the stain names the instrument wrote for its detectors).
 
 ## Choices (FlowGo's own; FlowJo publishes no grading)
 - Good: stain index at least 20 and at least 100 stained events. Poor: index under 10 or under 50 events. Weak: between.
@@ -23,4 +23,4 @@
 
 ## Not built
 - Held-out background figures. Autofluorescence per cell type gave no gain: autofluorescence.md. Saturated events: auto-compensation.md.
-- comp.unmix took about 16 s for 88 controls of 44 detectors on a 4-core cloud container (measured once, release build): the controls are read three times (analysis, autofluorescence, background).
+- Reading the controls once. They are read three times (analysis, autofluorescence, background), but that is not where the time goes: with 98 controls of 44 detectors, 42 of them unstained, 28 of 34 s went to the autofluorescence search. With the search shared out and made on a part of the events (autofluorescence.md) the step took 10 s for 138 controls (4-core cloud container, release build, files read before).

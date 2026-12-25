@@ -100,6 +100,7 @@
 .comp-control-fields input,
 .comp-control-fields select,
 .comp-plate select,
+.comp-ask input,
 .comp-map-form input,
 .comp-apply input,
 .comp-apply select {
@@ -114,6 +115,7 @@
 
 .comp-control-fields input:focus-visible,
 .comp-plate select:focus-visible,
+.comp-ask input:focus-visible,
 .comp-map-form input:focus-visible,
 .comp-control-fields select:focus-visible,
 .comp-apply input:focus-visible,
@@ -154,6 +156,51 @@
   gap: 4px 10px;
   color: var(--text-soft);
   font-size: 12px;
+}
+
+.comp-from-map {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.comp-from-map > p {
+  color: var(--text-soft);
+}
+
+.comp-from-map ul {
+  display: grid;
+  gap: 4px;
+}
+
+.comp-from-map small {
+  display: block;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.comp-ask {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.comp-ask-name {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: 6px;
+}
+
+.comp-ask-name input {
+  flex: 1;
+}
+
+.comp-answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
 }
 
 .comp-map-form {

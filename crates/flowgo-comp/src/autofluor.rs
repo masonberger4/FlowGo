@@ -325,6 +325,10 @@ impl AfModel {
     /// finds kinds that a search stopping at the first weak split misses.
     /// The same events always give the same signatures.
     ///
+    /// The search takes time in proportion to the events. Of more than 60,000
+    /// it is made on that many at even steps, and all events are then grouped
+    /// around what it found.
+    ///
     /// The signatures come out with the most common first, named "AF 1",
     /// "AF 2" and so on.
     pub fn discover(events: &UnstainedEvents, options: &AfOptions) -> Result<AfModel, CompError> {
@@ -353,94 +357,20 @@ impl AfModel {
         let total: f64 = lengths.iter().sum();
         let cloud = Cloud { m, rows: &scaled };
         let all: Vec<usize> = (0..lit.len()).collect();
-        let first = cloud
-            .direction(&all)
-            .ok_or_else(|| CompError::Invalid("the unstained events have no signal on balance".into()))?;
-        let min_events = options.min_events.max(1);
-        let mut centroids = vec![first];
-        let mut labels = vec![0usize; all.len()];
-
-        // Split.
-        loop {
+        let none = || CompError::Invalid("the unstained events have no signal on balance".into());
+        let (centroids, labels) = if all.len() <= SEARCHED {
+            cloud.kinds(&all, &lengths, options).ok_or_else(none)?
+        } else {
+            // The search takes evenly spaced events, so every sample has its
+            // part; the signatures are then set by all of them.
+            let some: Vec<usize> = (0..all.len())
+                .filter(|i| kept(*i as u64, all.len() as u64, SEARCHED as u64))
+                .collect();
+            let (mut centroids, _) = cloud.kinds(&some, &lengths, options).ok_or_else(none)?;
+            let mut labels = vec![0usize; all.len()];
             cloud.regroup(&all, &mut centroids, &mut labels, options.max_iterations);
-            if centroids.len() >= options.max_signatures.max(1) {
-                break;
-            }
-            let mut best: Option<(usize, Split)> = None;
-            for (k, centroid) in centroids.iter().enumerate() {
-                let members: Vec<usize> = (0..all.len()).filter(|i| labels[*i] == k).collect();
-                let Some(split) = cloud.split(&members, centroid, min_events, options.max_iterations) else {
-                    continue;
-                };
-                if best.as_ref().is_none_or(|(_, b)| split.gain > b.gain) {
-                    best = Some((k, split));
-                }
-            }
-            match best {
-                Some((k, split)) if split.gain > 0.0 => {
-                    centroids[k] = split.first;
-                    centroids.push(split.second);
-                }
-                _ => break,
-            }
-        }
-
-        // Merge back. A group's direction is the direction of the sum of
-        // its members, and it explains the length of that sum. So merging
-        // two groups loses the two lengths less the length of the two sums
-        // added up. A group that regrouping left too small is merged
-        // whatever it loses.
-        while centroids.len() > 1 {
-            let k = centroids.len();
-            let mut sums = vec![vec![0.0; m]; k];
-            let mut counts = vec![0usize; k];
-            for (i, label) in labels.iter().enumerate() {
-                sums[*label]
-                    .iter_mut()
-                    .zip(cloud.row(i))
-                    .for_each(|(s, v)| *s += v);
-                counts[*label] += 1;
-            }
-            let unexplained = total - sums.iter().map(|sum| norm(sum)).sum::<f64>();
-            let mut least: Option<(usize, usize, f64)> = None;
-            let mut small: Option<(usize, usize, f64)> = None;
-            for a in 0..k {
-                for b in a + 1..k {
-                    let joined: Vec<f64> = sums[a].iter().zip(&sums[b]).map(|(x, y)| x + y).collect();
-                    let loss = norm(&sums[a]) + norm(&sums[b]) - norm(&joined);
-                    if least.is_none_or(|(_, _, best)| loss < best) {
-                        least = Some((a, b, loss));
-                    }
-                    if (counts[a] < min_events || counts[b] < min_events)
-                        && small.is_none_or(|(_, _, best)| loss < best)
-                    {
-                        small = Some((a, b, loss));
-                    }
-                }
-            }
-            let merge = match (small, least) {
-                (Some((a, b, _)), _) => Some((a, b)),
-                (None, Some((a, b, loss))) if loss < options.min_gain * (unexplained + loss) => Some((a, b)),
-                _ => None,
-            };
-            let Some((a, b)) = merge else {
-                break;
-            };
-            let joined: Vec<f64> = sums[a].iter().zip(&sums[b]).map(|(x, y)| x + y).collect();
-            centroids[a] = joined;
-            if !make_unit(&mut centroids[a]) {
-                break;
-            }
-            centroids.remove(b);
-            for label in &mut labels {
-                if *label == b {
-                    *label = a;
-                } else if *label > b {
-                    *label -= 1;
-                }
-            }
-            cloud.regroup(&all, &mut centroids, &mut labels, options.max_iterations);
-        }
+            (centroids, labels)
+        };
 
         let unexplained = cloud.unexplained(&all, &centroids, &labels);
         let mut found = Vec::new();
@@ -646,6 +576,14 @@ struct Cloud<'a> {
     rows: &'a [f64],
 }
 
+/// The most events in which the kinds of cells are looked for. Of more, this
+/// many at even steps are searched, and all of them set the result.
+const SEARCHED: usize = 60_000;
+
+/// How many events are given to directions at a time. Fewer are not worth
+/// more than one thread.
+const SHARE: usize = 5_000;
+
 impl Cloud<'_> {
     fn row(&self, event: usize) -> &[f64] {
         &self.rows[event * self.m..(event + 1) * self.m]
@@ -664,9 +602,35 @@ impl Cloud<'_> {
     /// direction to the sum of its members, until nothing changes.
     /// `labels[at]` is the direction of `members[at]`.
     fn regroup(&self, members: &[usize], centroids: &mut [Vec<f64>], labels: &mut [usize], rounds: usize) {
-        let mut sums = vec![vec![0.0; self.m]; centroids.len()];
         for round in 0..rounds.max(1) {
+            let (changed, mut sums) = self.nearest(members, centroids, labels);
+            if round > 0 && changed == 0 {
+                break;
+            }
+            for (centroid, sum) in centroids.iter_mut().zip(&mut sums) {
+                // A direction that lost all its members stays where it was.
+                if make_unit(sum) {
+                    centroid.copy_from_slice(sum);
+                }
+            }
+        }
+    }
+
+    /// Gives every member the direction it is closest to. Returns how many
+    /// changed, and the sum of each direction's members.
+    ///
+    /// The members are summed in parts of a fixed size, which are shared out
+    /// among the processors, so the answer does not depend on how many
+    /// there are.
+    fn nearest(
+        &self,
+        members: &[usize],
+        centroids: &[Vec<f64>],
+        labels: &mut [usize],
+    ) -> (usize, Vec<Vec<f64>>) {
+        let work = |(labels, members): (&mut [usize], &[usize])| {
             let mut changed = 0usize;
+            let mut sums = vec![vec![0.0; self.m]; centroids.len()];
             for (label, i) in labels.iter_mut().zip(members) {
                 let row = self.row(*i);
                 let mut best = (0, f64::NEG_INFINITY);
@@ -680,26 +644,48 @@ impl Cloud<'_> {
                     *label = best.0;
                     changed += 1;
                 }
+                sums[best.0].iter_mut().zip(row).for_each(|(s, v)| *s += v);
             }
-            if round > 0 && changed == 0 {
-                break;
+            (changed, sums)
+        };
+        let parts: Vec<_> = labels.chunks_mut(SHARE).zip(members.chunks(SHARE)).collect();
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(parts.len());
+        let done: Vec<_> = if threads < 2 {
+            parts.into_iter().map(work).collect()
+        } else {
+            let each = parts.len().div_ceil(threads);
+            let mut shares: Vec<Vec<_>> = Vec::with_capacity(threads);
+            let mut parts = parts.into_iter().peekable();
+            while parts.peek().is_some() {
+                shares.push(parts.by_ref().take(each).collect());
             }
-            for sum in &mut sums {
-                sum.fill(0.0);
-            }
-            for (label, i) in labels.iter().zip(members) {
-                sums[*label]
-                    .iter_mut()
-                    .zip(self.row(*i))
-                    .for_each(|(s, v)| *s += v);
-            }
-            for (centroid, sum) in centroids.iter_mut().zip(&mut sums) {
-                // A direction that lost all its members stays where it was.
-                if make_unit(sum) {
-                    centroid.copy_from_slice(sum);
-                }
+            std::thread::scope(|scope| {
+                let work = &work;
+                let threads: Vec<_> = shares
+                    .into_iter()
+                    .map(|share| scope.spawn(move || share.into_iter().map(work).collect::<Vec<_>>()))
+                    .collect();
+                threads
+                    .into_iter()
+                    .flat_map(|thread| {
+                        thread
+                            .join()
+                            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                    })
+                    .collect()
+            })
+        };
+        let mut changed = 0;
+        let mut sums = vec![vec![0.0; self.m]; centroids.len()];
+        for (more, part) in done {
+            changed += more;
+            for (sum, part) in sums.iter_mut().zip(part) {
+                sum.iter_mut().zip(part).for_each(|(s, v)| *s += v);
             }
         }
+        (changed, sums)
     }
 
     /// What the directions leave unexplained of `members`.
@@ -712,6 +698,149 @@ impl Cloud<'_> {
                 norm(row) - dot(row, &centroids[*label])
             })
             .sum()
+    }
+
+    /// The kinds of cells among `members`: a direction for each, and the
+    /// kind of every member. `lengths` holds the length of every row. `None`
+    /// when the members have no signal on balance.
+    fn kinds(
+        &self,
+        members: &[usize],
+        lengths: &[f64],
+        options: &AfOptions,
+    ) -> Option<(Vec<Vec<f64>>, Vec<usize>)> {
+        let m = self.m;
+        let total: f64 = members.iter().map(|i| lengths[*i]).sum();
+        let first = self.direction(members)?;
+        let min_events = options.min_events.max(1);
+        let mut centroids = vec![first];
+        let mut labels = vec![0usize; members.len()];
+
+        // Split.
+        loop {
+            self.regroup(members, &mut centroids, &mut labels, options.max_iterations);
+            if centroids.len() >= options.max_signatures.max(1) {
+                break;
+            }
+            let mut best: Option<(usize, Split)> = None;
+            for (k, split) in self
+                .splits(members, &centroids, &labels, options)
+                .into_iter()
+                .enumerate()
+            {
+                let Some(split) = split else {
+                    continue;
+                };
+                if best.as_ref().is_none_or(|(_, b)| split.gain > b.gain) {
+                    best = Some((k, split));
+                }
+            }
+            match best {
+                Some((k, split)) if split.gain > 0.0 => {
+                    centroids[k] = split.first;
+                    centroids.push(split.second);
+                }
+                _ => break,
+            }
+        }
+
+        // Merge back. A group's direction is the direction of the sum of
+        // its members, and it explains the length of that sum. So merging
+        // two groups loses the two lengths less the length of the two sums
+        // added up. A group that regrouping left too small is merged
+        // whatever it loses.
+        while centroids.len() > 1 {
+            let k = centroids.len();
+            let mut sums = vec![vec![0.0; m]; k];
+            let mut counts = vec![0usize; k];
+            for (i, label) in members.iter().zip(&labels) {
+                sums[*label]
+                    .iter_mut()
+                    .zip(self.row(*i))
+                    .for_each(|(s, v)| *s += v);
+                counts[*label] += 1;
+            }
+            let unexplained = total - sums.iter().map(|sum| norm(sum)).sum::<f64>();
+            let mut least: Option<(usize, usize, f64)> = None;
+            let mut small: Option<(usize, usize, f64)> = None;
+            for a in 0..k {
+                for b in a + 1..k {
+                    let joined: Vec<f64> = sums[a].iter().zip(&sums[b]).map(|(x, y)| x + y).collect();
+                    let loss = norm(&sums[a]) + norm(&sums[b]) - norm(&joined);
+                    if least.is_none_or(|(_, _, best)| loss < best) {
+                        least = Some((a, b, loss));
+                    }
+                    if (counts[a] < min_events || counts[b] < min_events)
+                        && small.is_none_or(|(_, _, best)| loss < best)
+                    {
+                        small = Some((a, b, loss));
+                    }
+                }
+            }
+            let merge = match (small, least) {
+                (Some((a, b, _)), _) => Some((a, b)),
+                (None, Some((a, b, loss))) if loss < options.min_gain * (unexplained + loss) => Some((a, b)),
+                _ => None,
+            };
+            let Some((a, b)) = merge else {
+                break;
+            };
+            let joined: Vec<f64> = sums[a].iter().zip(&sums[b]).map(|(x, y)| x + y).collect();
+            centroids[a] = joined;
+            if !make_unit(&mut centroids[a]) {
+                break;
+            }
+            centroids.remove(b);
+            for label in &mut labels {
+                if *label == b {
+                    *label = a;
+                } else if *label > b {
+                    *label -= 1;
+                }
+            }
+            self.regroup(members, &mut centroids, &mut labels, options.max_iterations);
+        }
+        Some((centroids, labels))
+    }
+
+    /// The best cut of each group of `members`, all looked for at once.
+    fn splits(
+        &self,
+        members: &[usize],
+        centroids: &[Vec<f64>],
+        labels: &[usize],
+        options: &AfOptions,
+    ) -> Vec<Option<Split>> {
+        let one = |k: usize| {
+            let group: Vec<usize> = members
+                .iter()
+                .zip(labels)
+                .filter(|(_, label)| **label == k)
+                .map(|(i, _)| *i)
+                .collect();
+            self.split(
+                &group,
+                &centroids[k],
+                options.min_events.max(1),
+                options.max_iterations,
+            )
+        };
+        if members.len() < SHARE {
+            return (0..centroids.len()).map(one).collect();
+        }
+        std::thread::scope(|scope| {
+            let one = &one;
+            let parts: Vec<_> = (0..centroids.len())
+                .map(|k| scope.spawn(move || one(k)))
+                .collect();
+            parts
+                .into_iter()
+                .map(|part| {
+                    part.join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect()
+        })
     }
 
     /// The best cut of `members`, which share the direction `centroid`,

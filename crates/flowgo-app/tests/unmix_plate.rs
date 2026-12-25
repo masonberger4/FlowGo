@@ -420,6 +420,113 @@ fn controls_are_found_in_the_cells_when_the_names_say_nothing() {
     assert_eq!(wide["source"], "cells", "{wide}");
 }
 
+/// A plate map for the first plate: A01 to A04 carry the stain, one of them
+/// under a name FlowGo cannot read, A05 two stains, A06 is unstained; and
+/// for the second one unstained well and one with the dye.
+fn map_text(plates: &Plates) -> String {
+    let name = |id: u64| -> String {
+        plates.tool("list_samples", json!({}))["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row[0] == id)
+            .map(|row| row[1].as_str().unwrap().to_owned())
+            .unwrap()
+    };
+    let first = [
+        "CD3-FITC",
+        "Mystery",
+        "IgG FITC",
+        "Isotype-FITC",
+        "CD3 FITC + CD4 PE",
+        "Unstained",
+    ];
+    let second = [(5, "Unstained"), (0, "PE only"), (6, "Mystery"), (7, "CD3-FITC")];
+    let mut text = String::from("File name\tStain\tCell line\n");
+    for (at, stain) in first.iter().enumerate() {
+        text.push_str(&format!("{}\t{stain}\tLine\n", name(plates.first[at])));
+    }
+    for (at, stain) in second {
+        text.push_str(&format!("{}\t{stain}\tLine\n", name(plates.second[at])));
+    }
+    text
+}
+
+#[test]
+fn the_plate_map_names_the_controls_and_what_it_leaves_open_is_asked() {
+    let p = plates("map");
+    // Without a column for the stain the map is no help, and that is said.
+    p.tool(
+        "apply_plate_map",
+        json!({ "text": "Well\tDose\nA01\t10\n", "plate": "Plate_001" }),
+    );
+    let refused = p.call("comp.propose", json!({ "samples": p.first, "by": "plate_map" }));
+    assert_eq!(refused["source"], "none");
+    assert!(
+        texts(&refused["notes"])[0].contains("only Dose. Name that column Stain"),
+        "{refused}"
+    );
+
+    p.tool("apply_plate_map", json!({ "text": map_text(&p) }));
+    let steps = p.steps();
+    let pick = json!({ "plate": "Plate_001" });
+    let found = p.tool("propose_controls", pick.clone());
+    assert_eq!(found["source"], "plate_map", "{found}");
+    let groups = found["controls"].as_array().unwrap();
+    let ids = |at: &[usize]| at.iter().map(|at| p.first[*at]).collect::<Vec<u64>>();
+    let group =
+        |groups: &[Value], stain: Value| groups.iter().find(|one| one["stain"] == stain).cloned().unwrap();
+    // The unstained wells of the other plate count, because this one has few.
+    let plain = group(groups, Value::Null);
+    assert_eq!(plain["samples"], json!([p.first[5], p.second[5]]));
+    assert_eq!(
+        (&plain["wells"], &plain["on_other_plates"]),
+        (&json!("A06"), &json!(1))
+    );
+    // One dye makes one stain, whatever the antibody. The other plate's well
+    // is not needed.
+    let green = group(groups, json!("FITC"));
+    assert_eq!(green["samples"], json!(ids(&[0, 2, 3])));
+    assert_eq!(green["map_says"]["CD3-FITC"], 1);
+    // A dye of the mixed well that no well here holds alone.
+    let pe = group(groups, json!("PE"));
+    assert_eq!(pe["samples"], json!([p.second[0]]));
+    assert_eq!(groups.len(), 3);
+    assert_eq!(
+        found["ask"],
+        json!([{ "text": "Mystery", "samples": 1, "wells": ["A02"] }])
+    );
+    assert!(found["next"].as_str().unwrap().starts_with("Ask the person"));
+    assert_eq!(p.steps(), steps);
+
+    // The names can be asked for all the same.
+    let mut names = pick.clone();
+    names["from_names"] = json!(true);
+    assert_eq!(p.tool("propose_controls", names)["source"], "names");
+
+    // The answer counts for every well with the text.
+    let mut told = pick.clone();
+    told["stains"] = json!({ "mystery": "FITC" });
+    let again = p.tool("propose_controls", told.clone());
+    assert_eq!(again["ask"], Value::Null, "{again}");
+    let green = group(again["controls"].as_array().unwrap(), json!("FITC"));
+    assert_eq!(green["samples"], json!(ids(&[0, 1, 2, 3])));
+
+    // And one confirmation unmixes, without the wells that were rejected.
+    told["from_plate_map"] = json!(true);
+    told["leave_out"] = json!([p.first[3], p.second[0]]);
+    let built = p.tool("unmix_plate", told);
+    assert_eq!(built["controls_proposed"], 5, "{built}");
+    assert_eq!(built["assigned"], 24);
+    let stains = built["built"]["controls"].as_array().unwrap();
+    assert!(
+        stains
+            .iter()
+            .all(|row| row["sample"] != p.first[3] && row["sample"] != p.second[0])
+    );
+    assert_eq!(p.steps(), steps + 1);
+}
+
 #[test]
 fn a_weak_control_is_said_plainly() {
     let p = plates("weak");

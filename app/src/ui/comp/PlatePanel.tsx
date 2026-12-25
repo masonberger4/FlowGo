@@ -1,5 +1,14 @@
 import { useMemo, useState } from "react";
-import { type CompState, type CompStore, fromCells, mapEntries, mapSource } from "../../state/comp";
+import {
+  type CompState,
+  type CompStore,
+  fromCells,
+  mapEntries,
+  mapSource,
+  PLATE_MAP,
+  type TakenFromMap,
+} from "../../state/comp";
+import type { AskedStain } from "../../engine/types";
 import { groupStore, useGroupState } from "../../state/groups";
 import { useAppState } from "../../state/store";
 import { plateSources } from "../heatmap/plate";
@@ -30,12 +39,132 @@ export function TargetOptions({ comp }: { comp: CompStore }) {
   );
 }
 
+/** What the plate map gave for one use, in a line. */
+function Taken({ row }: { row: TakenFromMap }) {
+  const texts = row.says.slice(0, 4).map(([text, wells]) => (row.says.length === 1 ? text : `${text} (${wells})`));
+  const more = row.says.length - texts.length;
+  return (
+    <li>
+      <strong>{row.stain ?? "Unstained"}</strong>: {count(row.wells, "well", "wells")}
+      {row.elsewhere > 0 && (row.elsewhere === row.wells ? ", all on other plates" : `, ${row.elsewhere} on other plates`)}
+      {texts.join() !== (row.stain ?? "Unstained") && (
+        <small>
+          {texts.join(", ")}
+          {more > 0 && ` and ${count(more, "other", "others")}`}
+        </small>
+      )}
+    </li>
+  );
+}
+
+const STAIN = "stain";
+
+/** Asks what a text of the plate map means. */
+function AskStain({ asked, busy, answer }: { asked: AskedStain; busy: boolean; answer: (meaning: string) => void }) {
+  const [stain, setStain] = useState<string | null>(null);
+  const left = asked.samples - asked.wells.length;
+  return (
+    <form
+      className="comp-ask"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (stain !== null && stain.trim() !== "") answer(stain.trim());
+      }}
+    >
+      <span>
+        <strong>{asked.text}</strong>
+        <small>
+          {asked.wells.join(", ")}
+          {left > 0 && ` and ${left} more`}
+        </small>
+      </span>
+      <select
+        aria-label={`Meaning of ${asked.text}`}
+        value={stain === null ? "" : STAIN}
+        disabled={busy}
+        onChange={(event) => {
+          if (event.target.value === STAIN) setStain("");
+          else answer(event.target.value);
+        }}
+      >
+        <option value="" disabled>
+          What is it?
+        </option>
+        <option value="unstained">Unstained</option>
+        <option value="Live/Dead">Live/dead dye only</option>
+        <option value={STAIN}>One stain…</option>
+        <option value="not a control">Not a control</option>
+      </select>
+      {stain !== null && (
+        <span className="comp-ask-name">
+          <input
+            autoFocus
+            aria-label={`Stain of ${asked.text}`}
+            list="comp-stain-names"
+            placeholder="Stain name, such as PE"
+            value={stain}
+            onChange={(event) => setStain(event.target.value)}
+          />
+          <button type="submit" className="button" disabled={busy || stain.trim() === ""}>
+            Set
+          </button>
+        </span>
+      )}
+    </form>
+  );
+}
+
+/** What the plate map gave: a line per stain, the texts to ask about, and the answers given. */
+function FromPlateMap({ comp, state, busy }: { comp: CompStore; state: CompState; busy: boolean }) {
+  const { taken, unread, answers } = state;
+  const given = Object.entries(answers);
+  return (
+    <div className="comp-from-map">
+      {taken.length > 0 && (
+        <>
+          <p>The plate map gives these controls. Check them, then build.</p>
+          <ul>
+            {taken.map((row) => (
+              <Taken key={row.stain ?? ""} row={row} />
+            ))}
+          </ul>
+        </>
+      )}
+      {unread.length > 0 && (
+        <>
+          <p>FlowGo cannot tell what these mean. Until you say, their wells are not used as controls.</p>
+          {unread.map((asked) => (
+            <AskStain
+              key={asked.text}
+              asked={asked}
+              busy={busy}
+              answer={(meaning) => void comp.answerStain(asked.text, meaning)}
+            />
+          ))}
+        </>
+      )}
+      {given.map(([text, meaning]) => (
+        <p className="comp-answer" key={text}>
+          <span>
+            {text}: {meaning === "Live/Dead" ? "live/dead dye only" : meaning}
+          </span>
+          <button type="button" className="link" disabled={busy} onClick={() => void comp.answerStain(text, null)}>
+            Change
+          </button>
+        </p>
+      ))}
+    </div>
+  );
+}
+
 /** The top of the controls panel: the plate being unmixed, and where its controls come from. */
 export function PlatePanel({ comp, state }: { comp: CompStore; state: CompState }) {
   const { scope, source, maps, notes, working } = state;
   const [deleting, setDeleting] = useState<string | null>(null);
   // Nothing is stored by a proposal, so a second choice need not wait for the first.
   const busy = working !== null && working !== "propose";
+  const { samples } = useAppState();
+  const labelled = samples.some((sample) => Object.keys(sample.labels ?? {}).length > 0);
   const map = maps.find((row) => mapSource(row.name) === source);
   return (
     <div className="comp-plate">
@@ -56,6 +185,7 @@ export function PlatePanel({ comp, state }: { comp: CompStore; state: CompState 
           }}
         >
           <option value="">The list below, picked by hand</option>
+          {(labelled || source === PLATE_MAP) && <option value={PLATE_MAP}>The plate map</option>}
           <option value="names">The samples' names</option>
           <option value="cells">What the cells show</option>
           {scope !== "all" && <option value="cells-all">What the cells show, among all samples</option>}
@@ -101,6 +231,7 @@ export function PlatePanel({ comp, state }: { comp: CompStore; state: CompState 
           Looking at the cells. This takes some seconds.
         </p>
       )}
+      {source === PLATE_MAP && <FromPlateMap comp={comp} state={state} busy={busy} />}
       {notes.map((note) => (
         <p className="comp-found-line note" key={note}>
           <WarningIcon />

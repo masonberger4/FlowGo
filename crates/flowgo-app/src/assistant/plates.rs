@@ -6,13 +6,15 @@
 //! every tool that takes samples also takes a plate, a group or a part of
 //! the file name in their place.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value, json};
 
 use super::tools::HELD;
 use crate::comp::{
     ApplyArgs, AssignArgs, ChannelArgs, CompReport, ControlSpec, LeftOut, Method, Preview, RunArgs, Setup,
 };
-use crate::controlmap::{ProposeArgs, Proposed, UnmixArgs};
+use crate::controlmap::{ProposeArgs, ProposeBy, Proposed, UnmixArgs};
 use crate::{AppError, SampleRow, Session};
 
 /// The rows of a list reply, unless the caller asks for fewer or more.
@@ -582,6 +584,56 @@ fn proposed_rows(controls: &[Proposed]) -> Value {
     })
 }
 
+/// Controls taken from the plate map, by what each is for. A plate can have
+/// a hundred of them, so the reply lists wells and ids, not rows.
+fn proposed_groups(controls: &[Proposed]) -> Value {
+    let mut groups: Vec<(Option<&str>, Vec<&Proposed>)> = Vec::new();
+    for one in controls {
+        let stain = one.control.stain.as_deref();
+        match groups.iter_mut().find(|(known, _)| *known == stain) {
+            Some((_, members)) => members.push(one),
+            None => groups.push((stain, vec![one])),
+        }
+    }
+    Value::Array(
+        groups
+            .into_iter()
+            .map(|(stain, members)| {
+                let mut says: BTreeMap<&str, usize> = BTreeMap::new();
+                for one in &members {
+                    *says.entry(one.says.as_deref().unwrap_or_default()).or_default() += 1;
+                }
+                let wells: Vec<&str> = members
+                    .iter()
+                    .filter(|one| !one.elsewhere)
+                    .map(|one| one.well.as_deref().unwrap_or(&one.name))
+                    .collect();
+                json!({
+                    "use": if stain.is_some() { "stain" } else { "unstained" },
+                    "stain": stain,
+                    "count": members.len(),
+                    "map_says": says,
+                    "wells": wells.join(" "),
+                    "on_other_plates": members.iter().filter(|one| one.elsewhere).count(),
+                    "samples": members.iter().map(|one| one.control.sample).collect::<Vec<u64>>(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// What the person said that texts of the plate map mean.
+fn answers(arguments: &mut Map<String, Value>) -> Result<BTreeMap<String, String>, AppError> {
+    match arguments.remove("stains") {
+        Some(Value::Null) | None => Ok(BTreeMap::new()),
+        Some(value) => serde_json::from_value(value).map_err(|_| {
+            AppError::invalid(
+                "stains must give each text of the plate map its meaning: {\"<text>\": \"unstained\", \"not a control\" or the stain's name}.",
+            )
+        }),
+    }
+}
+
 /// `propose_controls`: which of a plate's samples FlowGo would take as
 /// controls. Stores nothing.
 pub fn propose(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
@@ -595,6 +647,8 @@ pub fn propose(session: &Session, mut arguments: Map<String, Value>) -> Result<V
     };
     let cells = flag("look_at_cells");
     let everywhere = flag("look_everywhere");
+    let names = flag("from_names");
+    let stains = answers(&mut arguments)?;
     let samples: Vec<u64> = pick(session, &mut arguments)?.iter().map(|row| row.id).collect();
     let beside = if cells && everywhere {
         pick(session, &mut Map::new())?.iter().map(|row| row.id).collect()
@@ -604,16 +658,32 @@ pub fn propose(session: &Session, mut arguments: Map<String, Value>) -> Result<V
     let proposal = session.comp_propose(&ProposeArgs {
         samples,
         map,
+        by: names.then_some(ProposeBy::Names),
+        stains,
         cells,
         beside,
     })?;
-    Ok(json!({
+    let mut reply = json!({
         "source": proposal.source,
         "map": proposal.map,
-        "controls": proposed_rows(&proposal.controls),
         "notes": proposal.notes,
         "control_maps": proposal.maps,
-    }))
+    });
+    if proposal.source == "plate_map" {
+        reply["controls"] = proposed_groups(&proposal.controls);
+        reply["next"] = json!(
+            "Show the person each group and ask whether these are the controls. Then call unmix_plate with from_plate_map: true, the same stains, and leave_out for samples they reject."
+        );
+        if !proposal.asked.is_empty() {
+            reply["ask"] = json!(proposal.asked);
+            reply["next"] = json!(
+                "Ask the person what each text in ask means: unstained, one stain (which), or not a control. Do not guess. Call propose_controls again with the answers in stains, show the person each group and ask whether these are the controls. Then call unmix_plate with from_plate_map: true, the same stains, and leave_out for samples they reject."
+            );
+        }
+    } else {
+        reply["controls"] = proposed_rows(&proposal.controls);
+    }
+    Ok(reply)
 }
 
 /// `unmix_plate`: controls, matrix and the matrix given to the plate, as
@@ -636,6 +706,15 @@ pub fn unmix(session: &Session, mut arguments: Map<String, Value>, yes: bool) ->
         Some(Value::Null) | None => None,
         Some(value) => Some(serde_json::from_value(value)?),
     };
+    let from_plate_map = arguments
+        .remove("from_plate_map")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    let stains = answers(&mut arguments)?;
+    let leave_out: Vec<u64> = match arguments.remove("leave_out") {
+        Some(Value::Null) | None => Vec::new(),
+        Some(value) => serde_json::from_value(value)?,
+    };
     let autofluorescence = arguments.remove("autofluorescence").and_then(|v| v.as_bool());
     if !picks(&arguments) {
         return Err(AppError::invalid(
@@ -650,6 +729,9 @@ pub fn unmix(session: &Session, mut arguments: Map<String, Value>, yes: bool) ->
         samples,
         controls,
         map,
+        by: from_plate_map.then_some(ProposeBy::PlateMap),
+        stains,
+        leave_out,
         save_map,
         method,
         autofluorescence,
