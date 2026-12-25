@@ -7,7 +7,7 @@
 ## The control
 - One value of one column (`column`, `control`), looked for among the wells that hold the same in `within`, by default every other column of `by`. All of its wells are pooled, also when they fill several rows.
 - `controls` gives a value another control, or none (null): two antibodies of different isotypes on one plate need it. A value that is a control is compared with itself, so it reads 1 or 0.
-- The ratio is mean ÷ mean, not a mean of ratios, and has no SD. It is empty when the control's mean is not above zero, which unmixed medians of dim cells often are; the reply counts those rows and says to use the difference.
+- The ratio is mean ÷ mean, not a mean of ratios, and has no SD. It is empty when the control's mean is not above zero, which unmixed medians of dim cells often are, or when the condition's own mean is below zero, since a negative ratio says nothing. The reply counts those rows by reason and says to use the difference.
 
 - Counts and percentages are not compared unless `compare.counts` is set ("Counts and percentages too", `compare_counts` for the assistant): how many cells a well gave says little beside another's. The form sets it when a table has nothing else at the moment its control is picked. A table stored before this rule loses those columns until the box is ticked. The Tableau layout keeps the field and leaves it empty.
 
@@ -16,6 +16,7 @@
 ## Choices
 - Rows follow the columns of `by` in order; values go by size when all are numbers, else as the samples have them. Values must match exactly, case included.
 - A sample that holds none of the columns is in no row and is counted; one that lacks some makes a row with an empty cell.
+- A sample with none of the populations the columns name is left out, on screen, in files and in the math (`table_wells`), so plates that are not gated add no empty rows. The reply counts them and names the conditions that lose their row. All stay when none has any, so that the reasons show, and when a column is over all events, which every sample has. A gate that is there but cannot be used does not count as missing.
 - Excel files get a sheet Wells with the values behind the rows, and Math when asked. The Tableau layout has one row per condition and statistic with Mean, SD, n and the comparison as fields.
 - Wells of several plates that hold the same are one condition. Choose a group, or have a Plate column in the map, to keep plates apart.
 - Save for FlowJo writes such a table as its columns, one row per sample; a table that only got conditions stays byte for byte as FlowJo wrote it.

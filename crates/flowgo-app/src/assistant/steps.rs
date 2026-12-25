@@ -340,7 +340,12 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
     }
     if ungated > 0 {
         notes.push(format!(
-            "{ungated} of the samples have no gates: their cells stay empty."
+            "{ungated} of the samples have no gates: {}.",
+            if conditions.is_some() {
+                "they are in no row"
+            } else {
+                "their cells stay empty"
+            }
         ));
     }
 
