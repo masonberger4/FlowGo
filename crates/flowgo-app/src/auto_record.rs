@@ -31,7 +31,7 @@ use crate::doubtful::GateEffect;
 use crate::error::AppError;
 use crate::gate_copies::{CopyRecord, stored_copy};
 use crate::live_elsewhere::Elsewhere;
-use crate::live_lines::{LineOf, Said};
+use crate::live_lines::{FewOf, LineOf, Said};
 use crate::math::{Math, MathInput, Open, input, num, place};
 use crate::off_scale::OffScaleCells;
 use crate::session::Session;
@@ -81,6 +81,10 @@ pub(crate) enum AutoRule {
         /// The samples outside those gated together whose gap `usual` is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         elsewhere: Option<Elsewhere>,
+        /// The few of the samples gated together whose gap `usual` is, when
+        /// there was no gap of them all.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        few: Option<FewOf>,
     },
     /// The outline through a point, drawn with the Auto gate tool.
     Contour { point: [f64; 2] },
@@ -277,6 +281,7 @@ impl AutoRecord {
                 off_scale: None,
                 cells: None,
                 elsewhere: None,
+                few: None,
             },
             _ => return None,
         };
@@ -438,6 +443,14 @@ impl AutoRecord {
         }
         if let AutoRule::Live { elsewhere, .. } = &mut self.rule {
             *elsewhere = from;
+        }
+        self
+    }
+
+    /// The record of a live gate with the few samples whose gap placed it.
+    pub(crate) fn with_few(mut self, from: Option<FewOf>) -> AutoRecord {
+        if let AutoRule::Live { few, .. } = &mut self.rule {
+            *few = from;
         }
         self
     }
@@ -606,6 +619,7 @@ impl AutoRecord {
                 off_scale,
                 cells,
                 elsewhere: _,
+                few,
             } => {
                 let what = if *per_scatter {
                     format!("{} per unit of {}", self.x, self.y)
@@ -615,6 +629,10 @@ impl AutoRecord {
                 inputs.push(input(format!("The line: {what}"), num(*ratio)));
                 inputs.push(MathInput {
                     name: match (self.own_line(), self.elsewhere()) {
+                        _ if few.is_some() => format!(
+                            "The usual gap of {}",
+                            few.as_ref().map(FewOf::who).unwrap_or_default()
+                        ),
                         (_, Some(from)) if from.unstained => {
                             format!("Where dyed cells begin, from {}", from.who())
                         }
@@ -769,6 +787,10 @@ impl AutoRecord {
             return Some(from.sentence());
         }
         Some(match &self.rule {
+            AutoRule::Live { few: Some(few), .. } if self.own_line().is_none() => format!(
+                "{how} The samples gated together show no usual gap between live and dead cells, so it is that of {}.",
+                few.who()
+            ),
             AutoRule::Live {
                 cells: Some(line), ..
             } if !line.own => format!(

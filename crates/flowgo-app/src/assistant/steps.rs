@@ -110,7 +110,7 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
         .as_ref()
         .is_some_and(|lines| !lines.notes.is_empty())
     {
-        notes.push("live_lines.notes says what holds for whole cell lines, and their samples are not in to_check for it. Tell the person each of them: where most cells took up the dye they count as dead, so the numbers of that line rest on the few cells that are left, and a dye that stained live cells would look the same.");
+        notes.push("live_lines.notes says what holds for whole cell lines or for the plate, and samples are not in to_check for that alone. Tell the person each of them: where most cells took up the dye they count as dead, so the numbers of that line rest on the few cells that are left, and a dye that stained live cells would look the same.");
     }
     let by_well = wells_tell_apart(&rows);
     // The marks in the gate records are the ones of this review, and name

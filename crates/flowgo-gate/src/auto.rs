@@ -452,8 +452,8 @@ pub enum Check {
     /// The sample's cells form one cluster close to where the other samples
     /// part live from dead, so it may be either.
     Between,
-    /// No sample shows live and dead cells apart, and the one group there is
-    /// lies away from zero. That is as true of cells that all took up the dye
+    /// Too few samples show live and dead cells apart, if any do, and the one
+    /// group there is lies away from zero. That is as true of cells that all took up the dye
     /// as of live cells that glow by themselves, so the dye cannot tell which
     /// they are. The gate keeps them.
     OneGroup,
@@ -494,8 +494,22 @@ pub struct LiveLine {
     /// Whether that is the gap of the samples of the same kind of cells, and
     /// not of all the samples. See [`auto_gate_kinds`].
     pub of_kind: bool,
+    /// The samples that gap is of, when too few of those gated together show
+    /// one for it to be the gap of them all, and there was no other.
+    pub few: Option<FewSamples>,
     /// False when the y axis is no scatter: `ratio` is then an amount of dye.
     pub per_scatter: bool,
+}
+
+/// The few samples whose gap between live and dead cells placed the live
+/// gates of all the samples gated together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FewSamples {
+    /// How many they are.
+    pub samples: usize,
+    /// The kind of cells they hold, when it is one kind that shows the gap.
+    /// See [`auto_gate_kinds`].
+    pub kind: Option<usize>,
 }
 
 /// What an automatic gate was fitted to and what it selects.
@@ -619,7 +633,8 @@ pub fn auto_gate_each<S: EventSource + ?Sized>(
 /// own is gated as [`auto_gate_each`] does, and so is one whose gap would
 /// turn a large group of cells live that the plate's gap leaves out: the dye
 /// alone cannot say what that group is. [`LiveLine::of_kind`] tells the two
-/// apart.
+/// apart. Where the samples together show no gap, that of a single kind places
+/// the line of the others too ([`LiveLine::few`]).
 ///
 /// Kinds of cells also differ in size, so a sample with too few events for a
 /// [`AutoMethod::SingleCells`] gate of its own is given that of its kind, when
@@ -637,9 +652,10 @@ pub fn auto_gate_kinds<S: EventSource + ?Sized>(
     for step in steps {
         let parents: Vec<Option<&EventMask>> = members.iter().map(Option::as_ref).collect();
         let plot = Plot::of(step, samples)?;
-        let together = plot.fit_pooled(samples, &parents)?;
+        let together = plot.fit_pooled(samples, &parents, kinds)?;
         let plate = plot.plate(samples, &parents, min_events)?;
         let mut of_kinds: BTreeMap<usize, Fitted> = BTreeMap::new();
+        let mut beside: BTreeMap<usize, Fitted> = BTreeMap::new();
         if let Anchor::Live(common) = &together.anchor {
             let named: BTreeSet<usize> = (0..samples.len()).filter_map(kind_of).collect();
             for kind in named {
@@ -647,6 +663,17 @@ pub fn auto_gate_kinds<S: EventSource + ?Sized>(
                     .filter(|&at| kind_of(at) == Some(kind))
                     .collect();
                 let fitted = plot.fit_live_kind(samples, &parents, &members, common)?;
+                if fitted.is_none() && common.few().is_some() {
+                    let common = plot.beside_gap_of_few(samples, &parents, &members, *common)?;
+                    let anchor = Anchor::Live(common);
+                    beside.insert(
+                        kind,
+                        Fitted {
+                            anchor,
+                            ..together.clone()
+                        },
+                    );
+                }
                 of_kinds.extend(fitted.map(|fitted| (kind, fitted)));
             }
         }
@@ -656,7 +683,8 @@ pub fn auto_gate_kinds<S: EventSource + ?Sized>(
         for at in 0..samples.len() {
             let parent_events = parents[at].map_or(samples[at].source.event_count(), EventMask::count);
             let own_kind = kind_of(at).and_then(|kind| of_kinds.get(&kind));
-            let together = own_kind.unwrap_or(&together);
+            let beside = kind_of(at).and_then(|kind| beside.get(&kind));
+            let together = own_kind.or(beside).unwrap_or(&together);
             let own = if parent_events >= min_events {
                 match plot.fit_own(&mut samples[at..=at], &parents[at..=at], together, plate.as_ref()) {
                     Ok(own) => Some(own),
@@ -816,7 +844,7 @@ pub(crate) fn place<S: EventSource + ?Sized>(
     parents: &[Option<&EventMask>],
 ) -> Result<(AutoGate, Vec<EventMask>), GateError> {
     let plot = Plot::of(step, samples)?;
-    let fitted = plot.fit_pooled(samples, parents)?;
+    let fitted = plot.fit_pooled(samples, parents, &[])?;
     let gate = plot.gate(&fitted);
     let mut inside = Vec::with_capacity(samples.len());
     let (mut parent_events, mut inside_events) = (0, 0);
@@ -959,13 +987,14 @@ impl<'a> Plot<'a> {
         &self,
         samples: &mut [AutoSample<'_, S>],
         parents: &[Option<&EventMask>],
+        kinds: &[Option<usize>],
     ) -> Result<Fitted, GateError> {
         match self.step.method {
             AutoMethod::Cells { level } => self.fit_cells(samples, parents, level, None),
             AutoMethod::SingleCells { level, pulse } => {
                 self.fit_singles(samples, parents, (level, pulse), None)
             }
-            AutoMethod::Live => self.fit_live(samples, parents),
+            AutoMethod::Live => self.fit_live(samples, parents, kinds),
             _ => self.fit(&self.counts(samples, parents)?, None),
         }
     }
@@ -1028,6 +1057,7 @@ impl<'a> Plot<'a> {
         &self,
         samples: &mut [AutoSample<'_, S>],
         parents: &[Option<&EventMask>],
+        kinds: &[Option<usize>],
     ) -> Result<Fitted, GateError> {
         let counts = self.counts(samples, parents)?;
         enough_events(&counts)?;
@@ -1037,9 +1067,73 @@ impl<'a> Plot<'a> {
             large = (0..samples.len()).collect();
         }
         let (unit, histograms) = self.histograms(samples, parents, &large)?;
-        let common = Common::of(unit, &histograms, self.step.gap);
+        let mut common = Common::of(unit, &histograms);
+        if common.gap().is_none() {
+            let mut few = self.few_gaps(samples, parents, &large, kinds)?;
+            if few.is_empty() {
+                let gaps = Common::between_each(unit, &histograms);
+                let (samples, kind) = (gaps.len(), None);
+                few.extend(gaps.into_iter().map(|gap| (gap, FewSamples { samples, kind })));
+            }
+            // The lower one of two: above the higher there may be cells that
+            // the lower one leaves out as dyed.
+            few.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let middle = few.get(few.len().saturating_sub(1) / 2);
+            common = common.with_gap(middle.map(|few| few.0).or(self.step.gap), middle.map(|few| few.1));
+        }
         let cut = common.cut(&histograms).ok_or_else(no_cluster)?;
         self.live_outline(&counts, cut, common)
+    }
+
+    /// What the samples have in common with those of one kind of cells that
+    /// show no gap, when the gap is that of a few samples.
+    fn beside_gap_of_few<S: EventSource + ?Sized>(
+        &self,
+        samples: &mut [AutoSample<'_, S>],
+        parents: &[Option<&EventMask>],
+        members: &[usize],
+        plate: Common,
+    ) -> Result<Common, GateError> {
+        let mut large = large_samples(samples, parents);
+        large.retain(|at| members.contains(at));
+        let mut histograms = Vec::with_capacity(large.len());
+        for at in large {
+            histograms.push(
+                self.ratios(&mut samples[at], parents[at])?
+                    .histogram(plate.unit()),
+            );
+        }
+        Ok(plate.beside_gap_of_few(&histograms))
+    }
+
+    /// The gap of each kind of cells whose samples show one together, for a
+    /// plate that shows none. Cells of one kind can glow or take up dye more
+    /// than those of another, so a gap of many samples goes first. But the
+    /// gap of one kind is a better guide to the others than none, with which
+    /// a group of dyed cells would pass for live ones.
+    fn few_gaps<S: EventSource + ?Sized>(
+        &self,
+        samples: &mut [AutoSample<'_, S>],
+        parents: &[Option<&EventMask>],
+        large: &[usize],
+        kinds: &[Option<usize>],
+    ) -> Result<Vec<(f64, FewSamples)>, GateError> {
+        let mut members: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for &at in large {
+            if let Some(kind) = kinds.get(at).copied().flatten() {
+                members.entry(kind).or_default().push(at);
+            }
+        }
+        let mut found = Vec::new();
+        for (kind, members) in members {
+            let (unit, histograms) = self.histograms(samples, parents, &members)?;
+            let few = FewSamples {
+                samples: members.len(),
+                kind: Some(kind),
+            };
+            found.extend(Common::between_all(unit, &histograms).map(|gap| (gap, few)));
+        }
+        Ok(found)
     }
 
     /// Places the live gate for the samples of one kind of cells together,
@@ -1111,6 +1205,7 @@ impl<'a> Plot<'a> {
                 ratio: cut.ratio,
                 usual: common.gap(),
                 of_kind: false,
+                few: common.few(),
                 per_scatter: self.scatter,
             }),
             doublets: None,
@@ -1415,6 +1510,7 @@ fn large_samples<S: EventSource + ?Sized>(
 }
 
 /// An outline on the grid and how it was found.
+#[derive(Clone)]
 pub(crate) struct Fitted {
     pub(crate) outline: Vec<(i64, i64)>,
     clusters: usize,
@@ -1428,6 +1524,7 @@ pub(crate) struct Fitted {
 }
 
 /// What a fit found on the plot, to fit one sample around the same thing.
+#[derive(Clone)]
 enum Anchor {
     /// The peak cell of the outlined cluster, the level of its outline and
     /// the outline itself.
@@ -2968,6 +3065,82 @@ mod tests {
         // The usual gap of a well is that of its kind.
         assert!(fits[0].line.unwrap().usual > fits[6].line.unwrap().usual);
         assert_eq!(fits[6].line.unwrap().usual, fits[11].line.unwrap().usual);
+    }
+
+    /// The dye in one of 32 wells of one group each, a little more in each.
+    fn dye_in(well: usize) -> f64 {
+        0.0035 * 1.075_f64.powi(i32::try_from(well).unwrap())
+    }
+
+    /// Wells of kinds of cells whose groups run into each other, so that the
+    /// plate as a whole shows no gap: three wells of kind 0, which hold these
+    /// groups, then four each of eight kinds with one group.
+    fn smeared(random: &mut Random, first: &[(usize, f64, f64)]) -> (Vec<[Vec<f64>; 2]>, Vec<Option<usize>>) {
+        let mut wells: Vec<[Vec<f64>; 2]> = (0..3).map(|_| mixed(random, first)).collect();
+        let mut kinds = vec![Some(0); 3];
+        for well in 0..32 {
+            wells.push(mixed(random, &[(2_000, dye_in(well), 0.2 * dye_in(well))]));
+            kinds.push(Some(1 + well / 4));
+        }
+        (wells, kinds)
+    }
+
+    #[test]
+    fn the_gap_of_one_kind_places_the_line_of_the_others() {
+        let mut random = Random(0x1E7D);
+        let (wells, kinds) = smeared(&mut random, &[(600, 0.003, 0.0006), (1_400, 0.030, 0.006)]);
+        for (kinds, kind) in [(&kinds[..], Some(0)), (&[][..], None)] {
+            let fits = live_by_kind(&wells, kinds);
+            for fit in &fits[..3] {
+                assert!(fit.inside_events.abs_diff(600) < 40, "{fit:?}");
+            }
+            for fit in &fits[3..] {
+                let few = FewSamples { samples: 3, kind };
+                assert_eq!(fit.line.unwrap().few, Some(few), "{fit:?}");
+                assert_ne!(fit.check, Some(Check::OneGroup));
+            }
+            // Live cells below the gap are kept, dyed ones above it are not.
+            let gap = fits[3].line.unwrap().usual.unwrap();
+            assert!((0.006..0.02).contains(&gap), "{gap}");
+            for (well, fit) in fits[3..].iter().enumerate() {
+                let dye = dye_in(well) / gap;
+                assert!(dye > 0.6 || fit.inside_events > 1_900, "{fit:?}");
+                assert!(dye < 1.7 || fit.inside_events < 100, "{fit:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_few_brighter_cells_of_one_kind_place_no_line_for_the_others() {
+        // The gap lies above cells that may all be dyed.
+        let mut random = Random(0x0B17);
+        let (wells, kinds) = smeared(&mut random, &[(2_700, 0.03, 0.005), (300, 0.4, 0.05)]);
+        for kinds in [&kinds[..], &[]] {
+            for fit in &live_by_kind(&wells, kinds)[3..] {
+                assert_eq!(fit.line.unwrap().few, None);
+                assert_eq!(fit.check, Some(Check::OneGroup), "{fit:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_at_the_gap_of_another_is_taken_for_one_thing_in_all_wells() {
+        // Live cells at the gap, in one well above it, with some dyed ones.
+        let mut random = Random(0x51DE5);
+        let first = [(600, 0.003, 0.0006), (1_400, 0.030, 0.006)];
+        let (mut wells, mut kinds) = smeared(&mut random, &first);
+        for at in 0..5 {
+            let dye = 0.0070 + 0.0005 * f64::from(at);
+            wells.push(mixed(
+                &mut random,
+                &[(1_600, dye, 0.2 * dye), (600, 0.013, 0.0035)],
+            ));
+            kinds.push(Some(20));
+        }
+        for fit in &live_by_kind(&wells, &kinds)[35..] {
+            assert!(fit.line.unwrap().few.is_some(), "{fit:?}");
+            assert!(fit.inside_events > 1_650, "{fit:?}");
+        }
     }
 
     #[test]

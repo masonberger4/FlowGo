@@ -121,7 +121,7 @@ fn workspace(name: &str, wells: &[Well]) -> (Session, PathBuf, Vec<u64>) {
     fs::create_dir_all(&dir).unwrap();
     let mut paths = Vec::new();
     for (at, holds) in wells.iter().enumerate() {
-        let well = format!("{}{:02}", ['A', 'B', 'C'][at / 5], at % 5 + 1);
+        let well = format!("{}{:02}", ['A', 'B', 'C', 'D', 'E', 'F', 'G'][at / 5], at % 5 + 1);
         let path = dir.join(format!("{well}.fcs"));
         write_well(&path, &well, at as u64 + 1, *holds);
         paths.push(path);
@@ -406,6 +406,89 @@ fn a_line_gated_alone_is_compared_with_the_other_samples() {
     // The others have no gates for having been looked at.
     let tree = call(&s, "gates.tree", json!({ "sample": ids[5] }));
     assert_eq!(tree["populations"], json!([]));
+    drop(s);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A plate of cell lines whose groups run into each other, so that all of
+/// them together show no gap: three wells with live and dead cells, then 32
+/// of one group each, with a little more dye in each.
+fn smeared(name: &str) -> (Session, PathBuf, Vec<u64>) {
+    let mut wells = vec![cells(0.7, [300.0, 3_000.0]); 3];
+    wells.extend((0..32).map(|well| cells(0.0, [350.0 * 1.075_f64.powi(well), 0.0])));
+    workspace(name, &wells)
+}
+
+#[test]
+fn one_line_that_shows_a_gap_places_the_gates_of_the_others() {
+    let (s, dir, ids) = smeared("few");
+    call(
+        &s,
+        "platemap.apply",
+        json!({ "text": "Well\tCell line\nA1:A3\tLine A\nA4:B5\tLine B\nC1:C5\tLine C\nD1:D5\tLine D\nE1:E5\tLine E\nF1:G5\tLine F\n" }),
+    );
+    let report = gate(&s, &ids, Value::Null);
+    let notes = report["live_lines"]["notes"].as_array().unwrap();
+    let note = notes[0].as_str().unwrap();
+    assert!(
+        note.starts_with("Of these 35 samples, only the 3 of Line A show live and dead cells clearly apart."),
+        "{notes:?}"
+    );
+    assert!(
+        notes[1..]
+            .iter()
+            .all(|note| note.as_str().unwrap().contains("count as dead")),
+        "{notes:?}"
+    );
+    let own: Vec<&Value> = report["live_lines"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|line| line["own"] == true)
+        .map(|line| &line["value"])
+        .collect();
+    assert_eq!(own, ["Line A"]);
+    assert_eq!(report["live_lines"]["elsewhere"], Value::Null);
+    for &id in &ids[3..8] {
+        assert!(live(&s, id).0 > 85.0, "sample {id}: {}% live", live(&s, id).0);
+    }
+    for &id in &ids[25..] {
+        assert!(live(&s, id).0 < 15.0, "sample {id}: {}% live", live(&s, id).0);
+    }
+    // The record says whose gap it is.
+    let population = live(&s, ids[30]).1;
+    let why = call(
+        &s,
+        "math.gate",
+        json!({ "sample": ids[30], "population": population }),
+    );
+    assert!(
+        why.to_string()
+            .contains("The usual gap of the 3 samples of Line A"),
+        "{why}"
+    );
+    assert!(
+        why.to_string()
+            .contains("so it is that of the 3 samples of Line A"),
+        "{why}"
+    );
+    drop(s);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_note_does_not_deny_the_samples_that_show_a_gap() {
+    // Two wells are too few to go by.
+    let mut wells = vec![cells(1.0, DYE); 32];
+    wells[..2].fill(cells(0.8, DYE));
+    let (s, dir, ids) = workspace("two", &wells);
+    let report = gate(&s, &ids, Value::Null);
+    assert!(unsettled(&report), "{report}");
+    let note = report["live_lines"]["notes"][0].as_str().unwrap();
+    assert!(
+        note.contains("too few of the samples gated with them show live and dead cells apart"),
+        "{note}"
+    );
     drop(s);
     let _ = fs::remove_dir_all(dir);
 }

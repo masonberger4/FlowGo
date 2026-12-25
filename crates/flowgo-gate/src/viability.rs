@@ -13,7 +13,7 @@
 //! middle that is not in the cells. Here the axis is an inverse hyperbolic
 //! sine whose linear part is as wide as the densest cluster of a usual sample.
 
-use crate::auto::{Check, Placement, smooth};
+use crate::auto::{Check, FewSamples, Placement, smooth};
 
 /// The axis: steps per unit, and where it starts and ends.
 const PER_UNIT: f64 = 20.0;
@@ -52,6 +52,16 @@ const KIND_LEAST: f64 = 0.5;
 /// A gap of one kind that would keep this share more of its cells than the
 /// plate's gap does turns a whole group of cells from dead to live.
 const TURNS: f64 = 0.2;
+/// A few samples place the line for all only when the groups on both sides of
+/// their gap hold these shares of their cells: a few brighter cells in a
+/// dyed group make a gap too, and so do a few dim ones in a live group.
+const DYED_LEAST: f64 = 0.2;
+const LIVE_LEAST: f64 = 0.1;
+/// The height of a lone cluster, as a share of its peak, at which its flanks
+/// are measured, and how much wider the upper one must be for the cells
+/// outside its core to lie above it.
+const FLANK: f64 = 0.2;
+const LEANS: f64 = 0.07;
 /// Standard deviations between the peak of a lone live cluster and the line.
 const BESIDE_LIVE: f64 = 3.0;
 /// Standard deviations between the line and the peak of a lone dead cluster.
@@ -84,6 +94,12 @@ pub(crate) struct Common {
     gap: Option<f64>,
     /// Whether the samples are all of one kind of cells.
     of_kind: bool,
+    /// The samples that gap is of, when they are too few to speak for the
+    /// plate and only stand in for want of any other.
+    few: Option<FewSamples>,
+    /// Which side of such a gap a group at it belongs to, when the samples of
+    /// the same kind of cells together tell: true for live.
+    live_side: Option<bool>,
 }
 
 /// Where live cells end in one sample.
@@ -200,6 +216,18 @@ impl Clusters {
         let (below, above) = (ratio(below.unwrap_or(0)), ratio(above.unwrap_or(BINS - 1)));
         (middle - below).min(above - middle) / 1.1774
     }
+
+    /// Whether the cluster around a peak trails off further above it than
+    /// below. A group of live cells does, with its few dyed ones above; one of
+    /// dyed cells has its few live ones below.
+    fn leans_up(&self, peak: usize) -> bool {
+        let level = FLANK * self.density[peak];
+        let below = (0..peak).rev().find(|&bin| self.density[bin] <= level);
+        let above = (peak..BINS).find(|&bin| self.density[bin] <= level);
+        let below = (peak - below.unwrap_or(0)) as f64;
+        let above = (above.unwrap_or(BINS - 1) - peak) as f64;
+        above - below >= LEANS * (above + below)
+    }
 }
 
 impl Histogram {
@@ -292,6 +320,12 @@ impl Common {
         self.gap
     }
 
+    /// The samples the gap is of, when they are too few to speak for the
+    /// plate and there was no other.
+    pub(crate) fn few(&self) -> Option<FewSamples> {
+        self.few
+    }
+
     /// The gaps of the samples that show one, low to high.
     fn gaps(unit: f64, samples: &[Histogram]) -> Vec<f64> {
         let mut gaps: Vec<f64> = samples
@@ -305,9 +339,44 @@ impl Common {
         gaps
     }
 
-    /// What samples with enough events of their own have in common. `known`
-    /// is the gap of other samples, for when these show none.
-    pub(crate) fn of(unit: f64, samples: &[Histogram], known: Option<f64>) -> Common {
+    /// The gap in one histogram, when dyed cells in plenty lie above it.
+    fn between(unit: f64, cells: &Histogram) -> Option<f64> {
+        let found = cells.clusters(1.0, GAP);
+        let gap = found.bottom(found.deepest()?);
+        let above = cells.counts[bin_of(gap)..].iter().sum::<f64>() / cells.events.max(1.0);
+        (DYED_LEAST..=1.0 - LIVE_LEAST)
+            .contains(&above)
+            .then(|| unit * gap.sinh())
+    }
+
+    /// The gap that samples of one kind of cells show together, when they
+    /// hold live and dyed cells in plenty. One that comes and goes between
+    /// the samples is plain in all of them.
+    pub(crate) fn between_all(unit: f64, samples: &[Histogram]) -> Option<f64> {
+        if samples.len() < FEW_GAPS {
+            return None;
+        }
+        Common::between(unit, &Histogram::pooled(samples))
+    }
+
+    /// The gaps of the samples that hold live and dyed cells in plenty, when
+    /// there are at least [`FEW_GAPS`].
+    pub(crate) fn between_each(unit: f64, samples: &[Histogram]) -> Vec<f64> {
+        let gaps: Vec<f64> = samples
+            .iter()
+            .filter_map(|sample| Common::between(unit, sample))
+            .collect();
+        if gaps.len() < FEW_GAPS { Vec::new() } else { gaps }
+    }
+
+    /// The same with the gap of a few of the samples, or with that of others,
+    /// for when these show none.
+    pub(crate) fn with_gap(self, gap: Option<f64>, few: Option<FewSamples>) -> Common {
+        Common { gap, few, ..self }
+    }
+
+    /// What samples with enough events of their own have in common.
+    pub(crate) fn of(unit: f64, samples: &[Histogram]) -> Common {
         let gaps = Common::gaps(unit, samples);
         let enough = FEW_GAPS
             .min(samples.len())
@@ -317,15 +386,14 @@ impl Common {
         } else {
             // A gap too shallow to trust in one sample shows in all of them.
             let found = Histogram::pooled(samples).clusters(1.0, EXPECTED_GAP);
-            found
-                .deepest()
-                .map(|gap| unit * found.bottom(gap).sinh())
-                .or(known)
+            found.deepest().map(|gap| unit * found.bottom(gap).sinh())
         };
         Common {
             unit,
             gap,
             of_kind: false,
+            few: None,
+            live_side: None,
         }
     }
 
@@ -359,7 +427,28 @@ impl Common {
             unit,
             gap: Some(gap),
             of_kind: true,
+            few: None,
+            live_side: None,
         })
+    }
+
+    /// The same for the samples of one kind of cells that show no gap. The
+    /// gap of a few samples of other cells is no exact guide to them, and a
+    /// group close to it may be on either side. All of them are taken for the
+    /// same, by what their events show together.
+    pub(crate) fn beside_gap_of_few(self, samples: &[Histogram]) -> Common {
+        let found = Histogram::pooled(samples).clusters(1.0, GAP);
+        let live_side = match (self.gap, &found.peaks[..]) {
+            (Some(gap), &[peak]) => Some(self.is_live_side(&found, peak, gap)),
+            _ => None,
+        };
+        Common { live_side, ..self }
+    }
+
+    /// Whether a lone group close to the gap of a few samples of other cells
+    /// looks alive.
+    fn is_live_side(&self, found: &Clusters, peak: usize, gap: f64) -> bool {
+        self.unit * place_of(peak).sinh() <= gap && found.leans_up(peak)
     }
 
     /// The line for all the samples together, from their pooled events.
@@ -417,11 +506,17 @@ impl Common {
             });
         };
         let near = (middle - gap).abs() < BESIDE_DEAD * deviation;
-        let ratio = if near && self.of_kind {
+        // Close to the gap of a few samples of other cells, the shape of the
+        // group tells which side it is on.
+        let live_side = (near && self.few.is_some()).then(|| {
+            self.live_side
+                .unwrap_or_else(|| self.is_live_side(&found, peak, gap))
+        });
+        let ratio = if near && (self.of_kind || live_side == Some(false)) {
             // The same cells as the others: their live and dead ones run
             // together here, and end where they do there.
             gap
-        } else if middle <= gap {
+        } else if middle <= gap || live_side == Some(true) {
             // Live cells, up to where the other samples part them from dead
             // ones, unless these reach further.
             let further = (beside / unit).asinh() >= (gap / unit).asinh() + 1.0;

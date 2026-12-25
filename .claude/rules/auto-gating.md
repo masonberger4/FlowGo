@@ -40,6 +40,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `live-gate.md`: the live gate on a viability dye
 - `live-gate-cell-lines.md`: a live line for each cell line of the plate map
 - `live-gate-dyed-lines.md`: a cell line nearly all dyed, and samples whose cells all lie in one group
+- `live-gate-few-samples.md`: the line when only one cell line of a plate shows a gap
 - `live-gate-size.md`: what cell size adds to its marks
 - `app-groups.md`: sample groups
 - `app-sync-gates.md`: synchronized gates
