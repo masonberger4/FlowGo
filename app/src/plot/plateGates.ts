@@ -106,7 +106,7 @@ function lineNotes(found: LiveLines | null): string[] {
   }
   if (few.length > 0) {
     notes.push(
-      `Nearly all cells took up some dye, and the dye does not say whether they are alive. The live gate follows the whole plate and leaves most of them out: ${few.join(", ")}.`,
+      `Most cells took up the dye and count as dead, so the live gate keeps few. Check that the dye worked as it should: ${few.join(", ")}.`,
     );
   }
   if (unnamed > 0) {

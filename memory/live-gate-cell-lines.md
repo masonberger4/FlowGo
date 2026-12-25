@@ -12,12 +12,14 @@ At least 3 of its samples, and one in ten, show a gap. The usual gap is their me
 - lies within half a width of zero (`KIND_LEAST`), among cells without dye;
 - has under 3% of the line's cells below it: there is no live group to part.
 
-The dye alone cannot say whether one dyed group is alive. The reply lists such lines with `own: false` and a low `kept_percent`; asking the person once for each is not built.
+Dyed cells count as dead. A whole line in one dyed group is therefore left out, by the plate's gap, and marked; the reply lists such lines with `own: false` and a low `kept_percent`. The dye alone cannot tell them from live cells that took it up. One question or one mark for each such line, in place of a mark for each well, is not built.
 
 A well with one group near its own line's gap takes that gap as it is, and is marked `Between`. Between unlike cells the group's width moves the line instead (`cut_of`), which emptied such wells.
 
 ## Checked
-- Private plates gated by hand, two kinds of cells each (December 2026): in the half that one line got most wrong, all 48 wells are within 10 points of the hand-drawn live share, against none before. No half got worse. Two halves in one dyed group are as wrong as before, and marked.
+- Whether the cells kept are free of dye (raw dye per side scatter on one detector, nine half plates of one kind of cells each, December 2026): undyed groups peak at 0.005 to 0.008 and dyed ones at 0.03 to 0.11. The two kinds whose gates changed got a gap of 0.015, between the two; the plate's were 0.020 and 0.056. In the half the plate's gap got most wrong, that gap lay above most of the dyed cells and kept 93% of all cells; the line of its own keeps the 40% with little dye.
+- One kind has a third group at 0.015, between undyed and dyed. Its gap is above that group, with and without a line of its own, so those cells are kept.
+- Gates drawn by hand on these plates are no proof: some keep a whole dyed group as live. Do not set a limit by them.
 - Eight private unmixed plates with 9 to 21 cell lines: 4 of 669 wells move by over 10 points, all of one line in one dyed group, and all to fewer live cells.
 - The limits were set on these same plates.
 

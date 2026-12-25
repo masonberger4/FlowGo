@@ -104,7 +104,7 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
             "No column of the plate map is named as cell lines, so one line parts live from dead cells in all samples. If a column in live_lines says which cells a well holds, undo and gate again with it as cell_line_column."
         }),
         Some(lines) if lines.lines.iter().any(|line| !line.own && line.kept_percent < 50.0) => notes.push(
-            "The cell lines in live_lines with own false and a low kept_percent are nearly all in one group that took up some dye, and nothing in the dye says whether that group is alive. Name them to the person: the numbers of those cell lines rest on the few cells that the gate keeps.",
+            "In the cell lines of live_lines with own false and a low kept_percent most cells took up the dye. They count as dead and the gate leaves them out. Name these cell lines to the person: their numbers rest on the few cells that are left, and a dye that stained live cells would look the same.",
         ),
         _ => {}
     }

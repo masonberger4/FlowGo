@@ -101,7 +101,7 @@ describe("what a gated plate comes to", () => {
     const { notes } = autoOutcome({ ...none, live_lines });
     expect(notes[0]).toBe("The live gate has a line of its own for 1 of 3 cell lines (Cell line).");
     expect(notes[1]).toMatch(/follow the whole plate: Line B\.$/);
-    expect(notes[2]).toMatch(/leaves most of them out: Line C\.$/);
+    expect(notes[2]).toMatch(/count as dead, .*: Line C\.$/);
     expect(notes[3]).toBe("1 sample has no Cell line and follows the whole plate.");
     expect(autoOutcome({ ...none, live_lines: { ...live_lines, column: null, lines: [], unnamed: 0 } }).notes).toEqual([]);
   });
