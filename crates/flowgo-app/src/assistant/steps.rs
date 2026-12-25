@@ -7,21 +7,16 @@
 
 use std::collections::BTreeSet;
 
-use flowgo_comp::autofluor::{AF_INDEX_OUTPUT, AF_OUTPUT};
-use flowgo_comp::{Output, is_autofluorescence};
 use serde_json::{Map, Value, json};
 
 use super::plates::{ROOM, fitting, page, pick, picks, shortened};
 use crate::auto::{AutoStepSpec, AutoTightness, ParameterRow, usual_steps};
 use crate::comp::MatrixArgs;
 use crate::conditions::{self, Conditions};
+use crate::doubtful::{DoubtfulArgs, FEW_EVENTS, GateEffect, glow, labelled_detector};
 use crate::platemap::label_names;
 use crate::tables::{ColumnRecord, ColumnSpec, CreateTable, TablePreview};
 use crate::{AppError, SampleRow, Session};
-
-/// A population with fewer events than this gives shaky statistics.
-/// FlowGo's own limit.
-const FEW_EVENTS: u64 = 100;
 
 /// The most columns `results_table` makes.
 const MAX_COLUMNS: usize = 120;
@@ -92,19 +87,19 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
     arguments.insert("samples".to_owned(), json!(samples));
     let report = session.auto_plate(serde_json::from_value(Value::Object(arguments))?)?;
     let by_well = wells_tell_apart(&rows);
-    let mut marked = Vec::new();
-    for row in rows
+    // The marks in the gate records are the ones of this review, and name
+    // the population. Older ones of the sample are left out.
+    let reviewed: Vec<SampleRow> = rows
         .iter()
         .filter(|row| report.review.iter().any(|entry| entry.sample == row.id))
-    {
-        // The marks in the gate records are the ones of this review, and
-        // name the population. Older ones of the sample are left out.
-        marked.extend(marks(session, row, by_well)?.0.into_iter().filter(|mark| {
-            report.review.iter().any(|entry| {
-                entry.sample == mark.sample && entry.gate == mark.gate && entry.reason == mark.reason
-            })
-        }));
-    }
+        .cloned()
+        .collect();
+    let mut marked = marks(session, &reviewed, by_well)?;
+    marked.retain(|mark| {
+        report.review.iter().any(|entry| {
+            entry.sample == mark.sample && entry.gate == mark.gate && entry.reason == mark.reason
+        })
+    });
     let to_check = grouped(&marked, by_well, 6_000);
     Ok(json!({
         "done": report.report.done,
@@ -175,15 +170,6 @@ pub(super) fn paths(session: &Session, sample: u64) -> Result<Vec<(u64, Vec<Stri
             return Ok(found);
         }
     }
-}
-
-/// Whether a calculated parameter is the cells' own glow and not a stain.
-fn glow((name, label): &(String, Option<String>)) -> bool {
-    name == AF_OUTPUT
-        || name == AF_INDEX_OUTPUT
-        || label
-            .as_ref()
-            .is_some_and(|label| is_autofluorescence(&Output::labelled(name.as_str(), label.as_str())))
 }
 
 /// Whether nothing in `all` lies inside `path`.
@@ -301,19 +287,13 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
             }
         }
         for parameter in session.parameter_rows(row.id)? {
-            let scatter = parameter.name.to_ascii_uppercase();
             let known = (parameter.name.clone(), parameter.label.clone());
             if parameter.calculated {
                 unmixed = true;
-                if !glow(&known) && !stains.contains(&known) {
+                if !glow(&known.0, known.1.as_deref()) && !stains.contains(&known) {
                     stains.push(known);
                 }
-            } else if known.1.as_deref().is_some_and(|label| !label.trim().is_empty())
-                && scatter.ends_with("-A")
-                && !scatter.starts_with("FS")
-                && !scatter.starts_with("SS")
-                && !plain.contains(&known)
-            {
+            } else if labelled_detector(&known.0, known.1.as_deref()) && !plain.contains(&known) {
                 plain.push(known);
             }
         }
@@ -461,6 +441,9 @@ fn condition_page(preview: TablePreview, arguments: &Map<String, Value>) -> Valu
     reply
 }
 
+/// The gates `check_plate` names to open first.
+const OPEN_FIRST: usize = 8;
+
 /// A gate marked as worth a look, as `check_plate` groups it.
 struct Marked {
     sample: u64,
@@ -470,6 +453,7 @@ struct Marked {
     population: u64,
     gate: String,
     reason: String,
+    effect: Option<GateEffect>,
 }
 
 /// A reason without its percentages, and those percentages: two gates are
@@ -495,9 +479,8 @@ fn percentages(reason: &str) -> (Vec<&str>, Vec<u64>) {
     (texts, numbers)
 }
 
-/// The marked gates by gate and reason, the largest group first. Each group
-/// names up to three gates to open: those with the lowest, the middle and
-/// the highest percentage in the reason.
+/// The marked gates by gate and reason, in the order they come in: a group
+/// stands where its first gate does.
 fn by_reason(marked: &[Marked]) -> Vec<Value> {
     type Group<'a> = ((&'a str, Vec<&'a str>), Vec<(&'a Marked, Vec<u64>)>);
     let mut groups: Vec<Group<'_>> = Vec::new();
@@ -509,7 +492,6 @@ fn by_reason(marked: &[Marked]) -> Vec<Value> {
             None => groups.push((key, vec![(mark, numbers)])),
         }
     }
-    groups.sort_by_key(|(_, members)| std::cmp::Reverse(members.len()));
     let room = 3_500 / groups.len().max(1);
     groups
         .iter()
@@ -525,24 +507,10 @@ fn by_reason(marked: &[Marked]) -> Vec<Value> {
                     }
                 }
             }
-            let mut order: Vec<&(&Marked, Vec<u64>)> = members.iter().collect();
-            order.sort_by_key(|(_, numbers)| numbers.first().copied());
-            let mut open = vec![0, order.len() / 2, order.len() - 1];
-            open.dedup();
             json!({
                 "gate": gate,
                 "reason": reason,
                 "count": members.len(),
-                "look_at": open
-                    .iter()
-                    .map(|&at| {
-                        let mark = order[at].0;
-                        json!({
-                            "sample": mark.sample, "name": mark.name,
-                            "population": mark.population, "reason": mark.reason,
-                        })
-                    })
-                    .collect::<Vec<_>>(),
                 "all": shortened(
                     members
                         .iter()
@@ -563,32 +531,45 @@ fn wells_tell_apart(rows: &[SampleRow]) -> bool {
     wells.len() == rows.len()
 }
 
-/// The marked automatic gates of a sample that are as FlowGo placed them,
-/// and how many marked ones were changed since.
-fn marks(session: &Session, row: &SampleRow, by_well: bool) -> Result<(Vec<Marked>, usize), AppError> {
-    let place = row.well.as_ref().filter(|_| by_well).unwrap_or(&row.name);
-    let (changed, stand): (Vec<_>, Vec<_>) = session
-        .auto_marks(row.id)?
+/// The marked automatic gates of these samples that are as FlowGo placed
+/// them, the ones that change the results most first.
+fn marks(session: &Session, rows: &[SampleRow], by_well: bool) -> Result<Vec<Marked>, AppError> {
+    let found = session.doubtful_gates(&DoubtfulArgs {
+        samples: Some(rows.iter().map(|row| row.id).collect()),
+        effects: true,
+    })?;
+    Ok(found
         .into_iter()
-        .partition(|mark| mark.changed);
-    let stand = stand
-        .into_iter()
-        .map(|mark| Marked {
-            sample: row.id,
-            name: row.name.clone(),
-            place: place.clone(),
-            population: mark.population,
-            gate: mark.gate,
-            reason: mark.reason,
+        .filter_map(|mark| {
+            let row = rows.iter().find(|row| row.id == mark.sample)?;
+            Some(Marked {
+                sample: row.id,
+                name: row.name.clone(),
+                place: row.well.as_ref().filter(|_| by_well).unwrap_or(&row.name).clone(),
+                population: mark.population,
+                gate: mark.gate,
+                reason: mark.reason,
+                effect: mark.effect,
+            })
         })
-        .collect();
-    Ok((stand, changed.len()))
+        .collect())
 }
 
-/// Marked gates as a reply lists them.
+/// Marked gates as a reply lists them, in the order to look at them.
 fn grouped(marked: &[Marked], by_well: bool, room: usize) -> Value {
     json!({
         "count": marked.len(),
+        "open_first": marked
+            .iter()
+            .take(OPEN_FIRST)
+            .map(|mark| {
+                json!({
+                    "sample": mark.sample, "name": mark.name, "population": mark.population,
+                    "gate": mark.gate, "reason": mark.reason,
+                    "changes": mark.effect.as_ref().map(GateEffect::sentence),
+                })
+            })
+            .collect::<Vec<_>>(),
         "groups": shortened(by_reason(marked), room),
         "all_lists": ["sample", if by_well { "well" } else { "name" }, "population"],
     })
@@ -668,7 +649,9 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
     }
 
     let by_well = wells_tell_apart(&rows);
-    let (mut marked, mut moved) = (Vec::new(), 0);
+    let present: Vec<SampleRow> = rows.iter().filter(|row| !row.missing).cloned().collect();
+    let marked = marks(session, &present, by_well)?;
+    let mut moved = 0;
     let (mut ungated, mut few, mut problems) = (Vec::new(), Vec::new(), Vec::new());
     for row in &rows {
         if row.missing {
@@ -682,9 +665,11 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
             ungated.push(json!(row.id));
             continue;
         }
-        let (stand, changed) = marks(session, row, by_well)?;
-        marked.extend(stand);
-        moved += changed;
+        moved += session
+            .auto_marks(row.id)?
+            .iter()
+            .filter(|mark| mark.changed)
+            .count();
         let tree = session.gate_tree(row.id)?;
         if let Some(problem) = tree.problem.clone().or_else(|| {
             tree.populations
@@ -743,6 +728,7 @@ mod tests {
             population: 10 * sample,
             gate: gate.to_owned(),
             reason: reason.to_owned(),
+            effect: None,
         }
     }
 
@@ -762,29 +748,21 @@ mod tests {
             marked(5, "Cells", &keeps(41)),
             marked(6, "Cells", &keeps(12)),
         ]);
+        // Groups and their gates stay in the order the gates come in.
         let counts: Vec<_> = groups
             .iter()
             .map(|group| group["count"].as_u64().unwrap())
             .collect();
-        assert_eq!(counts, [4, 1, 1]);
+        assert_eq!(counts, [1, 4, 1]);
         assert_eq!(
-            groups[0]["reason"],
+            groups[1]["reason"],
             "The gate keeps 9 to 41% of the events, against 80% in the middle sample."
         );
-        // The lowest, the middle and the highest; every one is in the list.
-        let open: Vec<_> = groups[0]["look_at"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|gate| gate["sample"].as_u64().unwrap())
-            .collect();
-        assert_eq!(open, [3, 2, 5]);
         assert_eq!(
-            groups[0]["all"],
+            groups[1]["all"],
             json!([[2, "A2", 20], [3, "A3", 30], [5, "A5", 50], [6, "A6", 60]])
         );
-        // A reason alone keeps its own words, and is named once.
-        assert_eq!(groups[1]["look_at"].as_array().unwrap().len(), 1);
+        // A reason alone keeps its own words.
         assert_eq!(groups[2]["reason"], keeps(20));
     }
 

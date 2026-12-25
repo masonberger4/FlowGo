@@ -17,6 +17,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `app-plot-drawing.md`: plot types and gate drawing
 - `app-keywords.md`, `app-plate-map.md`: keywords, and what each well holds
 - `app-panels.md`: gating tree and statistics panels
+- `doubtful-gates.md`: the samples worth a look in the sample list
 - `show-math.md`: numbers that open to their math
 - `app-save-bisector.md`: save prompt and bisector gate
 - `app-branding.md`: logos

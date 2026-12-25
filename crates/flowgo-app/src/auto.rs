@@ -221,7 +221,7 @@ pub struct ParameterRow {
 }
 
 /// Whether a name or label is that of a viability dye.
-fn viability(text: &str) -> bool {
+pub(crate) fn viability(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
     let word = |word: &str| {
         text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))

@@ -11,7 +11,7 @@ Use this to place the first gates of a plate: Cells, Single Cells, and Live when
 1. Pick the plate: `plate: "<plate>"`, or `name_contains: "<text>"` when several plates carry the same plate name. Below, PICK stands for that argument.
 2. Call `auto_gate_samples` with PICK only. Leave out `like` and `steps`: FlowGo picks the parameters and says in `steps_placed` which it took.
 3. If `notes` says that no Live gate was placed, ask the person whether the samples carry a viability dye and in which detector. If they do, see "Live gate by hand" below.
-4. Read `to_check`: gates that do not fit the rest of the plate, in groups by gate and reason. Look at up to five of the gates in `look_at` with `show_plot`, the first group first: the sample, `x` and `y` as positions from `sample_parameters`, and `population` as the id of the gate's parent. If you cannot see pictures, call `explain_gate` instead.
+4. Read `to_check`: gates that do not fit the rest of the plate, in groups by gate and reason, and in `open_first` those that change the results most. Look at the first five of `open_first` with `show_plot`: the sample, `x` and `y` as positions from `sample_parameters`, and `population` as the id of the gate's parent. If you cannot see pictures, call `explain_gate` instead.
 5. Tell the person how many gates were placed, how many are marked, and the reasons. Leave a marked gate where it is unless the person says how to change it.
 
 ## Skipped samples

@@ -156,6 +156,12 @@ robust standard deviations (from the median absolute deviation) and more than
 parameters, of which there must be at least five. The engine decides
 (`plate.far`); right-clicking a marked sample shows why, step by step.
 
+Samples with an automatic gate that FlowGo marked as worth a look have a dot
+in the sample list. "N worth a look" above the list shows only those, the ones
+whose gate changes the results most first (`src/state/doubtful.ts`, engine
+command `gates.doubtful`). Selecting one shows the marked gate in the plot it
+was placed on, and N goes on to the next. Test: `e2e/auto.spec.ts`.
+
 A gate that was placed automatically, or copied from another sample, a group
 or a template, has "Why the gate is here" in its right-click menu: the rule
 that placed it and, for a copy, where it came from.

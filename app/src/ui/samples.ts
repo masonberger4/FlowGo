@@ -60,6 +60,16 @@ export function sortSamples(
   return [...samples].sort((a, b) => direction * compare(a, b) || a.id - b.id);
 }
 
+/** In the order to look in, or the other way round. */
+export function sortByRank(
+  samples: readonly SampleRow[],
+  rank: ReadonlyMap<number, number>,
+  descending: boolean,
+): SampleRow[] {
+  const at = (sample: SampleRow) => rank.get(sample.id) ?? rank.size;
+  return [...samples].sort((a, b) => (descending ? at(b) - at(a) : at(a) - at(b)) || a.id - b.id);
+}
+
 /** What a sample holds, on one line: "HeLa · 10 · PE". Empty without a plate map. */
 export function labelLine(sample: Pick<SampleRow, "labels">): string {
   return Object.values(sample.labels ?? {}).join(" · ");

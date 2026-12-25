@@ -14,6 +14,7 @@
 //! number has.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use flowgo_analysis::{AddChain, StoredPopulation, population_key};
 use flowgo_gate::{
@@ -26,6 +27,7 @@ use serde_json::json;
 
 use crate::analysis::Sampled;
 use crate::auto::AutoTightness;
+use crate::doubtful::GateEffect;
 use crate::error::AppError;
 use crate::gate_copies::{CopyRecord, stored_copy};
 use crate::math::{Math, MathInput, Open, input, num, place};
@@ -458,7 +460,7 @@ impl AutoRecord {
 }
 
 /// A limit in a sentence, to four digits. The inputs give it in full.
-fn brief(value: f64) -> String {
+pub(crate) fn brief(value: f64) -> String {
     let digits = value.abs().log10().floor();
     if value == 0.0 || !digits.is_finite() {
         return num(value);
@@ -547,10 +549,17 @@ impl Session {
     pub fn auto_marks(&self, sample: u64) -> Result<Vec<AutoMark>, AppError> {
         let guard = self.lock();
         let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
-        let sample = Sampled::of(open, sample)?;
+        if !open.samples.contains_key(&sample) {
+            return Err(AppError::not_found(format!(
+                "The workspace has no sample {sample}."
+            )));
+        }
+        // The stored tree is enough, so a whole workspace is looked through
+        // without setting up a sample.
+        let key = sample.to_string();
         let mut marks = Vec::new();
-        for (id, stored) in sample.def.iter().flat_map(|def| def.populations()) {
-            let Some(bytes) = open.file.get(AUTO_GATE_KIND, &population_key(&sample.key, id))? else {
+        for (id, stored) in open.model.tree(&key).iter().flat_map(|def| def.populations()) {
+            let Some(bytes) = open.file.get(AUTO_GATE_KIND, &population_key(&key, id))? else {
                 continue;
             };
             // A record this FlowGo cannot read says nothing here; math.gate
@@ -568,6 +577,19 @@ impl Session {
             }
         }
         Ok(marks)
+    }
+
+    /// The populations of a sample that automatic gates made.
+    pub(crate) fn automatic(&self, sample: &Sampled) -> Result<BTreeSet<PopulationId>, AppError> {
+        let guard = self.lock();
+        let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+        let mut found = BTreeSet::new();
+        for (id, _) in sample.def.iter().flat_map(|def| def.populations()) {
+            if is_auto(&open.file, &sample.key, id)? {
+                found.insert(id);
+            }
+        }
+        Ok(found)
     }
 
     /// Why a gate is where it is, when an automatic rule placed it or it is
@@ -694,6 +716,15 @@ impl Session {
                 .notes
                 .push(format!("What it keeps now cannot be counted. {}", error.message)),
         }
+        let marked = copy.is_none()
+            && still
+            && record
+                .as_ref()
+                .and_then(|record| record.fit.as_ref())
+                .is_some_and(|fit| fit.review.is_some());
+        if marked && let Some(effect) = self.gate_effects(sample.id, &[id])?.into_iter().flatten().next() {
+            math.changes(sample.id, &effect);
+        }
         if let Some(record) = &record {
             math.notes.extend(record.about());
         }
@@ -702,6 +733,29 @@ impl Session {
 }
 
 impl Math {
+    /// Says of a marked gate what it changes: see `doubtful`.
+    fn changes(&mut self, sample: u64, effect: &GateEffect) {
+        let median = format!("Median of {} in {}", effect.stain, effect.inside);
+        self.inputs.push(MathInput {
+            name: format!("{median} with this gate"),
+            value: Some(num(effect.with)),
+            open: Some(Open {
+                command: "math.stat",
+                args: json!({
+                    "sample": sample, "population": effect.population, "stat": "median",
+                    "parameter": effect.parameter,
+                }),
+            }),
+        });
+        self.inputs
+            .push(input(format!("{median} without this gate"), num(effect.without)));
+        self.notes.push(format!(
+            "Leaving the gate out and keeping the others moves the median of {} by {}% of the length of its axis, more than that of any other stain. The marked gates are listed in this order.",
+            effect.stain,
+            num((effect.moves * 10.0).round() / 10.0)
+        ));
+    }
+
     /// Says of a copied gate where it came from, and what that means for the
     /// rule behind it, when there is one.
     fn copied(&mut self, copy: &CopyRecord, still: bool, ruled: bool) {

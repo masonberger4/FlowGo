@@ -52,6 +52,7 @@ pub mod comp;
 pub mod conditions;
 pub mod controlmap;
 pub mod derived;
+pub mod doubtful;
 pub mod embed;
 mod error;
 pub mod export;

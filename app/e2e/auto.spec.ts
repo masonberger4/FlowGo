@@ -177,3 +177,47 @@ test("gates every sample of the plate with gates of its own, as one step", async
   await page.getByRole("button", { name: "Undo" }).click();
   await expect.poll(async () => (await tree(page, ids[1] ?? 0)).length).toBe(0);
 });
+
+test("lists the samples worth a look, those whose gate changes the results most first", async ({ page }) => {
+  // Most of the cells carry CD3. Taken for a viability dye, it has every live gate marked.
+  await page.getByRole("button", { name: "Auto gate plate" }).click();
+  const box = page.getByRole("form", { name: "Auto gate plate" });
+  await box.getByRole("checkbox", { name: "Live", exact: true }).check();
+  await box.getByLabel("Live X parameter").selectOption("3");
+  await box.getByLabel("Live Y parameter").selectOption("1");
+  await box.getByRole("button", { name: "Auto gate 3 samples" }).click();
+  await expect(page.getByText("Auto gated 3 samples. 3 are worth a look.")).toBeVisible();
+
+  // The list is there after the message is gone, and after the page is opened again.
+  await page.reload();
+  const bar = page.getByRole("button", { name: /worth a look/ });
+  await expect(bar).toHaveText(/3 worth a look/);
+  await bar.click();
+  const list = page.getByRole("listbox", { name: "Sample list" });
+  await expect(list.getByRole("option")).toHaveCount(3);
+  const change = async () =>
+    (await list.locator(".col-events").allTextContents()).map((text) => (text.endsWith("%") ? Number.parseFloat(text) : Number.NaN));
+  await expect.poll(async () => (await change()).every(Number.isFinite)).toBe(true);
+  const changes = await change();
+  expect(changes).toEqual([...changes].sort((a, b) => b - a));
+
+  // A click shows the marked gate in the plot it was placed on, with the reason, and N goes on to the next.
+  await list.getByRole("option").first().click();
+  await expect(page.getByRole("treeitem", { name: /Live/ })).toHaveAttribute("aria-selected", "true");
+  await expect(overlay(page)).toHaveAttribute("data-gates", "1");
+  const why = page.locator(".doubt-why");
+  await expect(why).toContainText(/Live\. .*Median of CD[48] .* in Live: .* with this gate, .* without it\./);
+  await page.keyboard.press("n");
+  await expect(list.getByRole("option").nth(1)).toHaveAttribute("aria-selected", "true");
+  await why.getByRole("button", { name: "Why the gate is here" }).click();
+  const math = page.getByRole("dialog", { name: "The math" });
+  await expect(math).toContainText("Leaving the gate out and keeping the others moves the median");
+  await math.getByRole("button", { name: "Close the math" }).click();
+
+  // An undo takes the marks away with the gates.
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByText("No automatic gate here is marked any more.")).toBeVisible();
+  await bar.click();
+  await expect(list.getByRole("option")).toHaveCount(3);
+  await expect(bar).toHaveCount(0);
+});

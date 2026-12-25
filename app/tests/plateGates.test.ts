@@ -68,10 +68,12 @@ describe("what a gated plate comes to", () => {
     expect(autoOutcome({ ...none, gated: 0 }).text).toBe("No sample was auto gated.");
   });
 
-  it("counts the samples to look at and gives each gate's reason", () => {
+  it("counts the samples to look at and says where they are listed", () => {
     const outcome = autoOutcome({ ...none, review: [entry(1), entry(1, "Live"), entry(2)] });
     expect(outcome.text).toBe("Auto gated 96 samples. 2 are worth a look.");
-    expect(outcome.notes).toEqual(["Well 1, Cells: Why.", "Well 1, Live: Why.", "Well 2, Cells: Why."]);
+    expect(outcome.notes).toEqual([
+      'To see them, click "worth a look" above the sample list. Those whose gate changes the results most come first.',
+    ]);
     expect(autoOutcome({ ...none, gated: 1, review: [entry(1)] }).text).toBe("Auto gated 1 sample. 1 is worth a look.");
   });
 
@@ -87,11 +89,5 @@ describe("what a gated plate comes to", () => {
     expect(outcome.notes).toEqual([
       "3 samples show no live and dead groups apart, so the live gate goes where the other samples have their gap.",
     ]);
-  });
-
-  it("counts what is left of a long list", () => {
-    const outcome = autoOutcome({ ...none, review: Array.from({ length: 41 }, (_, at) => entry(at)) });
-    expect(outcome.notes).toHaveLength(41);
-    expect(outcome.notes[40]).toBe("1 more gate is worth a look.");
   });
 });
