@@ -9,6 +9,12 @@
 //! percentile of them, the 99th unless asked for another. The control's own
 //! wells get the gate too and keep about one percent.
 //!
+//! Cells off the instrument's scale ([`crate::off_scale_results`]) do not
+//! decide where a gate begins. They are brighter than they read, so those a
+//! population keeps are in the gate, the control's own among them. The few
+//! that read below it, or that another stain clipped, are told as a doubt.
+//! A bright tail of a control can be left out on request in the same way.
+//!
 //! The gates are ordinary ones, each with the record of its rule
 //! ([`crate::auto_record`]). Placing them again moves those that are still
 //! as the rule left them. Where a control is a doubtful one the reason is
@@ -18,15 +24,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flowgo_analysis::{AddChain, NamedRule, SetRule, population_key};
 use flowgo_gate::{
-    ControlCheck, ControlCut, EventMask, EventSource, Gate, GateError, Interval, PopulationId, Shape,
-    control_cut, control_needs, count_from,
+    ControlCells, ControlCheck, ControlCut, EventMask, EventSource, Gate, GateError, Interval, PopulationId,
+    Shape, control_cut, control_needs, count_from,
 };
 use flowgo_journal::{Command, CommandError, Edit};
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Sampled, execute};
 use crate::auto::{AutoSkipped, scales_for};
-use crate::auto_record::{AUTO_GATE_KIND, AddAuto, AutoRecord, AutoRule, ControlWell};
+use crate::auto_record::{AUTO_GATE_KIND, AddAuto, AutoRecord, AutoRule, ControlWell, LeftOut};
 use crate::conditions::{self, Compare, Conditions, Well, label, some_of};
 use crate::doubtful::stains;
 use crate::error::AppError;
@@ -39,6 +45,9 @@ use crate::tables::{ColumnRecord, ColumnSpec, Problems, RunTable, TableRecord, p
 const PERCENTILE: f64 = 99.0;
 /// The values read at once.
 const CHUNK: usize = 65_536;
+/// The percentage of a sample's cells off scale that may be on the wrong
+/// side of its gate, from which on it is said.
+const UNSURE: f64 = 1.0;
 
 /// The arguments of `gates.auto.positive`.
 #[derive(Debug, Default, Deserialize)]
@@ -62,6 +71,9 @@ pub struct PositiveArgs {
     /// The percentile of the control where a gate begins, from 50 to below
     /// 100. Left out: 99.
     pub percentile: Option<f64>,
+    /// Leave a control's bright tail out, so that the gate begins at the
+    /// percentile of its main group. The tail then counts as positive.
+    pub leave_out_tail: bool,
 }
 
 /// One control, and the gate it gave.
@@ -75,8 +87,12 @@ pub struct ControlUsed {
     pub inside: String,
     /// The gate's population.
     pub gate: String,
-    /// The control's cells.
+    /// The control's cells that decided where the gate begins.
     pub events: u64,
+    /// Its cells left out, since they are off the instrument's scale.
+    pub off_scale: u64,
+    /// Its cells left out, since they are in its bright tail.
+    pub tail: u64,
     /// Where the gate begins.
     pub from: f64,
     /// How many samples were given the gate, its own included.
@@ -169,6 +185,12 @@ fn told(check: ControlCheck) -> String {
         ControlCheck::Tail { percent } => format!(
             "{percent:.0}% of the control's cells are far brighter than its main group, and they decide where the gate begins. The percentage can read too low, so go by the median too."
         ),
+        ControlCheck::TailLeftOut { percent } => format!(
+            "{percent:.0}% of the control's cells are far brighter than its main group. They were left out when the gate was placed, so they count as positive in the control too, and maybe as many in the samples."
+        ),
+        ControlCheck::OffScale { percent } => format!(
+            "{percent:.0}% of the control's cells are off the instrument's scale. They do not decide where the gate begins and count as positive, so maybe as many in the samples are no more than background."
+        ),
         ControlCheck::Top => "The control is so bright that the gate begins in the top part of the axis, where few cells can be. The percentage reads too low, so go by the median too.".to_owned(),
         _ => "The control is unlike a usual one.".to_owned(),
     }
@@ -194,7 +216,15 @@ fn together(controls: &[(ControlCheck, String)], of: usize) -> Vec<String> {
     };
     say(
         &|check| matches!(check, ControlCheck::Tail { .. }),
-        "with a bright tail that decides where the gate begins. The percentages against them can read too low, so go by the median too.",
+        "with a bright tail that decides where the gate begins. The percentages against them can read too low, so go by the median too. Placing the gates again with the control's bright tail left out counts the cells above its main group instead.",
+    );
+    say(
+        &|check| matches!(check, ControlCheck::TailLeftOut { .. }),
+        "with a bright tail that was left out when the gates were placed. That tail counts as positive in the control, so compare the percentages with the control's own.",
+    );
+    say(
+        &|check| matches!(check, ControlCheck::OffScale { .. }),
+        "with many cells off the instrument's scale, which count as positive. Compare the percentages with the control's own.",
     );
     say(
         &|check| matches!(check, ControlCheck::Top),
@@ -224,6 +254,33 @@ fn shown(path: &[String]) -> String {
 /// What the wells of a control gave: the cut, or why there is none.
 type Found = Result<ControlCut, String>;
 
+/// How a gate is placed.
+#[derive(Clone, Copy)]
+struct How {
+    percentile: f64,
+    without_tail: bool,
+}
+
+/// The values of a stain in a population.
+#[derive(Default)]
+struct StainValues {
+    on_scale: Vec<f64>,
+    /// Of cells off scale in the stain's own light.
+    own: Vec<f64>,
+    /// Of cells off scale in the light of another stain.
+    other: Vec<f64>,
+}
+
+impl StainValues {
+    fn off_scale(&self) -> u64 {
+        (self.own.len() + self.other.len()) as u64
+    }
+
+    fn count(&self) -> u64 {
+        self.on_scale.len() as u64 + self.off_scale()
+    }
+}
+
 impl Session {
     /// Gates each sample's positive cells against its control, as one step
     /// of undo.
@@ -234,6 +291,10 @@ impl Session {
                 "The gate begins at a percentile of the control from 50 to below 100, such as 99.",
             ));
         }
+        let how = How {
+            percentile,
+            without_tail: arguments.leave_out_tail,
+        };
         let (mut table, ids) = match arguments.table {
             Some(id) => {
                 let run = RunTable {
@@ -308,12 +369,7 @@ impl Session {
 
         let mut step = Step::default();
         for (path, parameter) in &targets {
-            self.gate_target(
-                (path, parameter),
-                percentile,
-                (&wells, &sampled, &controls),
-                &mut step,
-            )?;
+            self.gate_target((path, parameter), how, (&wells, &sampled, &controls), &mut step)?;
         }
         let mut columns = 0;
         if let Some((id, table)) = &mut table {
@@ -355,6 +411,14 @@ impl Session {
             notes.push(format!(
                 "Samples whose control is on another plate, since their own has none: {}.",
                 step.elsewhere
+            ));
+        }
+        if !step.unsure.is_empty() {
+            let names: Vec<String> = step.unsure.iter().cloned().collect();
+            notes.push(format!(
+                "In {} of the samples, {UNSURE}% of the cells or more are off the instrument's scale and may be on the wrong side of the gate: they read below it, or another stain put them off scale. They are: {}.",
+                names.len(),
+                some_of(&names)
             ));
         }
         notes.extend(problems.finish());
@@ -433,7 +497,7 @@ impl Session {
     fn gate_target(
         &self,
         (path, parameter): (&[String], &str),
-        percentile: f64,
+        how: How,
         (wells, sampled, controls): (&[Well], &[Sampled], &[Option<Control>]),
         step: &mut Step,
     ) -> Result<(), AppError> {
@@ -473,7 +537,7 @@ impl Session {
                 continue;
             }
             if !cuts.contains_key(control.wells.as_slice()) {
-                let found = self.cut_of(&control.wells, sampled, path, parameter, percentile);
+                let found = self.cut_of(&control.wells, sampled, path, parameter, how);
                 let told_at = found.as_ref().ok().map(|cut| {
                     step.controls.push(ControlUsed {
                         control: control.holds.clone(),
@@ -481,6 +545,8 @@ impl Session {
                         inside: shown(path),
                         gate: name.clone(),
                         events: cut.at.events,
+                        off_scale: cut.off_scale,
+                        tail: cut.tail,
                         from: cut.at.value,
                         used_by: 0,
                         reason: reason(cut),
@@ -512,16 +578,28 @@ impl Session {
             };
             let scales = scales_for(self, sample, &[position])?;
             let inside = match scales.get(position) {
-                Some(scale) => count_from(scale, &values, cut.at.value)?,
+                Some(scale) => {
+                    let above = |values: &[f64]| count_from(scale, values, cut.at.value);
+                    let own = above(&values.own)?;
+                    let unsure = values.off_scale() - own;
+                    if unsure as f64 >= UNSURE / 100.0 * values.count().max(1) as f64 {
+                        step.unsure.insert(wells[at].name.clone());
+                    }
+                    above(&values.on_scale)? + own + above(&values.other)?
+                }
                 None => 0,
             };
             let rule = AutoRule::Positive {
                 stain: stain.clone(),
                 inside: shown(path),
                 control: control.holds.clone(),
-                percentile,
+                percentile: how.percentile,
                 median: cut.median,
-                events: cut.at.events,
+                events: cut.at.events + cut.off_scale + cut.tail,
+                left_out: LeftOut {
+                    off_scale: cut.off_scale,
+                    tail: cut.tail,
+                },
                 wells: control
                     .wells
                     .iter()
@@ -544,7 +622,7 @@ impl Session {
                 rule,
                 parameter,
                 cut.at.value,
-                (values.len() as u64, inside),
+                (values.count(), inside),
                 control.wells.contains(&at),
             );
             self.store_scales(sample, &[position], &mut step.commands)?;
@@ -592,10 +670,12 @@ impl Session {
         sampled: &[Sampled],
         path: &[String],
         parameter: &str,
-        percentile: f64,
+        How {
+            percentile,
+            without_tail,
+        }: How,
     ) -> Found {
-        let mut values = Vec::new();
-        let mut top: Option<f64> = None;
+        let mut cells = ControlCells::default();
         for at in control {
             let sample = &sampled[*at];
             // A control well that cannot be read is no reason to leave out
@@ -606,28 +686,32 @@ impl Session {
             let Ok(more) = self.stain_values(sample, population, position) else {
                 continue;
             };
-            values.extend(more);
+            cells.off_scale += more.off_scale();
+            cells.values.extend(more.on_scale);
             let range = sample.described(position).1;
             if range.is_finite() {
-                top = Some(top.map_or(range, |top| top.max(range)));
+                cells.top = Some(cells.top.map_or(range, |top| top.max(range)));
             }
         }
-        control_cut(&mut values, percentile, top).ok_or_else(|| {
+        control_cut(&mut cells, percentile, without_tail).ok_or_else(|| {
             format!(
-                "The control has fewer than {} cells in {}, too few to say where its {percentile}th percentile is.",
+                "The control has fewer than {} cells {}in {}, too few to say where its {percentile}th percentile is.",
                 control_needs(percentile),
+                if cells.off_scale > 0 { "on the instrument's scale " } else { "" },
                 shown(path)
             )
         })
     }
 
-    /// The values of a parameter for the events of a population.
+    /// The values of a parameter for the events of a population, those off
+    /// the instrument's scale apart.
     fn stain_values(
         &self,
         sample: &Sampled,
         population: Option<PopulationId>,
         parameter: usize,
-    ) -> Result<Vec<f64>, AppError> {
+    ) -> Result<StainValues, AppError> {
+        let off = self.events_off_scale(sample, parameter)?;
         let (held, mut source) = match population {
             Some(_) => {
                 let (held, source) = self.evaluate(sample, &[parameter])?;
@@ -640,20 +724,24 @@ impl Session {
             _ => None,
         };
         let events = source.event_count() as usize;
-        let mut values = Vec::new();
+        let mut values = StainValues::default();
         let mut chunk = vec![0.0; CHUNK.min(events)];
         for first in (0..events).step_by(CHUNK) {
             let part = &mut chunk[..CHUNK.min(events - first)];
             source
                 .read(parameter, first as u64, part)
                 .map_err(GateError::Source)?;
-            let kept = part.iter().enumerate();
-            values.extend(
-                kept.filter(|(at, value)| {
-                    !value.is_nan() && mask.is_none_or(|mask| mask.contains(first + at))
-                })
-                .map(|(_, value)| *value),
-            );
+            for (event, value) in part.iter().enumerate().map(|(at, value)| (first + at, *value)) {
+                if value.is_nan() || mask.is_some_and(|mask| !mask.contains(event)) {
+                    continue;
+                }
+                match &off {
+                    Some(off) if off.own.contains(event) => &mut values.own,
+                    Some(off) if off.other.contains(event) => &mut values.other,
+                    _ => &mut values.on_scale,
+                }
+                .push(value);
+            }
         }
         Ok(values)
     }
@@ -746,6 +834,8 @@ struct Step {
     moved: usize,
     elsewhere: usize,
     controls: Vec<ControlUsed>,
+    /// The samples where cells off scale may be on the wrong side.
+    unsure: BTreeSet<String>,
     /// The doubtful controls: why, and what they hold.
     doubts: Vec<(ControlCheck, String)>,
     skipped: Vec<AutoSkipped>,

@@ -85,6 +85,10 @@ pub fn gate(session: &Session, mut arguments: Map<String, Value>) -> Result<Valu
         path: Some(path.clone()),
         parameters,
         percentile: arguments.get("percentile").and_then(Value::as_f64),
+        leave_out_tail: arguments
+            .get("leave_out_tail")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         ..PositiveArgs::default()
     })?;
     // The doubtful controls first, for the list may be cut.

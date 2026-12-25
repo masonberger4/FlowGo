@@ -498,3 +498,47 @@ fn wells_with_many_cells_off_scale_are_worth_a_look() {
         "{resting}"
     );
 }
+
+#[test]
+fn cells_off_scale_count_as_positive_and_do_not_place_the_gate() {
+    // X has a control on scale, Y the same cells but for a tenth off scale,
+    // Z too few on scale.
+    let p = plate("positive", [0.0, 0.3, 0.1, 0.3, 0.98, 0.3]);
+    let map = "Well\tCells\tStain\nA1\tX\tC\nA2\tX\tS\nA3\tY\tC\nA4\tY\tS\nA5\tZ\tC\nA6\tZ\tS\n";
+    p.call("platemap.apply", json!({ "text": map }));
+    let conditions = json!({ "by": ["Cells", "Stain"], "compare": { "column": "Stain", "control": "C" } });
+    let report = p.call(
+        "gates.auto.positive",
+        json!({ "samples": p.samples, "conditions": conditions, "path": [], "parameters": ["Comp-D5-A"] }),
+    );
+    assert_eq!(report["gated"], 4, "{report}");
+    let controls = report["controls"].as_array().unwrap();
+    let from = |at: usize| controls[at]["from"].as_f64().unwrap();
+    assert_eq!(controls[0]["off_scale"], 0);
+    assert!(controls[0]["reason"].is_null(), "{report}");
+    let off = controls[1]["off_scale"].as_u64().unwrap();
+    assert!((240..=360).contains(&off), "{off}");
+    assert_eq!(controls[1]["events"].as_u64().unwrap() + off, EVENTS as u64);
+    // The stained cells on scale are alike in all wells, so the gates are.
+    assert!((from(1) / from(0) - 1.0).abs() < 0.3, "{} {}", from(0), from(1));
+    let reason = controls[1]["reason"].as_str().unwrap();
+    assert!(reason.contains("off the instrument's scale"), "{reason}");
+    let skipped = report["skipped"].to_string();
+    assert!(skipped.contains("cells on the instrument's scale"), "{skipped}");
+
+    let share = |well: usize| {
+        let tree = p.call("gates.tree", json!({ "sample": p.samples[well] }));
+        let rows = tree["populations"].as_array().unwrap();
+        rows[0]["of_parent"].as_f64().unwrap()
+    };
+    for (well, want) in [(0, 1.0), (1, 30.7), (2, 10.9), (3, 30.7)] {
+        assert!((share(well) - want).abs() < 3.0, "well {well}: {}", share(well));
+    }
+    let tree = p.call("gates.tree", json!({ "sample": p.samples[3] }));
+    let math = json!({ "sample": p.samples[3], "population": tree["populations"][0]["id"] });
+    let math = p.call("math.gate", math);
+    assert!(
+        math["formula"].as_str().unwrap().contains("own cells on scale"),
+        "{math}"
+    );
+}

@@ -97,16 +97,45 @@ pub(crate) enum AutoRule {
         control: String,
         /// The percentile of the control's cells where the gate begins.
         percentile: f64,
-        /// The control's median.
+        /// The median of the control's cells on scale.
         median: f64,
         /// How many cells it has.
         events: u64,
+        /// Those that did not decide where the gate begins.
+        #[serde(default)]
+        left_out: LeftOut,
         wells: Vec<ControlWell>,
         /// Why the control is worth a look, in words, when it is. Only the
         /// gates of its own wells are marked with it.
         #[serde(default)]
         caution: Option<String>,
     },
+}
+
+/// The cells of a control that did not decide where its gate begins. They
+/// lie above it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LeftOut {
+    /// Off the instrument's scale.
+    pub(crate) off_scale: u64,
+    /// In a tail far above the control's main group.
+    pub(crate) tail: u64,
+}
+
+impl LeftOut {
+    fn any(self) -> bool {
+        self.off_scale + self.tail > 0
+    }
+
+    /// Which cells of the control the percentile is one of.
+    fn rest(self) -> &'static str {
+        match (self.off_scale > 0, self.tail > 0) {
+            (false, false) => "cells",
+            (true, false) => "cells on scale",
+            (false, true) => "cells in its main group",
+            (true, true) => "cells on scale in its main group",
+        }
+    }
 }
 
 /// A sample whose cells were part of a control.
@@ -462,11 +491,13 @@ impl AutoRecord {
                 inside,
                 control,
                 percentile,
+                left_out,
                 ..
             } => format!(
-                "A cell is positive when its {stain} is above the {} percentile of the control ({control}) in {inside}, so {}% of the control's own cells are",
+                "A cell is positive when its {stain} is above the {} percentile of the control ({control}) in {inside}, so {}% of the control's own {} are",
                 nth(*percentile),
-                num(((100.0 - percentile) * 1e6).round() / 1e6)
+                num(((100.0 - percentile) * 1e6).round() / 1e6),
+                left_out.rest()
             ),
         }
     }
@@ -543,6 +574,7 @@ impl AutoRecord {
                 percentile,
                 median,
                 events,
+                left_out,
                 wells,
                 ..
             } => {
@@ -552,7 +584,16 @@ impl AutoRecord {
                     names.join(", ")
                 }));
                 inputs.push(input("Its cells", events.to_string()));
-                inputs.push(input(format!("Its median of {stain}"), num(*median)));
+                for (cells, why) in [
+                    (left_out.off_scale, "off the instrument's scale"),
+                    (left_out.tail, "far brighter than its main group"),
+                ] {
+                    if cells > 0 {
+                        inputs.push(input(format!("Left out, {why}"), cells.to_string()));
+                    }
+                }
+                let of = if left_out.off_scale > 0 { " on scale" } else { "" };
+                inputs.push(input(format!("Its median of {stain}{of}"), num(*median)));
                 if let [[from, _]] = self.corners[..] {
                     let name = format!("Its {} percentile, {BEGINS}", nth(*percentile));
                     inputs.push(input(name, num(from)));
@@ -584,13 +625,22 @@ impl AutoRecord {
                 "There is no bead peak on its outer side, so there it reaches as far from the peak as it does on the inner side, counted on the plot's axis, or to a smaller peak that is nearer.".to_owned()
             });
         }
-        if let AutoRule::Positive { wells, caution, .. } = &self.rule {
+        if let AutoRule::Positive {
+            wells,
+            caution,
+            left_out,
+            ..
+        } = &self.rule
+        {
             // Where the gate is marked with it, it is told already.
             let caution = caution.iter().filter(|_| fit.review.is_none()).cloned();
             let pooled = (wells.len() > 1).then(|| {
                 "The cells of the control's samples were put together as if they were one.".to_owned()
             });
-            let said: Vec<String> = caution.chain(pooled).collect();
+            let off = (left_out.off_scale > 0).then(|| {
+                "Cells off the instrument's scale are brighter than they read, so they do not decide where the gate begins and count as positive.".to_owned()
+            });
+            let said: Vec<String> = caution.chain(pooled).chain(off).collect();
             return (!said.is_empty()).then(|| said.join(" "));
         }
         let live = matches!(self.rule, AutoRule::Live { .. });
@@ -797,14 +847,21 @@ impl Session {
     }
 
     /// The math of the percentile a gate on positive cells begins at. Of
-    /// pooled samples there is none: no statistic of FlowGo's is of several.
+    /// pooled samples there is none, nor when cells were left out: no
+    /// statistic of FlowGo's is of several samples or of such a part.
     fn percentile_of_control(&self, record: &AutoRecord) -> Option<Open> {
         let AutoRule::Positive {
-            wells, percentile, ..
+            wells,
+            percentile,
+            left_out,
+            ..
         } = &record.rule
         else {
             return None;
         };
+        if left_out.any() {
+            return None;
+        }
         let [well] = &wells[..] else { return None };
         // The sample may be gone, or have another matrix now.
         let position = self.sampled(well.sample).ok()?.position(&record.x)?;

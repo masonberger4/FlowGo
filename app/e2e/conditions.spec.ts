@@ -142,6 +142,12 @@ test("a table by condition gets percent positive against its control", async ({ 
   expect(await cells.boundingBox()).toEqual(before);
   await page.setViewportSize({ width: 1280, height: 720 });
 
+  // With the control's bright tail left out, a control without one keeps its gate.
+  await dialog.getByRole("button", { name: "Settings", exact: true }).click();
+  await dialog.getByLabel("Leave out a bright tail of the control").check();
+  await add.click();
+  await expect(page.getByText(/^(Moved the gates for positive cells of 2 samples|The gates for positive cells of 2 samples are where they belong)/).first()).toBeVisible();
+
   // The gate is an ordinary one of the sample, and says why it is there.
   await dialog.getByRole("button", { name: "Close" }).click();
   await page.getByText("B02-well.fcs").first().click();

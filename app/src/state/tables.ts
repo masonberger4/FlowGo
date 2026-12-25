@@ -367,12 +367,13 @@ export class TablesStore {
   /**
    * Places a gate on every stain of the table that begins at a percentile of
    * the control's cells, and shows its share beside the stain: percent
-   * positive. One step of undo.
+   * positive. A bright tail of the control can be left out first. One step of
+   * undo.
    */
-  async addPositive(percentile: number): Promise<void> {
+  async addPositive(percentile: number, leaveOutTail: boolean): Promise<void> {
     const table = this.current();
     if (!table) return;
-    const report = await this.main.command<PositiveReport>("gates.auto.positive", { table: table.id, group: this.state.group, percentile });
+    const report = await this.main.command<PositiveReport>("gates.auto.positive", { table: table.id, group: this.state.group, percentile, leave_out_tail: leaveOutTail });
     if (report === null) return;
     const { text, notes } = positiveOutcome(report);
     this.main.toast("info", text, notes);
