@@ -19,9 +19,9 @@ import { useAppState, useStore } from "../../state/store";
 import type { MathRequest } from "../../state/math";
 import { CloseIcon } from "../icons";
 import { useEscape } from "../keys";
-import { MathNumber } from "../math/MathNumber";
 import { ConditionsForm } from "./ConditionsForm";
 import { ConditionsGrid } from "./ConditionsGrid";
+import { TableNumber } from "./TableNumber";
 
 interface Draft {
   kind: "statistic" | "keyword" | "formula";
@@ -562,9 +562,9 @@ export function TableEditor() {
                           {state.preview.rows.map((row, at) => (
                             <tr key={at} className={row.sample === null ? "tables-summary" : undefined}>
                               <th scope="row">{row.label}</th>
-                              {row.cells.map((cell, i) => (
+                              {row.cells.map((_, i) => (
                                 <td key={i}>
-                                  <MathNumber request={mathOf(row, i)}>{cell}</MathNumber>
+                                  <TableNumber row={row} at={i} request={mathOf(row, i)} />
                                 </td>
                               ))}
                             </tr>
@@ -576,6 +576,7 @@ export function TableEditor() {
                   {state.preview !== null && state.preview.headers.length > 0 && (
                     <p className="derived-none">Click a number to see its math.</p>
                   )}
+                  {state.preview?.off_scale !== undefined && <p className="tables-off-scale-note">{state.preview.off_scale}</p>}
                   {state.preview !== null && state.preview.problems.length > 0 && (
                     <details className="derived-hint">
                       <summary>Why some cells are empty</summary>

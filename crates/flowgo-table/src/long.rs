@@ -20,6 +20,17 @@ use crate::error::TableError;
 use crate::format::Cell;
 use crate::sink::TableSink;
 
+/// The fields of the long layout, after the sample and its keywords.
+pub const LONG_FIELDS: [&str; 7] = [
+    "Population",
+    "Population Path",
+    "Statistic",
+    "Parameter",
+    "Measure",
+    "Value",
+    "Text Value",
+];
+
 /// What a visible column becomes in the long layout.
 enum Part {
     /// A keyword: a column of its own, repeated on each of the sample's rows.
@@ -52,15 +63,7 @@ impl<K: TableSink> LongSink<K> {
                 _ => parts.extend(measure_cells(column).map(Part::Measure)),
             }
         }
-        for name in [
-            "Population",
-            "Population Path",
-            "Statistic",
-            "Parameter",
-            "Measure",
-            "Value",
-            "Text Value",
-        ] {
+        for name in LONG_FIELDS {
             header.push(text(name));
         }
         unique_headers(&mut header);

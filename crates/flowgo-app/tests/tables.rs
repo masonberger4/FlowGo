@@ -262,7 +262,7 @@ fn a_table_is_exported_long_for_tableau() {
     let lines: Vec<&str> = text.split("\r\n").filter(|l| !l.is_empty()).collect();
     assert_eq!(
         lines[0],
-        "Sample,Well,Plate Row,Plate Column,File,Population,Population Path,Statistic,Parameter,Measure,Value,Text Value"
+        "Sample,Well,Plate Row,Plate Column,File,Population,Population Path,Statistic,Parameter,Measure,Value,Text Value,Off scale %,Off scale limit"
     );
     assert_eq!(lines.len(), 7, "{text}");
     assert!(lines[1].starts_with("A01-one.fcs,A01,A,1,"), "{text}");

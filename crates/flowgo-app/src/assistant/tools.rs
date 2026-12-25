@@ -270,7 +270,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "check_plate",
             command: "gates.tree",
-            description: "What a person should look at on a plate, in one reply: the grade of its matrix and light no row explains, samples without a matrix or gates, automatic gates marked as worth a look, those that change the results most first and all of them by gate and reason, innermost populations with too few events, and files or gates with a problem. Changes nothing. Use it after unmixing and gating, and before reporting results.",
+            description: "What a person should look at on a plate, in one reply: the grade of its matrix and light no row explains, samples without a matrix or gates, automatic gates marked as worth a look, those that change the results most first and all of them by gate and reason, innermost populations with too few events, medians that rest on cells too bright for the instrument (a sign ≥ means the true median is that or higher: report it as a lower limit), and files or gates with a problem. Changes nothing. Use it after unmixing and gating, and before reporting results.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(picking(json!({}), "The samples to check."), &[]),
@@ -305,7 +305,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "compute_stats",
             command: "stats.compute",
-            description: "Statistics of a sample's populations, computed as FlowJo does. stat is one of count, freq_parent, freq_grandparent, freq_total, freq_of, mean, geometric_mean, median, percentile, mode, sd, cv, robust_sd, robust_cv, mad, mad_percent.",
+            description: "Statistics of a sample's populations, computed as FlowJo does. stat is one of count, freq_parent, freq_grandparent, freq_total, freq_of, mean, geometric_mean, median, percentile, mode, sd, cv, robust_sd, robust_cv, mad, mad_percent. off_scale comes with means, medians and percentiles that rest on cells too bright for the instrument: the percent of such cells, and limit at_least when the true value is that or higher.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(
@@ -398,7 +398,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "preview_table",
             command: "tables.preview",
-            description: "A table's values, page by page: one row per picked sample, or per sample of the workspace when none are picked, or per condition for a table made with by. When next_offset is a number there are more rows: call again with it as offset. The Mean and SD in summary_of_all_rows cover every row, not the page.",
+            description: "A table's values, page by page: one row per picked sample, or per sample of the workspace when none are picked, or per condition for a table made with by. When next_offset is a number there are more rows: call again with it as offset. The Mean and SD in summary_of_all_rows cover every row, not the page. A cell with (… off scale) rests on cells too bright for the instrument, and one with ≥, ≤ or ~ is only a lower limit, an upper limit or unsure: say so when reporting it.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(
@@ -1351,6 +1351,10 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
             Some(label) => json!({ "ended": label, "note": "One undo takes the job back." }),
             None => json!({ "ended": null, "note": "No job was open." }),
         }),
+        "compute_stats" => {
+            arguments.insert("off_scale".into(), json!(true));
+            run(session, tool.command, arguments)
+        }
         "sample_parameters" => parameters(session, &arguments),
         "sample_keywords" => {
             let filter = arguments

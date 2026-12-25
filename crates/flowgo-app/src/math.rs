@@ -22,6 +22,7 @@ use serde_json::json;
 use crate::analysis::Sampled;
 use crate::error::AppError;
 use crate::gating::StatSpec;
+use crate::off_scale_results::OffScaleShare;
 use crate::session::Session;
 use crate::tables::{ColumnSpec, RunTable, TableRecord};
 
@@ -799,7 +800,14 @@ impl Session {
         };
         writer.math.place = place(sample, request.population);
         writer.write(&work, request.statistic);
-        Ok(writer.math)
+        let mut math = writer.math;
+        let share = self.off_scale_shares(sample, &[request])?.pop().flatten();
+        math.notes.extend(
+            share
+                .filter(OffScaleShare::worth_saying)
+                .map(|share| share.sentence()),
+        );
+        Ok(math)
     }
 
     /// The math behind one cell of a table's preview.

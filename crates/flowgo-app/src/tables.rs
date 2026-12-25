@@ -8,11 +8,13 @@
 //! FlowJo's tables do, so one table fits every sample of a group.
 //!
 //! Nothing a table shows is stored. Its rows are computed when it is
-//! previewed or exported, one sample at a time through the event cache, and
-//! an export hands each row to the file as it is made, so a table over a
-//! whole experiment takes the memory of one sample. Numbers are written the
-//! way FlowJo writes them, with its Mean and SD rows at the end
-//! (`flowgo-table`).
+//! previewed or exported, one sample at a time through the event cache.
+//! Numbers are written the way FlowJo writes them, with its Mean and SD rows
+//! at the end (`flowgo-table`).
+//!
+//! Where a number rests on cells too bright for the instrument, a preview
+//! marks its cell and a file has columns beside it that say so
+//! ([`crate::off_scale_results`]).
 //!
 //! A sample that lacks a column's population, parameter or keyword gets an
 //! empty cell, and one whose file cannot be read gets an empty row; the
@@ -27,15 +29,19 @@ use flowgo_fcs::FcsFile;
 use flowgo_journal::{CommandError, Edit, Effect, Step};
 use flowgo_table::formula;
 use flowgo_table::{
-    Cell, ColumnDefinition, ColumnValue, CsvFile, LongSink, MemoryTable, NumberStyle, StatisticKind,
-    TableDefinition, TableError, TableOptions, TableRun, TableSink, Value, XlsxFile,
+    Cell, ColumnDefinition, ColumnValue, CsvFile, LONG_FIELDS, LongSink, MemoryTable, NumberStyle,
+    StatisticKind, TableDefinition, TableError, TableOptions, TableRun, TableSink, Value, XlsxFile,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::{Sampled, StatArgs};
+use crate::analysis::Sampled;
 use crate::conditions::{self, Conditions, Place};
 use crate::error::AppError;
 use crate::gating::StatSpec;
+use crate::off_scale_results::{
+    Beside, CellMark, LIMIT_HEADER, OffScaleShare, SHARE_HEADER, beside, explain_marks, limit_cell,
+    share_cell,
+};
 use crate::plate::{well_of_name, well_position};
 use crate::session::{Open, Session, WorkspaceState, run};
 
@@ -519,6 +525,9 @@ pub struct PreviewRow {
     /// What the row's wells hold, for a table by condition.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub holds: Option<Vec<Option<String>>>,
+    /// The cells that rest on cells off the instrument's scale.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<CellMark>,
 }
 
 /// What `tables.preview` answers.
@@ -537,6 +546,61 @@ pub struct TablePreview {
     /// What each header's column holds, for a table by condition.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<Place>,
+    /// What the marks of its cells mean, when it has some.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub off_scale: Option<String>,
+}
+
+/// How far the values of a row rest on cells off scale, one per column.
+pub(crate) type Shares = Vec<Option<OffScaleShare>>;
+
+/// The rows of a table, computed before they are written: each sample's
+/// name, its values, and how far they rest on cells off scale.
+pub(crate) struct Computed {
+    pub(crate) rows: Vec<(String, Vec<Value>)>,
+    shares: Vec<Shares>,
+}
+
+impl Computed {
+    /// The columns to put beside those of a file, where some sample has
+    /// something worth saying. `columns` are the table's.
+    pub(crate) fn beside(&self, columns: &[&ColumnRecord]) -> Vec<(usize, String, Vec<Cell>)> {
+        let visible = columns.iter().enumerate().filter(|(_, column)| !column.hidden);
+        visible
+            .enumerate()
+            .flat_map(|(cell, (at, column))| {
+                let shares: Shares = self.shares.iter().map(|row| row[at]).collect();
+                // After the column, whose own place follows the sample's name.
+                beside(cell + 2, &column.definition().label(), &shares)
+            })
+            .collect()
+    }
+
+    /// The two fields of a long table, one cell per sample and measure.
+    fn fields(&self, columns: &[&ColumnRecord], before: usize) -> Vec<(usize, String, Vec<Cell>)> {
+        let measures: Vec<usize> = (0..columns.len())
+            .filter(|at| !columns[*at].hidden && !matches!(columns[*at].value, ColumnSpec::Keyword { .. }))
+            .collect();
+        let each = || {
+            self.shares
+                .iter()
+                .flat_map(|row| measures.iter().map(|at| row[*at]))
+        };
+        vec![
+            (
+                before,
+                SHARE_HEADER.to_owned(),
+                each().map(|share| share_cell(share.as_ref())).collect(),
+            ),
+            (
+                before,
+                LIMIT_HEADER.to_owned(),
+                each()
+                    .map(|share| limit_cell(share.and_then(|share| share.limit)))
+                    .collect(),
+            ),
+        ]
+    }
 }
 
 /// What `tables.export` answers.
@@ -546,7 +610,8 @@ pub struct TableExported {
     pub path: PathBuf,
     /// Rows written: samples, or conditions for a table by condition.
     pub rows: u64,
-    /// Columns written, besides the row labels.
+    /// Columns written, besides the row labels and what goes beside a column
+    /// about cells off scale.
     pub columns: usize,
     /// Why cells are empty, one line each.
     pub problems: Vec<String>,
@@ -853,7 +918,8 @@ impl Session {
         Ok((table, samples))
     }
 
-    /// One sample's row: its name and one value per column given. Formula
+    /// One sample's row: its name, one value per column given, and how far
+    /// each rests on cells off scale. Formula
     /// columns are left empty for the table engine to compute, and so are
     /// hidden columns unless `hidden` says a formula may read them.
     pub(crate) fn table_row(
@@ -862,13 +928,14 @@ impl Session {
         columns: &[&ColumnRecord],
         hidden: bool,
         problems: &mut Problems,
-    ) -> (String, Vec<Value>) {
+    ) -> (String, Vec<Value>, Shares) {
         let mut values = vec![Value::Missing; columns.len()];
+        let mut shares: Shares = vec![None; columns.len()];
         let sample = match self.sampled(id) {
             Ok(sample) => sample,
             Err(error) => {
                 problems.add(format!("Sample {id}: {}", error.message));
-                return (format!("Sample {id}"), values);
+                return (format!("Sample {id}"), values, shares);
             }
         };
         let name = sample.record.name.clone();
@@ -897,18 +964,19 @@ impl Session {
             }
         }
         if !requests.is_empty() {
-            match self.statistics(&StatArgs { sample: id, requests }) {
-                Ok(reply) => {
-                    for (at, value) in places.into_iter().zip(reply.values) {
+            match self.statistics_of(&sample, &requests) {
+                Ok((found, rest)) => {
+                    for ((at, value), share) in places.into_iter().zip(found).zip(rest) {
                         if let Some(value) = value {
                             values[at] = Value::Number(value);
+                            shares[at] = share;
                         }
                     }
                 }
                 Err(error) => problems.add(format!("{name}: {}", error.message)),
             }
         }
-        (name, values)
+        (name, values, shares)
     }
 
     /// The table and the samples whose rows a preview shows.
@@ -926,7 +994,10 @@ impl Session {
         let mut problems = Problems::default();
         samples
             .iter()
-            .map(|id| self.table_row(*id, &columns, true, &mut problems))
+            .map(|id| {
+                let (name, values, _) = self.table_row(*id, &columns, true, &mut problems);
+                (name, values)
+            })
             .unzip()
     }
 
@@ -946,10 +1017,23 @@ impl Session {
         let hidden = formula_problems(&definition, &mut problems);
         let mut run = TableRun::start(&definition, options, MemoryTable::default()).map_err(table_error)?;
         let shown = samples.len().min(PREVIEW_ROWS);
+        let mut marks: Vec<Vec<CellMark>> = Vec::with_capacity(shown);
         for &id in &samples[..shown] {
-            let (name, values) = self.table_row(id, &columns, hidden, &mut problems);
+            let (name, values, shares) = self.table_row(id, &columns, hidden, &mut problems);
             run.add_full_row(&name, values).map_err(table_error)?;
+            let visible = shares.iter().zip(&columns).filter(|(_, column)| !column.hidden);
+            let marked = visible.enumerate().filter_map(|(cell, (share, _))| {
+                let share = share.as_ref().filter(|share| share.worth_saying())?;
+                Some(CellMark {
+                    cell,
+                    percent: Some(share.percent),
+                    limit: share.limit,
+                    why: share.sentence(),
+                })
+            });
+            marks.push(marked.collect());
         }
+        let note = explain_marks(marks.iter().flatten());
         let memory = run.finish().map_err(table_error)?;
         let text = |cell: &Cell| match cell {
             Cell::Empty => String::new(),
@@ -960,6 +1044,7 @@ impl Session {
             .next()
             .map(|header| header.iter().skip(1).map(text).collect())
             .unwrap_or_default();
+        let mut marks = marks.into_iter();
         let rows = all
             .enumerate()
             .map(|(at, row)| PreviewRow {
@@ -967,6 +1052,7 @@ impl Session {
                 label: row.first().map(text).unwrap_or_default(),
                 cells: row.iter().skip(1).map(text).collect(),
                 holds: None,
+                marks: marks.next().unwrap_or_default(),
             })
             .collect();
         Ok(TablePreview {
@@ -976,11 +1062,28 @@ impl Session {
             cut: shown < samples.len(),
             problems: problems.finish(),
             places: Vec::new(),
+            off_scale: note,
         })
     }
 
-    /// Writes a table over a group's samples to an Excel or CSV file, one
-    /// row at a time.
+    /// Computes the rows of a table.
+    pub(crate) fn computed(
+        &self,
+        samples: &[u64],
+        columns: &[&ColumnRecord],
+        hidden: bool,
+        problems: &mut Problems,
+    ) -> Computed {
+        let rows = samples
+            .iter()
+            .map(|id| self.table_row(*id, columns, hidden, problems));
+        let (rows, shares) = rows
+            .map(|(name, values, shares)| ((name, values), shares))
+            .unzip();
+        Computed { rows, shares }
+    }
+
+    /// Writes a table over a group's samples to an Excel or CSV file.
     pub fn export_table(&self, arguments: &RunTable) -> Result<TableExported, AppError> {
         let path = arguments
             .path
@@ -1087,7 +1190,7 @@ impl Session {
         let hidden = formula_problems(definition, &mut problems);
         let rows = match format {
             Format::Xlsx => {
-                let sink = LongSink::new(definition, XlsxFile::create(path).map_err(table_error)?);
+                let sink = XlsxFile::create(path).map_err(table_error)?;
                 self.write_tableau(
                     definition,
                     options,
@@ -1099,7 +1202,7 @@ impl Session {
                 )?
             }
             Format::Csv => {
-                let sink = LongSink::new(definition, CsvFile::create(path).map_err(table_error)?);
+                let sink = CsvFile::create(path).map_err(table_error)?;
                 self.write_tableau(
                     definition,
                     options,
@@ -1124,15 +1227,21 @@ impl Session {
         &self,
         definition: &TableDefinition,
         options: TableOptions,
-        sink: LongSink<K>,
+        sink: K,
         samples: &[u64],
         columns: &[&ColumnRecord],
         hidden: bool,
         problems: &mut Problems,
     ) -> Result<u64, AppError> {
+        let computed = self.computed(samples, columns, hidden, problems);
+        // The sample, its attributes, and the fields of every long table.
+        let keywords = definition
+            .visible()
+            .filter(|column| matches!(column.value, ColumnValue::Keyword(_)));
+        let fields = computed.fields(columns, 1 + keywords.count() + LONG_FIELDS.len());
+        let sink = LongSink::new(definition, Beside::new(sink, fields));
         let mut run = TableRun::start(definition, options, sink).map_err(table_error)?;
-        for &id in samples {
-            let (name, values) = self.table_row(id, columns, hidden, problems);
+        for (&id, (name, values)) in samples.iter().zip(computed.rows) {
             let well = self.sampled(id).ok().and_then(|sample| {
                 sample
                     .record
@@ -1165,9 +1274,10 @@ impl Session {
         problems: &mut Problems,
     ) -> Result<u64, AppError> {
         let hidden = formula_problems(definition, problems);
+        let computed = self.computed(samples, columns, hidden, problems);
+        let sink = Beside::new(sink, computed.beside(columns));
         let mut run = TableRun::start(definition, options, sink).map_err(table_error)?;
-        for &id in samples {
-            let (name, values) = self.table_row(id, columns, hidden, problems);
+        for (name, values) in computed.rows {
             run.add_full_row(&name, values).map_err(table_error)?;
         }
         let rows = run.rows();

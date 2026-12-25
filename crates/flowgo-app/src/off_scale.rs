@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::Sampled;
 use crate::derived::{self, DERIVED_KIND, DerivedRecord};
 use crate::error::AppError;
+use crate::off_scale_results::WORTH_SAYING;
 use crate::session::Session;
 
 /// The share of a height's range from which on it is off scale. On the
@@ -94,6 +95,25 @@ pub(crate) struct OffScaleCells {
     pub(crate) kept: u64,
     pub(crate) detectors: Vec<String>,
     pub(crate) read_on: Vec<String>,
+}
+
+impl OffScaleCells {
+    /// Why a live gate that keeps `inside` cells is worth a look, when many
+    /// of them are off scale: the results then rest on cells whose state is
+    /// the hardest to tell and whose stain reads too low.
+    pub(crate) fn doubt(&self, inside: u64) -> Option<String> {
+        let share = 100.0 * self.kept as f64 / inside.max(1) as f64;
+        (share >= WORTH_SAYING).then(|| {
+            format!(
+                "{share:.0}% of the cells it keeps are off the instrument's scale, so {}.",
+                if share > 50.0 {
+                    "the median of their stain is only a lower limit"
+                } else {
+                    "the median of their stain depends on whether they are live"
+                }
+            )
+        })
+    }
 }
 
 /// A sample whose gates are being placed.
@@ -396,23 +416,7 @@ impl Session {
             let (Some(output), Some(detectors)) = (output, detectors) else {
                 continue;
             };
-            let tops = detectors
-                .iter()
-                .map(|&detector| {
-                    let name = &sample.names[detector];
-                    let height = name
-                        .strip_suffix("-A")
-                        .and_then(|stem| sample.position(&format!("{stem}-H")));
-                    let (at, share) = height.map_or((detector, 1.0), |height| (height, TOP));
-                    let (_, range) = sample.described(at);
-                    let limit = if height.is_some() {
-                        range * share
-                    } else {
-                        range - 1.0
-                    };
-                    (range.is_finite() && range > 1.0).then(|| (at, (limit / sample.rescale).floor()))
-                })
-                .collect();
+            let tops = detectors.iter().map(|&detector| top(sample, detector)).collect();
             found.push((
                 id,
                 Sharing {
@@ -671,9 +675,40 @@ struct Learned {
     line: f64,
 }
 
+/// Where a detector shows that it is off scale: its height, or itself without
+/// one, and the value from which on it is.
+fn top(sample: &Sampled, detector: ParameterId) -> Option<(ParameterId, f64)> {
+    let name = &sample.names[detector];
+    let height = if name.ends_with("-H") {
+        Some(detector)
+    } else {
+        name.strip_suffix("-A")
+            .and_then(|stem| sample.position(&format!("{stem}-H")))
+    };
+    let at = height.unwrap_or(detector);
+    let (_, range) = sample.described(at);
+    let limit = if height.is_some() {
+        range * TOP
+    } else {
+        range - 1.0
+    };
+    (range.is_finite() && range > 1.0).then(|| (at, (limit / sample.rescale).floor()))
+}
+
+/// Everywhere a detector shows that it is off scale. An area that ends at
+/// the top of its own range is cut off there too, whatever its height.
+pub(crate) fn tops(sample: &Sampled, detector: ParameterId) -> impl Iterator<Item = (ParameterId, f64)> {
+    let first = top(sample, detector);
+    let (_, range) = sample.described(detector);
+    let itself = first
+        .filter(|(at, _)| *at != detector && range.is_finite() && range > 1.0)
+        .map(|_| (detector, ((range - 1.0) / sample.rescale).floor()));
+    first.into_iter().chain(itself)
+}
+
 /// Reads parameters a block of events at a time: the first event of the
 /// block, and its values, one slice per parameter.
-fn each_block(
+pub(crate) fn each_block(
     source: &mut CacheSource,
     parameters: &[ParameterId],
     mut visit: impl FnMut(usize, &[&[f64]]),

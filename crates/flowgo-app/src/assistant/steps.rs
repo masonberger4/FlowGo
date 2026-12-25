@@ -11,12 +11,14 @@ use serde_json::{Map, Value, json};
 
 use super::plates::{ROOM, fitting, page, pick, picks, shortened};
 use crate::auto::{AutoStepSpec, AutoTightness, ParameterRow, usual_steps};
+use crate::auto_record::brief;
 use crate::comp::MatrixArgs;
 use crate::conditions::{self, Conditions};
 use crate::doubtful::{DoubtfulArgs, FEW_EVENTS, GateEffect, glow, labelled_detector};
+use crate::off_scale_results::{RestingMedian, WORTH_SAYING, marked_text, order};
 use crate::platemap::label_names;
 use crate::positive::positive_name;
-use crate::tables::{ColumnRecord, ColumnSpec, CreateTable, TablePreview};
+use crate::tables::{ColumnRecord, ColumnSpec, CreateTable, PreviewRow, TablePreview};
 use crate::{AppError, SampleRow, Session};
 
 /// The most columns `results_table` makes.
@@ -411,6 +413,17 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
     }))
 }
 
+/// The cells of a row, with what rests on cells off scale said in the text.
+fn marked_cells(row: &PreviewRow) -> Vec<String> {
+    let mut cells = row.cells.clone();
+    for mark in &row.marks {
+        if let Some(cell) = cells.get_mut(mark.cell).filter(|cell| !cell.is_empty()) {
+            *cell = marked_text(cell, mark);
+        }
+    }
+    cells
+}
+
 /// `preview_table`: one page of a table's rows. The Mean and SD rows stand
 /// apart and always cover the whole table, so every page is computed from
 /// all of it. A table by condition has one row per condition instead.
@@ -421,7 +434,10 @@ pub fn table_page(preview: TablePreview, arguments: &Map<String, Value>) -> Valu
     let (rows, summary): (Vec<_>, Vec<_>) = preview.rows.into_iter().partition(|row| row.sample.is_some());
     let total = rows.len();
     let (rows, offset) = page(rows, arguments, TABLE_PAGE);
-    let mut rows: Vec<Value> = rows.iter().map(|row| json!(row)).collect();
+    let mut rows: Vec<Value> = rows
+        .iter()
+        .map(|row| json!({ "sample": row.sample, "label": row.label, "cells": marked_cells(row) }))
+        .collect();
     let summary: Vec<Value> = summary
         .iter()
         .map(|row| json!({ "label": row.label, "cells": row.cells }))
@@ -441,6 +457,9 @@ pub fn table_page(preview: TablePreview, arguments: &Map<String, Value>) -> Valu
         "summary_of_all_rows": summary,
         "problems": preview.problems,
     });
+    if let Some(note) = &preview.off_scale {
+        reply["off_scale"] = json!(note);
+    }
     if preview.cut {
         reply["note"] = json!(format!(
             "Only the first {total} samples can be read here, and the summary covers only those. export_table writes them all."
@@ -452,7 +471,7 @@ pub fn table_page(preview: TablePreview, arguments: &Map<String, Value>) -> Valu
 fn condition_page(preview: TablePreview, arguments: &Map<String, Value>) -> Value {
     let total = preview.rows.len();
     let (rows, offset) = page(preview.rows, arguments, TABLE_PAGE);
-    let mut rows: Vec<Value> = rows.iter().map(|row| json!(row.cells)).collect();
+    let mut rows: Vec<Value> = rows.iter().map(|row| json!(marked_cells(row))).collect();
     let headers = json!(preview.headers);
     let taken = headers.to_string().len() + json!(preview.problems).to_string().len();
     fitting(&mut rows, ROOM.saturating_sub(taken));
@@ -466,6 +485,9 @@ fn condition_page(preview: TablePreview, arguments: &Map<String, Value>) -> Valu
         "rows": rows,
         "problems": preview.problems,
     });
+    if let Some(note) = &preview.off_scale {
+        reply["off_scale"] = json!(note);
+    }
     if preview.cut {
         reply["note"] = json!(format!(
             "Only the first {total} conditions can be read here. export_table writes them all."
@@ -686,6 +708,7 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
     let marked = marks(session, &present, by_well)?;
     let mut moved = 0;
     let (mut ungated, mut few, mut problems) = (Vec::new(), Vec::new(), Vec::new());
+    let mut resting: Vec<(RestingMedian, Value)> = Vec::new();
     for row in &rows {
         if row.missing {
             problems.push(
@@ -712,21 +735,43 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
             problems.push(json!({ "sample": row.id, "name": row.name, "problem": problem }));
         }
         // Few positive cells are a result, not a doubt.
-        let positive = session.positive_gates(&session.sampled(row.id)?)?;
+        let sampled = session.sampled(row.id)?;
+        let positive = session.positive_gates(&sampled)?;
         let known: Vec<_> = known
             .into_iter()
             .filter(|(id, _)| !positive.contains(id))
             .collect();
         let all: Vec<Vec<String>> = known.iter().map(|(_, path)| path.clone()).collect();
+        let mut read = Vec::new();
         for (id, path) in known.iter().filter(|(_, path)| innermost(path, &all)) {
             let count = tree
                 .populations
                 .iter()
                 .find(|population| population.id == *id)
                 .and_then(|population| population.count);
+            read.extend(count.map(|count| (*id, count)));
             if let Some(count) = count.filter(|count| *count < FEW_EVENTS) {
                 few.push(json!({ "sample": row.id, "name": row.name, "population": path.join("/"), "events": count }));
             }
+        }
+        // A sample whose gates or file have a problem is named above.
+        for median in session.resting_medians(&sampled, &read).unwrap_or_default() {
+            let path = known.iter().find(|(id, _)| *id == median.population);
+            let place = if by_well { row.well.as_ref() } else { None };
+            let said = json!({
+                "sample": row.id,
+                (if by_well { "well" } else { "name" }): place.unwrap_or(&row.name),
+                "population": path.map(|(_, path)| path.join("/")),
+                "stain": median.stain,
+                "median": median.median.map(|value| format!(
+                    "{}{}",
+                    median.share.limit.map(|limit| format!("{} ", limit.sign())).unwrap_or_default(),
+                    brief(value)
+                )),
+                "percent_off_scale": median.share.percent.round(),
+                "events": median.events,
+            });
+            resting.push((median, said));
         }
     }
     let bare: Vec<Value> = ids
@@ -735,7 +780,14 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
         .map(|id| json!(id))
         .collect();
     let list = |rows: Vec<Value>, room: usize| json!({ "count": rows.len(), "list": shortened(rows, room) });
+    resting.sort_by(|(a, _), (b, _)| order(a, b));
+    let limited = resting
+        .iter()
+        .filter(|(median, _)| median.share.limit.is_some())
+        .count();
+    let resting: Vec<Value> = resting.into_iter().map(|(_, said)| said).collect();
     let clear = doubtful == 0
+        && resting.is_empty()
         && marked.is_empty()
         && ungated.is_empty()
         && few.is_empty()
@@ -750,6 +802,12 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
         "gates_to_look_at": grouped(&marked, by_well, 8_000),
         "marked_gates_changed_since": moved,
         "few_events": { "fewer_than": FEW_EVENTS, "count": few.len(), "list": shortened(few, 4_000) },
+        "medians_resting_on_cells_off_scale": {
+            "from_percent": WORTH_SAYING,
+            "count": resting.len(),
+            "only_limits": limited,
+            "list": shortened(resting, 4_000),
+        },
         "problems": list(problems, 3_000),
     }))
 }
@@ -828,18 +886,21 @@ mod tests {
                     label: format!("Sample {at}"),
                     cells: cells(at),
                     holds: None,
+                    marks: Vec::new(),
                 })
                 .chain(["Mean", "SD"].map(|label| PreviewRow {
                     sample: None,
                     label: label.to_owned(),
                     cells: cells(1),
                     holds: None,
+                    marks: Vec::new(),
                 }))
                 .collect(),
             samples: 96,
             cut: false,
             problems: Vec::new(),
             places: Vec::new(),
+            off_scale: None,
         };
         let (mut seen, mut offset, mut pages) = (Vec::new(), json!(0), 0);
         while !offset.is_null() {

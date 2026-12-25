@@ -34,7 +34,7 @@ Call `workspace_state`. If the plate belongs in another workspace, call `open_wo
 In this order, in plain words:
 
 1. What was done: how many samples were unmixed and gated, and where the table is.
-2. What is doubtful: every matrix grade that is not `good` and its reasons, light no row explains, and the gates to look at. FlowGo groups them by reason: for each group say the gate, the reason and how many there are. Then name the wells in `open_first`, whose gates change the results most, with what `changes` says.
+2. What is doubtful: every matrix grade that is not `good` and its reasons, light no row explains, and the gates to look at. FlowGo groups them by reason: for each group say the gate, the reason and how many there are. Then name the wells in `open_first`, whose gates change the results most, with what `changes` says. Name the wells of `medians_resting_on_cells_off_scale` whose median has `≥`: it is only a lower limit.
 3. That one Undo takes back the matrix, the gates and the table together. An exported file stays.
 
 Do not call results final while `check_plate` lists something the person has not seen.

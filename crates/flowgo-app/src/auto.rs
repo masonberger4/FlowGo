@@ -573,7 +573,12 @@ impl Session {
                 {
                     let own = own.as_ref().filter(|_| live == Some(step));
                     let x = own.map_or(x, |own| &own.name);
-                    let reason = found.fit.check.map(|check| reason_of(check, &found.fit));
+                    let doubts = [
+                        found.fit.check.map(|check| reason_of(check, &found.fit)),
+                        own.and_then(|own| own.cells.doubt(found.fit.inside_events)),
+                    ];
+                    let doubts: Vec<String> = doubts.into_iter().flatten().collect();
+                    let reason = (!doubts.is_empty()).then(|| doubts.join(" "));
                     review.extend(reason.iter().map(|reason| AutoReview {
                         sample: ready.sample.id,
                         name: ready.sample.record.name.clone(),

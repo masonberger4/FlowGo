@@ -695,6 +695,7 @@ impl Session {
         }
         let reply = self.statistics(&StatArgs {
             sample: sample.id,
+            off_scale: false,
             requests,
         })?;
         let gmfi = reply.values.first().copied().flatten();

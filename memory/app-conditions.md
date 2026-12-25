@@ -11,6 +11,8 @@
 
 - Counts and percentages are not compared unless `compare.counts` is set ("Counts and percentages too", `compare_counts` for the assistant): how many cells a well gave says little beside another's. The form sets it when a table has nothing else at the moment its control is picked. A table stored before this rule loses those columns until the box is ticked. The Tableau layout keeps the field and leaves it empty.
 
+- A mean or ratio that rests on cells too bright for the instrument is marked: off-scale-results.md.
+
 ## Choices
 - Rows follow the columns of `by` in order; values go by size when all are numbers, else as the samples have them. Values must match exactly, case included.
 - A sample that holds none of the columns is in no row and is counted; one that lacks some makes a row with an empty cell.

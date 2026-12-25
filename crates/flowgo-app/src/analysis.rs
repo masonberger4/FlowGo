@@ -35,9 +35,11 @@ use crate::gating::{
     rule_operands,
 };
 use crate::groups::sync_commands;
+use crate::off_scale_results::OffScaleShare;
 use crate::plot::{self, Axis, Counts, Frame, Placer};
 use crate::sample::{PanelRecord, SampleRecord};
 use crate::session::{Open, Session, run};
+use crate::tables::Shares;
 
 /// Bins along each axis of a two-parameter plot, unless the interface asks
 /// for another number.
@@ -171,6 +173,10 @@ pub struct StatArgs {
     pub sample: u64,
     /// The statistics.
     pub requests: Vec<StatSpec>,
+    /// Whether to say how far each rests on cells off the instrument's
+    /// scale, which reads more of the file.
+    #[serde(default)]
+    pub off_scale: bool,
 }
 
 /// The reply of `stats.compute`.
@@ -179,6 +185,10 @@ pub struct StatReply {
     /// The value of each request, in order. Nothing where a statistic has
     /// no value, such as the median of no events.
     pub values: Vec<Option<f64>>,
+    /// How far each value rests on cells off the instrument's scale, when
+    /// that was asked for and one of them does.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub off_scale: Vec<Option<OffScaleShare>>,
 }
 
 /// The counts of one plot and its axes.
@@ -1605,9 +1615,39 @@ impl Session {
     /// Statistics of populations of a sample, in request order.
     pub fn statistics(&self, arguments: &StatArgs) -> Result<StatReply, AppError> {
         let sample = self.sampled(arguments.sample)?;
-        let mut requests: Vec<StatRequest> = Vec::with_capacity(arguments.requests.len());
+        if !arguments.off_scale {
+            let (_, values) = self.values_of(&sample, &arguments.requests)?;
+            let off_scale = Vec::new();
+            return Ok(StatReply { values, off_scale });
+        }
+        let (values, mut off_scale) = self.statistics_of(&sample, &arguments.requests)?;
+        for share in &mut off_scale {
+            *share = share.filter(OffScaleShare::worth_saying);
+        }
+        if off_scale.iter().all(Option::is_none) {
+            off_scale.clear();
+        }
+        Ok(StatReply { values, off_scale })
+    }
+
+    /// Statistics of a sample, and how far each rests on cells off scale.
+    pub(crate) fn statistics_of(
+        &self,
+        sample: &Sampled,
+        specs: &[StatSpec],
+    ) -> Result<(Vec<Option<f64>>, Shares), AppError> {
+        let (requests, values) = self.values_of(sample, specs)?;
+        Ok((values, self.off_scale_shares(sample, &requests)?))
+    }
+
+    fn values_of(
+        &self,
+        sample: &Sampled,
+        specs: &[StatSpec],
+    ) -> Result<(Vec<StatRequest>, Vec<Option<f64>>), AppError> {
+        let mut requests: Vec<StatRequest> = Vec::with_capacity(specs.len());
         let mut parameters: Vec<ParameterId> = Vec::new();
-        for spec in &arguments.requests {
+        for spec in specs {
             requests.push(spec.request()?);
             sample.shown(spec.population)?;
             sample.shown(spec.of)?;
@@ -1618,14 +1658,10 @@ impl Session {
                 }
             }
         }
-        let scales = self.statistic_scales(&sample, &parameters)?;
-        let (held, mut source) = self.evaluate(&sample, &parameters)?;
+        let scales = self.statistic_scales(sample, &parameters)?;
+        let (held, mut source) = self.evaluate(sample, &parameters)?;
         let values = held.statistics(&sample.resolved.tree, &scales, &mut source, &requests)?;
-        Ok(StatReply {
-            values: values
-                .into_iter()
-                .map(|value| value.filter(|v| v.is_finite()))
-                .collect(),
-        })
+        let finite = |value: Option<f64>| value.filter(|v| v.is_finite());
+        Ok((requests, values.into_iter().map(finite).collect()))
     }
 }

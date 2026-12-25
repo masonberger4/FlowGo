@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use flowgo_app::assistant::call_tool;
 use flowgo_app::{Reply, Session, SessionConfig, dispatch};
 use serde_json::{Value, json};
 
@@ -348,4 +349,152 @@ fn flowjo_gets_the_live_gate_on_the_unmixed_dye_and_is_told() {
         assert!(was.as_u64().unwrap() > 1_000);
         assert_eq!(was, count(&session, &report["added"][at]));
     }
+}
+
+/// The mark of a cell of a preview's row, if it has one.
+fn mark(row: &Value, cell: usize) -> Option<&Value> {
+    row["marks"].as_array()?.iter().find(|mark| mark["cell"] == cell)
+}
+
+#[test]
+fn a_table_says_which_medians_rest_on_cells_off_scale() {
+    let p = plate("table", [0.0, 0.3, 0.7, 0.1, 0.7, 0.0]);
+    let median = |parameter: &str| json!({ "kind": "statistic", "path": [], "stat": "median", "parameter": parameter });
+    let columns = json!([
+        median("Comp-D5-A"),
+        median("Comp-D2-A"),
+        median("D5-A"),
+        median("SSC-A")
+    ]);
+    let table = p.call("tables.create", json!({ "name": "Medians", "columns": columns }))["ids"][0].clone();
+    let preview = p.call("tables.preview", json!({ "id": table }));
+    let rows = preview["rows"].as_array().unwrap();
+    // The stain and its detector alike; the dye and the scatter never.
+    for (well, limit) in [(0, None), (1, Some(false)), (2, Some(true)), (3, None), (5, None)] {
+        for (cell, judged) in [(0, true), (1, false), (2, true), (3, false)] {
+            let mark = mark(&rows[well], cell);
+            assert_eq!(
+                mark.is_some(),
+                judged && limit.is_some(),
+                "{well} {cell} {mark:?}"
+            );
+            if let Some(mark) = mark {
+                assert_eq!(mark.get("limit").is_some(), limit == Some(true), "{mark}");
+            }
+        }
+    }
+    let share = mark(&rows[1], 0).unwrap()["percent"].as_f64().unwrap();
+    assert!((25.0..35.0).contains(&share), "{share}");
+    assert_eq!(mark(&rows[2], 0).unwrap()["limit"], "at_least");
+    assert!(preview["off_scale"].as_str().unwrap().contains('≥'), "{preview}");
+
+    // A file has two columns beside each, and its numbers stay numbers.
+    let path = p.dir.join("t.csv");
+    p.call(
+        "tables.export",
+        json!({ "id": table, "path": path, "summary_rows": false }),
+    );
+    let text = fs::read_to_string(&path).unwrap();
+    let lines: Vec<Vec<&str>> = text.lines().map(|line| line.split(',').collect()).collect();
+    assert_eq!(
+        lines[0],
+        [
+            "",
+            "Median (Comp-D5-A)",
+            "Median (Comp-D5-A) | Off scale %",
+            "Median (Comp-D5-A) | Off scale limit",
+            "Median (Comp-D2-A)",
+            "Median (D5-A)",
+            "Median (D5-A) | Off scale %",
+            "Median (D5-A) | Off scale limit",
+            "Median (SSC-A)",
+        ]
+    );
+    assert!(lines[3][1].parse::<f64>().unwrap() > 1e6, "{lines:?}");
+    assert_eq!(lines[3][3], "at least");
+    assert_eq!(lines[2][3], "");
+
+    // The math of a number says it too, and so does the assistant.
+    let math = p.call(
+        "math.table",
+        json!({ "id": table, "sample": p.samples[2], "column": 0 }),
+    );
+    assert!(math["notes"].to_string().contains("this or higher"), "{math}");
+    let page = call_tool(&p.session, "mcp", "preview_table", json!({ "id": table }));
+    let page: Value = serde_json::from_str(&page.text).unwrap();
+    let cell = page["rows"][2]["cells"][0].as_str().unwrap();
+    assert!(cell.starts_with("≥ ") && cell.ends_with("% off scale)"), "{cell}");
+    let stats = json!({ "sample": p.samples[2], "requests": [
+        { "stat": "median", "parameter": p.position(p.samples[2], "Comp-D5-A") }, { "stat": "count" }] });
+    let stats = call_tool(&p.session, "mcp", "compute_stats", stats);
+    let stats: Value = serde_json::from_str(&stats.text).unwrap();
+    assert_eq!(stats["off_scale"][0]["limit"], "at_least", "{stats}");
+}
+
+#[test]
+fn a_ratio_is_a_limit_when_its_means_are() {
+    let p = plate("ratio", [0.0, 0.7, 0.0, 0.0, 0.7, 0.7]);
+    let map = "Well\tCells\tStain\nA1\tX\tC\nA2\tX\tS\nA3\tX\tS\nA4\tY\tS\nA5\tY\tC\nA6\tY\tT\n";
+    p.call("platemap.apply", json!({ "text": map }));
+    let columns = json!([{ "kind": "statistic", "path": [], "stat": "median", "parameter": "Comp-D5-A" }]);
+    let conditions = json!({ "by": ["Cells", "Stain"], "compare": { "column": "Stain", "control": "C" } });
+    let made = json!({ "name": "By condition", "columns": columns, "conditions": conditions });
+    let table = p.call("tables.create", made)["ids"][0].clone();
+    let preview = p.call("tables.preview", json!({ "id": table }));
+    let rows = preview["rows"].as_array().unwrap();
+    let limits: Vec<(&str, Value, Value)> = rows
+        .iter()
+        .map(|row| {
+            let limit = |cell| mark(row, cell).map_or(Value::Null, |mark| mark["limit"].clone());
+            (row["label"].as_str().unwrap(), limit(3), limit(6))
+        })
+        .collect();
+    let (least, most, unsure) = (json!("at_least"), json!("at_most"), json!("unsure"));
+    assert_eq!(
+        limits,
+        [
+            ("X · C", Value::Null, Value::Null),
+            // One of its two wells is enough.
+            ("X · S", least.clone(), least.clone()),
+            // A control against itself is 1 whatever it reads.
+            ("Y · C", least.clone(), Value::Null),
+            ("Y · S", Value::Null, most),
+            ("Y · T", least, unsure),
+        ],
+        "{preview}"
+    );
+    let path = p.dir.join("c.csv");
+    p.call("tables.export", json!({ "id": table, "path": path }));
+    let text = fs::read_to_string(&path).unwrap();
+    let header = text.lines().next().unwrap();
+    assert!(header.ends_with("| Mean,Median (Comp-D5-A) | Off scale %,Median (Comp-D5-A) | Off scale limit,Median (Comp-D5-A) | SD,Median (Comp-D5-A) | n,Median (Comp-D5-A) | Ratio to control,Median (Comp-D5-A) | Ratio to control | Off scale limit"), "{header}");
+    let math = json!({ "id": table, "column": 0, "part": "compare", "values": ["Y", "S"] });
+    let math = p.call("math.condition", math);
+    assert!(math["notes"].to_string().contains("this or lower"), "{math}");
+}
+
+#[test]
+fn wells_with_many_cells_off_scale_are_worth_a_look() {
+    let p = plate("look", [0.0, 0.1, 0.6, 0.0, 0.9, 0.0]);
+    p.gate(&p.samples);
+    let marked: Vec<u64> = p
+        .call("gates.doubtful", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|gate| gate["reason"].to_string().contains("off the instrument's scale"))
+        .map(|gate| gate["sample"].as_u64().unwrap())
+        .collect();
+    assert_eq!(marked, [p.samples[2], p.samples[4]]);
+    let checked = call_tool(&p.session, "mcp", "check_plate", json!({ "samples": p.samples }));
+    let checked: Value = serde_json::from_str(&checked.text).unwrap();
+    let resting = &checked["medians_resting_on_cells_off_scale"];
+    assert_eq!(resting["count"], 2, "{checked}");
+    // The one that is only a limit comes first.
+    assert_eq!(resting["list"][0]["sample"], p.samples[4], "{resting}");
+    assert_eq!(resting["list"][0]["stain"], "PE");
+    assert!(
+        resting["list"][0]["median"].as_str().unwrap().starts_with("≥ "),
+        "{resting}"
+    );
 }
