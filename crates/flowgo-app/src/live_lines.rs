@@ -332,9 +332,6 @@ impl CellLines {
                         )
                     }),
                 };
-                        format!("{left} left, too few for a median to rely on. The others took up the dye.")
-                    }),
-                };
             }
             self.found.notes.push(note);
         }
