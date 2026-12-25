@@ -29,6 +29,7 @@ paths:
 Notes in `memory/`. Read the ones that bear on your task:
 
 - `auto-gating.md`: auto gating
+- `cells-gate-debris.md`: the cells gate where debris runs into the cells
 - `single-cells-gate.md`: the single cells gate and doublets
 - `doubtful-gates.md`: the marked gates in the order of what they change
 - `off-scale-cells.md`: saturated cells, whose unmixed dye is wrong, and how the live gate reads it instead

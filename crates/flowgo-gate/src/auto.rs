@@ -574,7 +574,8 @@ pub fn auto_gate_chain<S: EventSource + ?Sized>(
 /// Cells and debris ([`AutoMethod::Cells`]) are told apart in each sample by
 /// itself, since cells of different kinds scatter light differently. The
 /// other samples settle what one alone leaves open: which of two like
-/// clusters is the cells, and whether a lone cluster is only debris.
+/// clusters is the cells, whether a lone cluster is only debris, and where
+/// debris ends that has grown together with the cells.
 ///
 /// A gate that does not fit the rest of the samples says so in
 /// [`AutoFit::check`].
@@ -2265,6 +2266,60 @@ mod tests {
         let cells = inside(&found.gate, &scales, &columns, 3_000, 10_000);
         assert!(debris < 90, "{debris} of 3,000 debris events");
         assert!(cells > 4_500, "{cells} of 7,000 cells");
+    }
+
+    /// Groups of events along the diagonal of the scatter plot: how many, the
+    /// logarithm of their forward and of their side scatter, and its spread.
+    fn scatter_groups(random: &mut Random, groups: &[(usize, [f64; 2], f64)]) -> [Vec<f64>; 2] {
+        let mut columns = [Vec::new(), Vec::new()];
+        for &(count, [forward, side], spread) in groups {
+            for _ in 0..count {
+                let along = spread * random.normal();
+                columns[0].push(10f64.powf(forward + along));
+                columns[1].push(10f64.powf(side + along + 0.08 * random.normal()));
+            }
+        }
+        columns
+    }
+
+    #[test]
+    fn debris_grown_together_with_the_cells_is_left_out_as_in_the_other_samples() {
+        let mut random = Random(0x9A17);
+        let scales = wide();
+        let (debris, cells) = ((2_500, [6.2, 6.1], 0.16), (6_000, [6.9, 6.8], 0.18));
+        let mut wells: Vec<_> = (0..6)
+            .map(|_| scatter_groups(&mut random, &[debris, cells]))
+            .collect();
+        // Here events of every size between the two leave no gap.
+        wells.push(scatter_groups(
+            &mut random,
+            &[debris, cells, (2_500, [6.55, 6.45], 0.15)],
+        ));
+        let step = [AutoStep::cells(0, 1)];
+        let alone = &each_of(&wells[6..], &step, &scales)[0][0];
+        assert_eq!(alone.fit.clusters, 1);
+        assert!(inside(&alone.gate, &scales, &wells[6], 0, 2_500) > 2_000);
+
+        let each = each_of(&wells, &step, &scales);
+        for (gates, well) in each.iter().zip(&wells) {
+            let debris = inside(&gates[0].gate, &scales, well, 0, 2_500);
+            let cells = inside(&gates[0].gate, &scales, well, 2_500, 8_500);
+            assert!(debris < 250, "{debris} of 2,500 debris events");
+            assert!(cells > 5_000, "{cells} of 6,000 cells");
+            assert_eq!(gates[0].fit.check, None);
+        }
+    }
+
+    #[test]
+    fn dead_cells_with_the_side_scatter_of_live_ones_are_no_debris() {
+        let mut random = Random(0xDEAD);
+        let scales = wide();
+        let groups = [(2_500, [6.5, 6.8], 0.11), (5_000, [6.92, 6.85], 0.11)];
+        let well = scatter_groups(&mut random, &groups);
+        let found = run(&AutoStep::cells(0, 1), &scales, &well).unwrap();
+        assert_eq!(found.fit.clusters, 2);
+        let dead = inside(&found.gate, &scales, &well, 0, 2_500);
+        assert!(dead > 1_800, "{dead} of 2,500 dead cells");
     }
 
     /// Single cells of this area on area against width, and a tail of
