@@ -151,7 +151,7 @@ pub use gate::{Gate, Interval, ParameterId, PreparedGate, Scales, Shape};
 pub use grid::in_flowjo_polygon;
 pub use mask::EventMask;
 pub use peaks::{BeadCheck, BeadGates, BeadPeak, auto_bead_gates};
-pub use positive::{ControlCheck, ControlCut, control_cut, control_needs, count_from};
+pub use positive::{ControlCells, ControlCheck, ControlCut, control_cut, control_needs, count_from};
 pub use scale::{BIEX_CHANNELS, BiexSettings, BiexTable, FLOWJO_RESOLUTION, MAX_RESOLUTION, Scale};
 pub use source::{Columns, EventSource};
 pub use stats::{Ranked, StatOptions, StatRequest, Statistic, flowjo_stored_value};

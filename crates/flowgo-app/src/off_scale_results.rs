@@ -235,49 +235,82 @@ struct OffCell {
     stain: Option<ParameterId>,
 }
 
+impl OffCell {
+    /// Whether what clipped the cell is the light a parameter measures. A
+    /// detector's own value is what was clipped.
+    fn kind(&self, sample: &Sampled, parameter: ParameterId) -> Kind {
+        if parameter < sample.file_parameters() || self.stain == Some(parameter) {
+            Kind::Own
+        } else {
+            Kind::Other
+        }
+    }
+}
+
+/// The events of a sample that are off scale for one parameter.
+pub(crate) struct OffEvents {
+    /// Clipped by its own light: brighter than they read.
+    pub(crate) own: EventMask,
+    /// Clipped by another stain's: what they read says nothing.
+    pub(crate) other: EventMask,
+}
+
 impl Session {
-    /// How far each of these statistics rests on cells off the instrument's
-    /// scale. Nothing for a statistic that does not say how bright cells
-    /// are, and for a parameter that is no detector's and no stain's.
-    pub(crate) fn off_scale_shares(
+    /// The matrix a sample is unmixed with.
+    fn unmixed_with(&self, sample: &Sampled) -> Result<Option<SpilloverMatrix>, AppError> {
+        let guard = self.lock();
+        let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+        Ok(open
+            .model
+            .matrix_of(&sample.key)
+            .filter(|_| sample.unmixer.is_some())
+            .and_then(|id| open.model.matrix(id))
+            .cloned())
+    }
+
+    /// The events off scale for a parameter. None when there are none, or
+    /// the parameter is not one that is judged.
+    pub(crate) fn events_off_scale(
         &self,
         sample: &Sampled,
-        requests: &[StatRequest],
-    ) -> Result<Vec<Option<OffScaleShare>>, AppError> {
-        let matrix: Option<SpilloverMatrix> = {
-            let guard = self.lock();
-            let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
-            open.model
-                .matrix_of(&sample.key)
-                .filter(|_| sample.unmixer.is_some())
-                .and_then(|id| open.model.matrix(id))
-                .cloned()
+        parameter: ParameterId,
+    ) -> Result<Option<OffEvents>, AppError> {
+        let matrix = self.unmixed_with(sample)?;
+        let Some(detectors) = detectors(sample, matrix.as_ref(), parameter) else {
+            return Ok(None);
         };
-        let mut made_of: BTreeMap<ParameterId, Vec<ParameterId>> = BTreeMap::new();
-        for parameter in requests.iter().filter_map(|request| judges(request.statistic)) {
-            if let Some(detectors) = detectors(sample, matrix.as_ref(), parameter) {
-                made_of.entry(parameter).or_insert(detectors);
-            }
+        let cells = self.off_cells(sample, matrix.as_ref(), detectors)?;
+        if cells.is_empty() {
+            return Ok(None);
         }
-        let mut shares = vec![None; requests.len()];
-        if made_of.is_empty() {
-            return Ok(shares);
+        let events = usize::try_from(self.source(sample, &[parameter])?.event_count()).unwrap_or(usize::MAX);
+        let (mut own, mut other) = (EventMask::new(events), EventMask::new(events));
+        for cell in &cells {
+            match cell.kind(sample, parameter) {
+                Kind::Own => own.insert(cell.event),
+                _ => other.insert(cell.event),
+            };
         }
+        Ok(Some(OffEvents { own, other }))
+    }
+
+    /// The cells of a whole sample that are off scale in one of these
+    /// detectors.
+    fn off_cells(
+        &self,
+        sample: &Sampled,
+        matrix: Option<&SpilloverMatrix>,
+        detectors: impl IntoIterator<Item = ParameterId>,
+    ) -> Result<Vec<OffCell>, AppError> {
         // Where each detector shows that it is off scale.
         let mut looked: Vec<(ParameterId, ParameterId, f64)> = Vec::new();
-        for detector in made_of.values().flatten() {
-            if !looked.iter().any(|(other, _, _)| other == detector) {
-                looked.extend(tops(sample, *detector).map(|(at, limit)| (*detector, at, limit)));
+        for detector in detectors {
+            if !looked.iter().any(|(other, _, _)| *other == detector) {
+                looked.extend(tops(sample, detector).map(|(at, limit)| (detector, at, limit)));
             }
         }
-        let mut wanted: Vec<ParameterId> = made_of.keys().copied().collect();
-        wanted.extend(looked.iter().map(|(_, at, _)| *at));
-        wanted.sort_unstable();
-        wanted.dedup();
-        let (held, mut source) = self.evaluate(sample, &wanted)?;
-
-        // The cells off scale of the whole sample, with the detectors.
         let positions: Vec<ParameterId> = looked.iter().map(|(_, at, _)| *at).collect();
+        let mut source = self.source(sample, &positions)?;
         let mut off: Vec<OffCell> = Vec::new();
         each_block(&mut source, &positions, |first, columns| {
             let len = columns.first().map_or(0, |column| column.len());
@@ -302,9 +335,34 @@ impl Session {
                 });
             }
         })?;
-        if let Some(matrix) = matrix.as_ref().filter(|_| !off.is_empty()) {
+        if let Some(matrix) = matrix.filter(|_| !off.is_empty()) {
             self.find_stains(sample, matrix, &mut off)?;
         }
+        Ok(off)
+    }
+
+    /// How far each of these statistics rests on cells off the instrument's
+    /// scale. Nothing for a statistic that does not say how bright cells
+    /// are, and for a parameter that is no detector's and no stain's.
+    pub(crate) fn off_scale_shares(
+        &self,
+        sample: &Sampled,
+        requests: &[StatRequest],
+    ) -> Result<Vec<Option<OffScaleShare>>, AppError> {
+        let matrix = self.unmixed_with(sample)?;
+        let mut made_of: BTreeMap<ParameterId, Vec<ParameterId>> = BTreeMap::new();
+        for parameter in requests.iter().filter_map(|request| judges(request.statistic)) {
+            if let Some(detectors) = detectors(sample, matrix.as_ref(), parameter) {
+                made_of.entry(parameter).or_insert(detectors);
+            }
+        }
+        let mut shares = vec![None; requests.len()];
+        if made_of.is_empty() {
+            return Ok(shares);
+        }
+        let wanted: Vec<ParameterId> = made_of.keys().copied().collect();
+        let (held, mut source) = self.evaluate(sample, &wanted)?;
+        let off = self.off_cells(sample, matrix.as_ref(), made_of.values().flatten().copied())?;
 
         let events = usize::try_from(source.event_count()).unwrap_or(usize::MAX);
         let everything = EventMask::full(events);
@@ -331,11 +389,7 @@ impl Session {
                 .iter()
                 .filter(|cell| mask.contains(cell.event))
                 .filter(|cell| cell.detectors.iter().any(|detector| detectors.contains(detector)))
-                .map(|cell| {
-                    // A detector's own value is what was clipped.
-                    let own = parameter < sample.file_parameters() || cell.stain == Some(parameter);
-                    (cell.event, if own { Kind::Own } else { Kind::Other })
-                })
+                .map(|cell| (cell.event, cell.kind(sample, parameter)))
                 .collect();
             if kinds.is_empty() {
                 *share = Some(OffScaleShare {

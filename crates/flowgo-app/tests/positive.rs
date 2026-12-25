@@ -201,6 +201,59 @@ fn a_table_gets_percent_positive_beside_the_median() {
 }
 
 #[test]
+fn a_controls_bright_tail_can_be_left_out() {
+    let b = Bench::new("tail");
+    let table = b.table();
+    let usual = b.call("gates.auto.positive", json!({ "table": table }));
+    let before = b.positive();
+    assert!(usual["notes"].to_string().contains("tail left out"), "{usual}");
+
+    let report = b.call(
+        "gates.auto.positive",
+        json!({ "table": table, "leave_out_tail": true }),
+    );
+    let after = b.positive();
+    // Only the gates against the control with a tail move.
+    assert_eq!(after[..4], before[..4]);
+    near(after[4].unwrap().1, 5.0 + 1.0, 0.8);
+    near(after[5].unwrap().1, 50.0, 1.0);
+    let controls = report["controls"].as_array().unwrap();
+    let k562 = controls
+        .iter()
+        .find(|row| row["control"].as_str().unwrap().contains("K562"))
+        .unwrap();
+    assert_eq!(
+        (k562["events"].clone(), k562["tail"].clone()),
+        (json!(950), json!(50))
+    );
+    assert!(k562["reason"].as_str().unwrap().starts_with("5% of"), "{k562}");
+
+    // The math says so, and has no percentile of the whole population to open.
+    let id = b.ids()[5];
+    let math = b.call(
+        "math.gate",
+        json!({ "sample": id, "population": after[5].unwrap().0 }),
+    );
+    assert!(
+        math["formula"]
+            .as_str()
+            .unwrap()
+            .contains("cells in its main group"),
+        "{math}"
+    );
+    let inputs = math["inputs"].as_array().unwrap();
+    let input = |name: &str| {
+        inputs
+            .iter()
+            .find(|input| input["name"].as_str().unwrap().contains(name))
+            .unwrap()
+    };
+    assert_eq!(input("Its cells")["value"], "1000");
+    assert_eq!(input("Left out")["value"], "50");
+    assert!(input("99th percentile")["open"].is_null());
+}
+
+#[test]
 fn placing_again_moves_the_gates_it_placed_and_no_other() {
     let b = Bench::new("again");
     let ids = b.ids();

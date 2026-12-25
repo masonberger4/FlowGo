@@ -465,7 +465,7 @@ export function TableEditor() {
                     onlyCounts={table.columns.every((col) => col.kind === "keyword" || countsCells(col))}
                     idle={idle}
                     onChange={(conditions, label) => void tables.setConditions(conditions, label)}
-                    onPositive={(percentile) => void tables.addPositive(percentile)}
+                    onPositive={(percentile, leaveOutTail) => void tables.addPositive(percentile, leaveOutTail)}
                     onPlateMap={() => {
                       tables.hide();
                       plateMapStore(store).show();

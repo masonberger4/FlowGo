@@ -31,6 +31,7 @@ When the person wants to know how many cells are positive, and a plate map says 
 2. Call `gate_positive` with PICK, `control_column: "Stain"` and `control: "<value>"`, before `results_table`. `controls` works as above. Each sample gets a gate that begins at the 99th percentile of its control's cells.
 3. Pass on its `notes`: which controls are doubtful, and which samples got no gate. When they say that more samples would have a control without one of the columns, ask the person whether that is right, and call it again with `within: ["Cell line"]`, the columns that are left.
 4. Call `results_table`. The percentage stands after the median of its stain. Report both: the percentage does not say how bright the cells are, and against a control with a bright tail it reads too low.
+5. When the notes name controls with a bright tail, tell the person that the gates can begin at the main group of those controls instead (`leave_out_tail: true`). The tail then counts as positive in the control too, so compare each percentage with the control's own. Do it only when the person agrees, for all plates that are compared.
 
 ## Other columns
 

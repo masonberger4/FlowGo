@@ -617,7 +617,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "gate_positive",
             command: "gates.auto.positive",
-            description: "Percent positive against a control, for a whole plate in one step of undo. Each sample gets a gate on each stain that begins at the 99th percentile of its control's cells, so its percent of parent is the percent positive. A sample's control is the wells with the control's value and otherwise the same in the plate map, pooled. Needs a plate map and gates such as Live. notes says which controls are doubtful and which samples got no gate. Calling it again moves the gates it placed. Then call results_table, which shows the percentage beside the median.",
+            description: "Percent positive against a control, for a whole plate in one step of undo. Each sample gets a gate on each stain that begins at the 99th percentile of its control's cells, so its percent of parent is the percent positive. Cells off the instrument's scale do not decide where it begins and count as positive. A sample's control is the wells with the control's value and otherwise the same in the plate map, pooled. Needs a plate map and gates such as Live. notes says which controls are doubtful and which samples got no gate. Calling it again moves the gates it placed. Then call results_table, which shows the percentage beside the median.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(
@@ -629,7 +629,8 @@ pub fn tools() -> Vec<Tool> {
                         "within": { "type": "array", "items": { "type": "string" }, "description": "The plate-map columns a control must have in common with its samples; all the others when left out." },
                         "population": text("The population's path the positive cells are counted in, such as Cells/Single Cells/Live; the innermost one when left out."),
                         "stains": { "type": "array", "items": { "type": "string" }, "description": "The stains, by name or label; all but the viability dye when left out." },
-                        "percentile": { "type": "number", "description": "The percentile of the control where the gates begin, 50 to below 100; 99 when left out. Change it only when the person asks." }
+                        "percentile": { "type": "number", "description": "The percentile of the control where the gates begin, 50 to below 100; 99 when left out. Change it only when the person asks." },
+                        "leave_out_tail": { "type": "boolean", "description": "True begins the gates at the percentile of the control's main group when a bright tail of the control would decide it (notes says so). The tail then counts as positive in the control too. Another definition of positive, so ask the person first." }
                     }),
                     "The samples to gate, with their controls.",
                 ),

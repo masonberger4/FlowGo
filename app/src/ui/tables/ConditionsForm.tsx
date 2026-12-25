@@ -34,12 +34,13 @@ export function ConditionsForm({
   idle: boolean;
   onChange: (conditions: Conditions | undefined, label: string) => void;
   onPlateMap: () => void;
-  /** Adds the percentage of cells above this percentile of the control. */
-  onPositive: (percentile: number) => void;
+  /** Adds the percentage of cells above this percentile of the control, or of its main group. */
+  onPositive: (percentile: number, leaveOutTail: boolean) => void;
 }) {
   // The column picked to compare by, until its control is picked too.
   const [column, setColumn] = useState<string | null>(null);
   const [percentile, setPercentile] = useState("99");
+  const [leaveOutTail, setLeaveOutTail] = useState(false);
   const cut = Number(percentile);
   const empty = columns.length === 0;
   const compare = conditions?.compare;
@@ -201,12 +202,16 @@ export function ConditionsForm({
               onChange={(event) => setPercentile(event.target.value)}
             />
           </label>
+          <label title="Some controls have a few very bright cells, and then hardly any cell is positive. With this, the gate begins at the percentile of the control's main group, and those bright cells count as positive in the control too.">
+            <input type="checkbox" checked={leaveOutTail} onChange={(event) => setLeaveOutTail(event.target.checked)} />
+            Leave out a bright tail of the control
+          </label>
           <button
             type="button"
             className="button"
             title="Places a gate on each stain of the table, sample by sample, that begins at this percentile of its control's cells, and shows the percentage in it beside the median. Again after a change: the gates move."
             disabled={!idle || percentile.trim() === "" || !(cut >= 50 && cut < 100)}
-            onClick={() => onPositive(cut)}
+            onClick={() => onPositive(cut, leaveOutTail)}
           >
             Add percent positive
           </button>

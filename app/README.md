@@ -281,7 +281,7 @@ Not built yet: rules on keywords the sample list does not keep, and editing a gr
 In the table editor, "One row per" turns a table from one row per sample into one per condition: each combination of the plate-map columns that are ticked, with the mean, SD and number of wells (n) of every statistic (`src/ui/tables/ConditionsForm.tsx`, `src/state/conditions.ts`).
 
 - "Compare by" and "Control" set each condition against a control, as a ratio or a difference. "Control with the same" says what the two have in common, such as the cell line, and "Another control for some" gives a stain its own isotype, or none.
-- "Add percent positive" places a gate on each stain of the table, sample by sample, that begins at the 99th percentile (or another) of its control's cells, and shows the percentage after the median (`gates.auto.positive`). "Details" of the message says which controls are doubtful, such as one with a bright tail, and which samples got no gate. Again after a change: the gates move.
+- "Add percent positive" places a gate on each stain of the table, sample by sample, that begins at the 99th percentile (or another) of its control's cells, and shows the percentage after the median (`gates.auto.positive`). "Details" of the message says which controls are doubtful, such as one with a bright tail, and which samples got no gate. Cells off the instrument's scale do not decide where a gate begins and count as positive. "Leave out a bright tail of the control" begins the gate at the percentile of the control's main group instead. Again after a change: the gates move.
 - A click on a number opens its math, down to the wells. An Excel export has a sheet with the wells; the Tableau export has a row per condition and statistic.
 
 ## Layouts

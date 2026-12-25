@@ -19,4 +19,4 @@ Code: crates/flowgo-app/src/off_scale_results.rs. Which cells are off scale, and
 - Assistant: preview_table writes it into the cell's text, compute_stats has `off_scale`, check_plate lists `medians_resting_on_cells_off_scale`, limits first.
 
 ## Not judged
-Viability dyes, autofluorescence rows of the matrix as a cause, scatter, derived parameters, t-SNE and the like; SD, CV and mode; percentages. A formula column says nothing about the columns it reads. The Statistics panel, heat maps, layouts and qFACS (its gMFI too) do not say it yet, nor does a table saved to a .wsp.
+Viability dyes, autofluorescence rows of the matrix as a cause, scatter, derived parameters, t-SNE and the like; SD, CV and mode; percentages (percent positive leaves such cells out of the control's cut and names samples where they matter: percent-positive.md). A formula column says nothing about the columns it reads. The Statistics panel, heat maps, layouts and qFACS (its gMFI too) do not say it yet, nor does a table saved to a .wsp.
