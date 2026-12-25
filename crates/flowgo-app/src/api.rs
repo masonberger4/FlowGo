@@ -61,6 +61,7 @@
 //! | `tables.export` | `RunTable` with `path`, `layout` `flowjo` or `tableau` | [`TableExported`](crate::tables::TableExported) |
 //! | `layouts.list` | | list of [`LayoutRow`](crate::layout::LayoutRow) |
 //! | `layouts.create` | [`CreateLayout`](crate::layout::CreateLayout) | [`LayoutReport`](crate::layout::LayoutReport) |
+//! | `layouts.overlays` | [`OverlayArgs`](crate::overlays::OverlayArgs) | [`OverlayReport`](crate::overlays::OverlayReport) |
 //! | `layouts.update` | [`UpdateLayout`](crate::layout::UpdateLayout) | `LayoutReport` |
 //! | `layouts.remove` | `id` | `LayoutReport` |
 //! | `layouts.render` | [`RenderArgs`](crate::layout::RenderArgs) | [`Frame`] holding a PNG |
@@ -304,6 +305,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "derived.remove" => json(session.remove_derived(&args(arguments)?)?),
         "layouts.list" => json(session.layouts()?),
         "layouts.create" => json(session.create_layout(args(arguments)?)?),
+        "layouts.overlays" => json(session.overlay_layout(args(arguments)?)?),
         "layouts.update" => json(session.update_layout(args(arguments)?)?),
         "layouts.remove" => json(session.remove_layout(&args(arguments)?)?),
         "layouts.render" => Ok(Reply::Frame(session.render_layout(&args(arguments)?)?)),

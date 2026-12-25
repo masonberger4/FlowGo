@@ -96,3 +96,19 @@ export function controlFor(conditions: Conditions, value: string, control: strin
   if (control !== undefined) controls[value] = control;
   return { by, compare: { ...compare, controls } };
 }
+
+/** The most values that get a curve colour of their own, as in crates/flowgo-app/src/overlays.rs. */
+const MOST_CURVES = 12;
+
+/**
+ * The columns to begin overlays by condition with: curves for the stains, or
+ * else for the column with the most values that colors can tell apart, and
+ * plots for the next one that several samples share a value of.
+ */
+export function startOverlays(columns: readonly HeldColumn[]): { curves: string; plots: string } {
+  const shared = columns.filter((column) => column.values.length > 1 && column.values.length < column.samples);
+  const most = [...shared].sort((a, b) => b.values.length - a.values.length);
+  const fits = most.filter((column) => column.values.length <= MOST_CURVES);
+  const curves = (fits.find((column) => /stain|antibod/i.test(column.name)) ?? fits[0] ?? most[0] ?? columns[0])?.name ?? "";
+  return { curves, plots: most.find((column) => column.name !== curves)?.name ?? "" };
+}

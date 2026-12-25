@@ -5,6 +5,7 @@ paths:
   - "crates/flowgo-app/src/tables.rs"
   - "crates/flowgo-app/src/conditions.rs"
   - "crates/flowgo-app/src/layout.rs"
+  - "crates/flowgo-app/src/overlays.rs"
   - "crates/flowgo-app/src/page_data.rs"
   - "crates/flowgo-app/src/page_titles.rs"
   - "crates/flowgo-app/src/assistant/layouts.rs"
@@ -32,6 +33,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `layout-engine.md`: drawing and exporting layouts
 - `layout-limits.md`: how large a layout can be, its speed, and the data a page keeps
 - `app-layouts.md`: the layouts screen
+- `app-overlays.md`: overlays by condition, from the plate map
 - `app-layouts-agent.md`: layouts made, changed and repeated through the connection
 - `app-heatmap.md`: plate heat maps
 - `app-templates.md`: workspace templates

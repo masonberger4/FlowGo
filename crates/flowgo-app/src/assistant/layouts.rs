@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use super::plates::{shortened, text_of};
 use super::steps::{paths, picked};
 use crate::layout::{CreateLayout, RenderArgs};
+use crate::overlays::OverlayArgs;
 use crate::page_titles::{self, ABOVE, RIGHT, TITLE};
 use crate::plate::{HeatmapArgs, HeatmapStat, well_of_name, well_position};
 use crate::plate_picture::PlateExportArgs;
@@ -40,9 +41,9 @@ pub(super) const HEAT_STATS: [&str; 15] = [
 /// The most curves of an overlay: more cannot be told apart by colour.
 pub(super) const MAX_OVERLAY: usize = PALETTE.len();
 /// The most plots of a page.
-pub(super) const MAX_PLOTS: usize = 96;
+pub(crate) const MAX_PLOTS: usize = 96;
 /// The room at the edges of the page, in points.
-const MARGIN: f64 = 24.0;
+pub(crate) const MARGIN: f64 = 24.0;
 /// The room left of a plot for its y axis.
 const LEFT: f64 = 58.0;
 /// The room below a plot for its x axis.
@@ -194,7 +195,7 @@ pub(super) fn places(rows: &[&SampleRow], columns: Option<u32>) -> Result<Vec<(u
 
 /// The plots in a row, and the side of a plot, for a page that is easy to
 /// read: a few large ones on a Letter page, or many on a wider one.
-pub(super) fn usual_columns(plots: usize) -> u32 {
+pub(crate) fn usual_columns(plots: usize) -> u32 {
     match plots {
         0 | 1 => 1,
         2..=4 => 2,
@@ -204,7 +205,7 @@ pub(super) fn usual_columns(plots: usize) -> u32 {
     }
 }
 
-fn side(columns: u32) -> f64 {
+pub(crate) fn side(columns: u32) -> f64 {
     match columns {
         1 => 360.0,
         2 => 200.0,
@@ -213,19 +214,19 @@ fn side(columns: u32) -> f64 {
 }
 
 /// A plot of one sample with its title, as `make_layout` puts it on a page.
-pub(super) struct Part {
-    pub(super) title: (u64, TextItem),
+pub(crate) struct Part {
+    pub(crate) title: (u64, TextItem),
     /// Whether the title is the sample's name, written again when the
     /// plot's width changes. Words of the person's own stay.
-    pub(super) named: bool,
-    pub(super) id: u64,
-    pub(super) plot: PlotItem,
-    pub(super) row: SampleRow,
+    pub(crate) named: bool,
+    pub(crate) id: u64,
+    pub(crate) plot: PlotItem,
+    pub(crate) row: SampleRow,
 }
 
 /// A page of plots, one at each place (row and column from 0), all of the
 /// size that suits so many across.
-pub(super) fn set_out(parts: Vec<Part>, places: &[(u32, u32)]) -> (Page, Vec<Item>) {
+pub(crate) fn set_out(parts: Vec<Part>, places: &[(u32, u32)]) -> (Page, Vec<Item>) {
     let across = 1 + places.iter().map(|at| at.1).max().unwrap_or(0);
     let down = 1 + places.iter().map(|at| at.0).max().unwrap_or(0);
     let side = side(across);
@@ -259,7 +260,7 @@ pub(super) fn set_out(parts: Vec<Part>, places: &[(u32, u32)]) -> (Page, Vec<Ite
 }
 
 /// A title still without its place and words, which `set_out` gives it.
-pub(super) fn new_title() -> TextItem {
+pub(crate) fn new_title() -> TextItem {
     TextItem {
         x: 0.0,
         y: 0.0,
@@ -384,6 +385,68 @@ pub fn make(session: &Session, mut arguments: Map<String, Value>) -> Result<Valu
         "page_points": [wide.round(), tall.round()],
         "without_the_population": { "count": without.len(), "samples": shortened(without, 3_000) },
         "note": "The person sees it under Layouts. Look at it with show_layout.",
+    }))
+}
+
+/// `overlay_conditions`: the overlays of a plate, by what its wells hold.
+pub fn overlay(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
+    let rows = picked(session, &mut arguments)?;
+    let x = text_of(&arguments, "x")
+        .ok_or_else(|| AppError::invalid("Say which parameter is on the x axis: its name or label."))?;
+    let x_param = parameter(session, &rows, x)?;
+    let path = match text_of(&arguments, "population") {
+        None => Vec::new(),
+        Some(asked) => {
+            let mut found = None;
+            for row in &rows {
+                found = paths(session, row.id)?
+                    .into_iter()
+                    .map(|(_, path)| path)
+                    .find(|path| same_path(path, asked));
+                if found.is_some() {
+                    break;
+                }
+            }
+            found.ok_or_else(|| {
+                AppError::not_found(format!(
+                    "None of these samples has a population {asked}. plate_gates shows their populations: give the whole path, such as Cells/Single Cells."
+                ))
+            })?
+        }
+    };
+    let plots = match arguments.get("plots_by") {
+        None | Some(Value::Null) => Vec::new(),
+        // One column may come without the brackets.
+        Some(Value::String(one)) => vec![one.clone()],
+        Some(several) => serde_json::from_value(several.clone())?,
+    };
+    let report = session.overlay_layout(OverlayArgs {
+        samples: rows.iter().map(|row| row.id).collect(),
+        curves: text_of(&arguments, "curves_by").unwrap_or_default().to_owned(),
+        plots,
+        control: text_of(&arguments, "control").map(str::to_owned),
+        path,
+        x_param: x_param.clone(),
+        y_mode: match text_of(&arguments, "count_axis") {
+            Some("count") => YMode::Count,
+            None | Some("percent_of_max") => YMode::Modal,
+            Some(_) => return Err(AppError::invalid("count_axis is percent_of_max or count.")),
+        },
+        gates: arguments.get("gates").and_then(Value::as_bool).unwrap_or(true),
+        name: text_of(&arguments, "name").map(str::to_owned),
+    })?;
+    let made = report.report.ids.first().copied();
+    let row = report.report.layouts.iter().find(|row| Some(row.id) == made);
+    Ok(json!({
+        "layout": made,
+        "name": row.map(|row| row.layout.name.clone()),
+        "x": x_param,
+        "plots": report.plots,
+        "curves": report.curves,
+        "samples": report.drawn,
+        "page_points": row.map(|row| [row.layout.page.width.round(), row.layout.page.height.round()]),
+        "notes": report.notes,
+        "next": "The person sees it under Layouts. Look at it with show_layout.",
     }))
 }
 

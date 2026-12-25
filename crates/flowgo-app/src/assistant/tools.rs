@@ -1029,6 +1029,29 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "overlay_conditions",
+            command: "layouts.overlays",
+            description: "Makes a layout page of overlays by what the wells hold, for a whole plate in one step of undo: one overlay for each value of one plate-map column, and in it a curve for each value of another. Each value has the same color in every plot, with one key at the top. Every well keeps its own curve; wells that hold the same share a color. notes says what was left out. Needs a plate map. Look at it with show_layout.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                picking(
+                    json!({
+                        "x": text("The x parameter's name or label, from sample_parameters."),
+                        "population": text("The population's path as plate_gates names it, such as Cells/Single Cells; leave out for all events."),
+                        "curves_by": text("The plate-map column whose values are the curves, such as Stain. At most 12 values."),
+                        "plots_by": { "type": "array", "items": { "type": "string" }, "description": "The plate-map column whose values are the plots, such as [\"Cell line\"]. Two columns make a table of plots: a row for each value of the first, a column for each of the second. Left out: one plot." },
+                        "control": text("The value of curves_by drawn in grey behind the others, such as an isotype. Ask the person; do not guess it."),
+                        "count_axis": { "type": "string", "enum": ["percent_of_max", "count"], "description": "percent_of_max (default) compares samples of different sizes." },
+                        "gates": { "type": "boolean", "description": "Show the gates and their percentages. True when left out." },
+                        "name": text("The layout's name.")
+                    }),
+                    "The samples to draw.",
+                ),
+                &["x", "curves_by"],
+            ),
+        },
+        Tool {
             name: "change_layout",
             command: "layouts.update",
             description: "Changes a layout, made by you or by the person, as one step of undo: what its plots show, which samples are on it, its name, or how the plots stand. Give only what should change. It holds for every plot unless plots names some. FlowGo sets the places. A page the person arranged keeps its places unless arrange or columns is given.",
@@ -1233,6 +1256,7 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
         "change_layout" => change_layout::change(session, &arguments),
         "repeat_layout" => change_layout::repeat(session, arguments, yes),
         "make_layout" => layouts::make(session, arguments),
+        "overlay_conditions" => layouts::overlay(session, arguments),
         "show_layout" => layouts::show(session, &arguments).map(|(header, png)| {
             image = Some(png);
             header

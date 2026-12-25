@@ -14,6 +14,8 @@
 ## Batch over a group
 - layouts.batch { id, group or samples, path, dpi?, arrange pages|grid, columns? }; layouts.render takes an optional sample; Layer has an optional control flag.
 - On each sample's page every non-control layer shows that sample with the population of the same name path; a sample lacking it loses that layer and gets a warning. Pages: one image per sample named <stem>-<n>-<sample>. Grid: tiles cut to the items' extent, split into further images at the 30,000 pixel limit. One page or sheet is in memory at a time.
-- Choices: group and arrangement are not stored in the layout; a text is substituted per sample only when it is, word for word, the title make_layout gives a plot of the layout's own sample (page_titles.rs); the screen's batch does the same. Not built: iteration by keyword value.
+- Choices: group and arrangement are not stored in the layout; a text is substituted per sample only when it is, word for word, the title make_layout gives a plot of the layout's own sample (page_titles.rs); the screen's batch does the same. Not built: iteration by keyword value (a page of overlays by keyword value: app-overlays.md).
+
+Overlays made from what the wells hold: [app-overlays](app-overlays.md).
 
 Layouts made, changed and repeated through the connection: [app-layouts-agent](app-layouts-agent.md).

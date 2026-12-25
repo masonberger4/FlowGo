@@ -406,3 +406,196 @@ fn the_assistant_makes_and_reads_one() {
     assert_eq!(page["conditions"], 6);
     assert_eq!(page["rows"][0].as_array().unwrap()[..3], ["HeLa", "IgG1", "IgG1"]);
 }
+
+/// A curve of an overlay: its color, label and sample.
+type Curve = (String, String, u64);
+
+/// The plots of a page: title and curves.
+fn overlays(report: &Value) -> Vec<(String, Vec<Curve>)> {
+    let layout = report["layouts"].as_array().unwrap().last().unwrap();
+    let items = layout["items"].as_array().unwrap();
+    let mut title = String::new();
+    let mut plots = Vec::new();
+    for item in items {
+        if item["kind"] == "text" {
+            title = item["text"].as_str().unwrap().to_owned();
+            continue;
+        }
+        let layers = item["layers"].as_array().unwrap().iter();
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        let layers = layers
+            .map(|layer| {
+                (
+                    text(&layer["color"]),
+                    text(&layer["label"]),
+                    layer["sample"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        plots.push((std::mem::take(&mut title), layers));
+    }
+    plots
+}
+
+#[test]
+fn a_plate_becomes_overlays_by_condition_in_one_step() {
+    let b = bench("overlays");
+    let samples = b.call("samples.list", json!({}));
+    let all: Vec<u64> = samples
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_u64().unwrap())
+        .collect();
+    let steps = || {
+        b.call("history.list", json!({}))["steps"]
+            .as_array()
+            .map(Vec::len)
+    };
+    let before = steps();
+    let made = b.call(
+        "layouts.overlays",
+        json!({ "samples": all, "curves": "Stain", "plots": ["Cells"], "control": "igg1", "x_param": "FSC-A" }),
+    );
+    assert_eq!((&made["plots"], &made["drawn"]), (&json!(2), &json!(8)));
+    assert_eq!(made["curves"], json!(["IgG1", "HER2", "IgG2a", "HER3"]));
+    assert_eq!(steps().map(|n| n - 1), before);
+
+    let plots = overlays(&made);
+    assert_eq!(plots[0].0, "HeLa");
+    assert_eq!(plots[1].0, "K562");
+    // The control is grey and first. Wells that hold the same share a color
+    // and are told apart by their well.
+    let labels: Vec<&str> = plots[0].1.iter().map(|layer| layer.1.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "IgG1 (A01)",
+            "IgG1 (A02)",
+            "HER2 (A03)",
+            "HER2 (A04)",
+            "IgG2a",
+            "HER3"
+        ]
+    );
+    assert_eq!(plots[0].1[0].0, "#9a9a9a");
+    assert_eq!(plots[0].1[0].0, plots[0].1[1].0);
+    // The same value has the same color in the next plot.
+    assert_eq!(
+        plots[1].1[1],
+        (plots[0].1[5].0.clone(), "HER3".to_owned(), all[7])
+    );
+    let notes = made["notes"].to_string();
+    assert!(
+        notes.contains("1 sample without a value for Stain or Cells left out"),
+        "{notes}"
+    );
+    assert!(notes.contains("also differ in Dose"), "{notes}");
+    assert!(
+        notes.contains(
+            "8 of the 8 curves are of fewer than 100 events, so the shape says little: HeLa, IgG1 (A01)"
+        ),
+        "{notes}"
+    );
+
+    // The key is at the top, in the curves' colors, and above every plot.
+    let layout = made["layouts"].as_array().unwrap().last().unwrap().clone();
+    let items = layout["items"].as_array().unwrap();
+    let key: Vec<&Value> = items.iter().rev().take(5).collect();
+    assert_eq!(key[4]["text"], "Stain:");
+    assert_eq!(
+        (&key[3]["text"], &key[3]["color"]),
+        (&json!("IgG1"), &json!("#9a9a9a"))
+    );
+    let first = items.iter().find(|item| item["kind"] == "plot").unwrap();
+    assert!(first["y"].as_f64() > key[0]["y"].as_f64());
+    assert!(matches!(
+        dispatch(&b.session, "layouts.render", json!({ "id": layout["id"] })),
+        Ok(Reply::Frame(frame)) if frame.header["warnings"] == json!([])
+    ));
+
+    // Two columns make a table of plots; doses go by size; a combination
+    // that no well holds has no plot.
+    let made = b.call(
+        "layouts.overlays",
+        json!({ "samples": all, "curves": "Stain", "plots": ["Cells", "Dose"], "x_param": "FSC-A", "control": "IgG1" }),
+    );
+    let titles: Vec<String> = overlays(&made).into_iter().map(|plot| plot.0).collect();
+    assert_eq!(titles, ["HeLa, 2", "HeLa, 10", "K562, 10"]);
+
+    // Without a column for the plots there is one, without a title.
+    let made = b.call(
+        "layouts.overlays",
+        json!({ "samples": all, "curves": "Cells", "x_param": "FSC-A" }),
+    );
+    let plots = overlays(&made);
+    assert_eq!((plots.len(), plots[0].0.as_str(), plots[0].1.len()), (1, "", 8));
+}
+
+#[test]
+fn overlays_say_what_they_cannot_show() {
+    let b = bench("overlays-refused");
+    let samples = b.call("samples.list", json!({}));
+    let all: Vec<u64> = samples
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_u64().unwrap())
+        .collect();
+    let ask = |more: Value| {
+        let mut arguments =
+            json!({ "samples": all, "curves": "Stain", "plots": ["Cells"], "x_param": "FSC-A" });
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        arguments
+    };
+    for (more, says) in [
+        (json!({ "curves": " " }), "Say which"),
+        (json!({ "curves": "cells" }), "named twice"),
+        (json!({ "curves": "Donor" }), "value for Donor"),
+        (json!({ "control": "IgM" }), "IgM"),
+        (json!({ "x_param": "PE-A" }), "PE-A"),
+        (json!({ "path": ["Live"] }), "population Live"),
+        (json!({ "samples": [] }), "Pick the samples"),
+    ] {
+        let said = b.refused("layouts.overlays", ask(more));
+        assert!(said.contains(says), "{said}");
+    }
+    assert_eq!(b.call("layouts.list", json!({})), json!([]));
+
+    // A sample without the population is left out and named, and a plot
+    // without the control is counted.
+    for sample in &all[..7] {
+        b.call(
+            "gates.add",
+            json!({ "sample": sample, "name": "Cells", "gate": { "type": "range", "x": 0, "range": { "min": 0.0 } } }),
+        );
+    }
+    let made = b.call(
+        "layouts.overlays",
+        ask(json!({ "path": ["Cells"], "control": "HER2" })),
+    );
+    let notes = made["notes"].to_string();
+    assert!(
+        notes.contains("1 sample without the population Cells left out: A08"),
+        "{notes}"
+    );
+    assert!(notes.contains("1 of the 2 plots have no HER2"), "{notes}");
+
+    // The assistant names the parameter in any case and the path as text.
+    let outcome = call_tool(
+        &b.session,
+        "mcp",
+        "overlay_conditions",
+        json!({ "name_contains": "Sample", "x": "fsc-a", "population": "Cells", "curves_by": "Stain", "plots_by": ["Cells"] }),
+    );
+    assert!(!outcome.error, "{}", outcome.text);
+    let reply: Value = serde_json::from_str(&outcome.text).unwrap();
+    assert_eq!(
+        (&reply["plots"], &reply["samples"]),
+        (&json!(2), &json!(7)),
+        "{reply}"
+    );
+}

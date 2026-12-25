@@ -38,8 +38,8 @@ pub mod vector;
 
 pub use jpeg::render_jpeg;
 pub use model::{
-    Item, ItemKind, Layer, LayoutRecord, ModelError, PALETTE, Page, PlotItem, TEXT_BOX_PADDING, TextItem,
-    YMode,
+    Item, ItemKind, Layer, LayoutRecord, MAX_LAYERS, ModelError, PALETTE, Page, PlotItem, TEXT_BOX_PADDING,
+    TextItem, YMode,
 };
 pub use render::{Options, RenderError, Rendered, render_png, text_box_size};
 pub use scene::{

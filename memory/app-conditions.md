@@ -17,5 +17,7 @@
 - Save for FlowJo writes such a table as its columns, one row per sample; a table that only got conditions stays byte for byte as FlowJo wrote it.
 - Checked on two A8 plates of 96 wells (private, December 2026): 5,472 numbers against a separate script over the per-well export, none differed; 0.2 s for a preview once the plate is gated.
 
+Overlays by condition: app-overlays.md.
+
 ## Not built
-- Significance tests, SEM, geometric means of wells, normalizing to a control's range, charts; overlays by condition; an assistant tool for `math.condition`. How FlowJo's own table annotations compare is unverified.
+- Significance tests, SEM, geometric means of wells, normalizing to a control's range, charts; an assistant tool for `math.condition`. How FlowJo's own table annotations compare is unverified.
