@@ -23,6 +23,7 @@ export function ConditionsForm({
   idle,
   onChange,
   onPlateMap,
+  onPositive,
 }: {
   conditions: Conditions | undefined;
   /** The plate-map columns of the samples the table covers. */
@@ -30,9 +31,13 @@ export function ConditionsForm({
   idle: boolean;
   onChange: (conditions: Conditions | undefined, label: string) => void;
   onPlateMap: () => void;
+  /** Adds the percentage of cells above this percentile of the control. */
+  onPositive: (percentile: number) => void;
 }) {
   // The column picked to compare by, until its control is picked too.
   const [column, setColumn] = useState<string | null>(null);
+  const [percentile, setPercentile] = useState("99");
+  const cut = Number(percentile);
   const empty = columns.length === 0;
   const compare = conditions?.compare;
   const by = conditions?.by ?? [];
@@ -166,6 +171,31 @@ export function ConditionsForm({
               )}
             </>
           )}
+        </div>
+      )}
+      {conditions !== undefined && compare !== undefined && (
+        <div className="tables-condition-line">
+          <label>
+            Positive above the control&apos;s percentile
+            <input
+              aria-label="Percentile of the control"
+              type="number"
+              min={50}
+              max={99.99}
+              step="any"
+              value={percentile}
+              onChange={(event) => setPercentile(event.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className="button"
+            title="Places a gate on each stain of the table, sample by sample, that begins at this percentile of its control's cells, and shows the percentage in it beside the median. Again after a change: the gates move."
+            disabled={!idle || percentile.trim() === "" || !(cut >= 50 && cut < 100)}
+            onClick={() => onPositive(cut)}
+          >
+            Add percent positive
+          </button>
         </div>
       )}
       {conditions !== undefined && compare !== undefined && (

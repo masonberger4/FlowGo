@@ -120,7 +120,7 @@ pub(crate) fn labelled_detector(name: &str, label: Option<&str>) -> bool {
 
 /// The stains a sample's results are read from: the results of its matrix,
 /// or else its labelled detectors. A viability dye is no result.
-fn stains(sample: &Sampled) -> Vec<ParameterId> {
+pub(crate) fn stains(sample: &Sampled) -> Vec<ParameterId> {
     let label = |at: usize| sample.described(at).0;
     let unmixed = sample.file_parameters()..sample.matrix_end();
     let read: Vec<ParameterId> = if unmixed.is_empty() {
@@ -246,7 +246,8 @@ impl Session {
         let (held, mut source) = self.evaluate(&sample, &stains)?;
         let mut effects = Vec::with_capacity(gates.len());
         for &gate in gates {
-            let Some(marked) = tree.get(gate) else {
+            // How many cells are positive changes no median above it.
+            let Some(marked) = tree.get(gate).filter(|_| automatic.contains(&gate)) else {
                 effects.push(None);
                 continue;
             };

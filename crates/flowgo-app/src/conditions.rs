@@ -144,6 +144,56 @@ pub struct ConditionMathArgs {
     pub control: bool,
 }
 
+impl Conditions {
+    /// The positions of the keywords a control has in common with its row.
+    fn within(&self, compare: &Compare) -> Vec<usize> {
+        let by = self.by.iter().enumerate();
+        by.filter(|(_, name)| match &compare.within {
+            Some(within) => within.contains(name),
+            None => **name != compare.column,
+        })
+        .map(|(at, _)| at)
+        .collect()
+    }
+
+    /// The keywords a control has in common with its row.
+    pub(crate) fn shared_with_control(&self) -> Vec<String> {
+        let compare = self.compare.as_ref();
+        let within = compare.map_or_else(Vec::new, |compare| self.within(compare));
+        within.into_iter().map(|at| self.by[at].clone()).collect()
+    }
+
+    /// The control of wells that hold this, and the control's wells by
+    /// position. A control is compared with itself, unless it is given
+    /// another.
+    pub(crate) fn control_of(
+        &self,
+        wells: &[Well],
+        holds: &[Option<String>],
+    ) -> Option<(String, Vec<usize>)> {
+        let compare = self.compare.as_ref()?;
+        let at = self.by.iter().position(|by| *by == compare.column)?;
+        let value = holds.get(at)?.as_ref()?;
+        let control = match compare.controls.get(value) {
+            Some(control) => control.as_ref()?,
+            None if compare
+                .controls
+                .values()
+                .flatten()
+                .any(|control| control == value) =>
+            {
+                value
+            }
+            None => &compare.control,
+        };
+        let within = self.within(compare);
+        let found = wells.iter().enumerate().filter(|(_, well)| {
+            well.holds[at].as_ref() == Some(control) && within.iter().all(|at| well.holds[*at] == holds[*at])
+        });
+        Some((control.clone(), found.map(|(at, _)| at).collect()))
+    }
+}
+
 fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
@@ -226,7 +276,7 @@ pub(crate) fn checked(conditions: Option<Conditions>) -> Result<Option<Condition
 /// One well: a sample that holds something.
 pub(crate) struct Well {
     pub(crate) sample: u64,
-    name: String,
+    pub(crate) name: String,
     /// What it holds, one per keyword of the conditions.
     pub(crate) holds: Vec<Option<String>>,
     /// Its value for each column of the table. Empty until they are asked for.
@@ -249,7 +299,7 @@ impl Condition {
 }
 
 /// What a condition is called: the values of its wells.
-fn label(holds: &[Option<String>]) -> String {
+pub(crate) fn label(holds: &[Option<String>]) -> String {
     let held: Vec<&str> = holds.iter().flatten().map(String::as_str).collect();
     held.join(" · ")
 }
@@ -356,40 +406,8 @@ impl<'t> Results<'t> {
         results
     }
 
-    /// The positions of the keywords a control has in common with its row.
-    fn within(&self, compare: &Compare) -> Vec<usize> {
-        let by = self.conditions.by.iter().enumerate();
-        by.filter(|(_, name)| match &compare.within {
-            Some(within) => within.contains(name),
-            None => **name != compare.column,
-        })
-        .map(|(at, _)| at)
-        .collect()
-    }
-
-    /// The control of wells that hold this, and the control's wells. A
-    /// control is compared with itself, unless it is given another.
     fn control_of(&self, holds: &[Option<String>]) -> Option<(String, Vec<usize>)> {
-        let compare = self.conditions.compare.as_ref()?;
-        let at = self.conditions.by.iter().position(|by| *by == compare.column)?;
-        let value = holds.get(at)?.as_ref()?;
-        let control = match compare.controls.get(value) {
-            Some(control) => control.as_ref()?,
-            None if compare
-                .controls
-                .values()
-                .flatten()
-                .any(|control| control == value) =>
-            {
-                value
-            }
-            None => &compare.control,
-        };
-        let within = self.within(compare);
-        let wells = self.wells.iter().enumerate().filter(|(_, well)| {
-            well.holds[at].as_ref() == Some(control) && within.iter().all(|at| well.holds[*at] == holds[*at])
-        });
-        Some((control.clone(), wells.map(|(at, _)| at).collect()))
+        self.conditions.control_of(&self.wells, holds)
     }
 
     /// The numbers of these wells in a column, in full.
@@ -730,7 +748,7 @@ impl<'t> Results<'t> {
         let Some(compare) = &self.conditions.compare else {
             return control.to_owned();
         };
-        let within = self.within(compare);
+        let within = self.conditions.within(compare);
         let by = self.conditions.by.iter().enumerate();
         let holds: Vec<Option<String>> = by
             .map(|(at, name)| match name {

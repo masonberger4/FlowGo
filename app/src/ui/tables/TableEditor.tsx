@@ -428,6 +428,7 @@ export function TableEditor() {
                   columns={heldColumns(covered)}
                   idle={idle}
                   onChange={(conditions, label) => void tables.setConditions(conditions, label)}
+                  onPositive={(percentile) => void tables.addPositive(percentile)}
                   onPlateMap={() => {
                     tables.hide();
                     plateMapStore(store).show();

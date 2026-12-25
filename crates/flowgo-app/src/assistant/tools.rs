@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde_json::{Map, Value, json};
 
-use super::{change_layout, layouts, platemap, plates, qfacs, skills, steps, workspaces};
+use super::{change_layout, layouts, platemap, plates, positive, qfacs, skills, steps, workspaces};
 use crate::plate_picture::SCHEME_KEYS;
 use crate::{AppError, Reply, Session, dispatch};
 
@@ -615,6 +615,28 @@ pub fn tools() -> Vec<Tool> {
             ),
         },
         Tool {
+            name: "gate_positive",
+            command: "gates.auto.positive",
+            description: "Percent positive against a control, for a whole plate in one step of undo. Each sample gets a gate on each stain that begins at the 99th percentile of its control's cells, so its percent of parent is the percent positive. A sample's control is the wells with the control's value and otherwise the same in the plate map, pooled. Needs a plate map and gates such as Live. notes says which controls are doubtful and which samples got no gate. Calling it again moves the gates it placed. Then call results_table, which shows the percentage beside the median.",
+            edits: true,
+            confirm: Confirm::Never,
+            schema: object(
+                picking(
+                    json!({
+                        "control_column": text("The plate-map column that tells a control from the rest, such as Stain."),
+                        "control": text("The value in control_column that marks the control, such as an isotype or secondary only. Ask the person; do not guess it."),
+                        "controls": { "type": "object", "description": "Values with another control than the one above, {value: control}, or null for none." },
+                        "within": { "type": "array", "items": { "type": "string" }, "description": "The plate-map columns a control must have in common with its samples; all the others when left out." },
+                        "population": text("The population's path the positive cells are counted in, such as Cells/Single Cells/Live; the innermost one when left out."),
+                        "stains": { "type": "array", "items": { "type": "string" }, "description": "The stains, by name or label; all but the viability dye when left out." },
+                        "percentile": { "type": "number", "description": "The percentile of the control where the gates begin, 50 to below 100; 99 when left out. Change it only when the person asks." }
+                    }),
+                    "The samples to gate, with their controls.",
+                ),
+                &["control_column", "control"],
+            ),
+        },
+        Tool {
             name: "apply_compensation",
             command: "comp.apply",
             description: "Builds the matrix from the same controls as preview_compensation, stores it and gives it to the picked samples, as one undo step. Send the same controls, method, autofluorescence and name as in the preview. Pick who gets the matrix with samples, plate, group or name_contains; with none of them it is only stored. A sample without the matrix's detectors is left out and listed. It is held back when gates of those samples are on parameters the new matrix does not give: tell the person which gates before asking.",
@@ -838,7 +860,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "results_table",
             command: "tables.create",
-            description: "Makes the usual results table for gated samples in one call: what a plate map says each sample holds, the count and percent of parent of every population, and one statistic of every unmixed or compensated stain in the innermost populations. With by, one row per condition of a plate map instead of per sample: mean, SD and n of its wells, and with a control the mean against the control's. Pick the samples with samples, plate, group or name_contains. Use create_table only when the person wants other columns.",
+            description: "Makes the usual results table for gated samples in one call: what a plate map says each sample holds, the count and percent of parent of every population, and one statistic of every unmixed or compensated stain in the innermost populations. After gate_positive the percent positive stands beside each stain's statistic. With by, one row per condition of a plate map instead of per sample: mean, SD and n of its wells, and with a control the mean against the control's. Pick the samples with samples, plate, group or name_contains. Use create_table only when the person wants other columns.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(
@@ -1277,6 +1299,7 @@ pub fn call(session: &Session, name: &str, arguments: Value) -> Outcome {
         "heat_map" => layouts::heat_map(session, arguments),
         "export_heat_map" => layouts::export_heat_map(session, arguments),
         "auto_gate_samples" => steps::auto_gate(session, arguments),
+        "gate_positive" => positive::gate(session, arguments),
         "results_table" => steps::results_table(session, arguments),
         "check_plate" => steps::check_plate(session, arguments),
         "qfacs_blank_workbook" => qfacs::blank(session, &arguments),

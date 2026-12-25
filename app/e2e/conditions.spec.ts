@@ -77,3 +77,55 @@ test("a table has one row per condition, against its control", async ({ page }) 
   await dialog.getByLabel("One row per").selectOption("sample");
   await expect(preview.getByRole("row")).toHaveCount(7);
 });
+
+test("a table by condition gets percent positive against its control", async ({ page }) => {
+  const own = join(folder, "positive");
+  mkdirSync(own, { recursive: true });
+  const files = ["B01", "B02", "B03"].map((well) => join(own, `${well}-well.fcs`));
+  files.forEach((path, index) => writeSyntheticFcs(path, 3000, 171 + index));
+  await engine(page, "workspace.create", { path: join(own, "Positive test.flowgo") });
+  await engine(page, "samples.add", { paths: files });
+  await engine(page, "platemap.apply", { text: "Well\tCells\tStain\nB1\tHeLa\tIgG\nB2\tHeLa\tHER2\nB3\tK562\tHER2\n" });
+  await engine(page, "tables.create", {
+    name: "Results",
+    columns: [
+      { kind: "statistic", path: [], stat: "median", parameter: "B530-A" },
+      { kind: "statistic", path: [], stat: "count" },
+    ],
+    conditions: { by: ["Cells", "Stain"], compare: { column: "Stain", control: "IgG" } },
+  });
+  await page.goto("/");
+  await expect(page.getByText("B01-well.fcs").first()).toBeVisible();
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Tables…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Tables" });
+  const preview = dialog.getByRole("table", { name: "Preview" });
+
+  // Only a percentile from 50 to below 100 can be asked for.
+  const add = dialog.getByRole("button", { name: "Add percent positive" });
+  await dialog.getByLabel("Percentile of the control").fill("100");
+  await expect(add).toBeDisabled();
+  await dialog.getByLabel("Percentile of the control").fill("99");
+  await add.click();
+  // The well without a control is told of, and the column stands after the median.
+  await expect(page.getByText("Gated the positive cells of 2 samples.")).toBeVisible();
+  const headers = preview.getByRole("columnheader");
+  await expect(headers.filter({ hasText: "CD3 FITC+ | Freq. of Parent" })).toHaveCount(4);
+  await expect(headers.nth(3)).toContainText("Median");
+  await expect(headers.nth(7)).toContainText("CD3 FITC+");
+
+  // The gate is an ordinary one of the sample, and says why it is there.
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await page.getByText("B02-well.fcs").first().click();
+  const gate = page.getByText("CD3 FITC+").first();
+  await expect(gate).toBeVisible();
+  await gate.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Why the gate is here" }).click();
+  await expect(page.getByRole("dialog", { name: "The math" }).getByText("99th percentile of the control (HeLa · IgG)").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // One undo takes the gates and the column back.
+  await engine(page, "history.undo");
+  await page.reload();
+  await expect(page.getByText("CD3 FITC+")).toHaveCount(0);
+});

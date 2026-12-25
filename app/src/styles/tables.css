@@ -147,6 +147,10 @@
   max-width: 240px;
 }
 
+.tables-condition-line input[type="number"] {
+  width: 90px;
+}
+
 .tables-ticks {
   display: flex;
   flex-wrap: wrap;

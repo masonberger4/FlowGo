@@ -37,6 +37,7 @@
 //! | `gates.auto.preview` | [`AutoPreviewArgs`](crate::auto::AutoPreviewArgs) | [`AutoPreview`](crate::auto::AutoPreview) |
 //! | `gates.auto.beads` | [`AutoBeadsArgs`](crate::auto_beads::AutoBeadsArgs) | [`AutoBeadsReport`](crate::auto_beads::AutoBeadsReport) |
 //! | `gates.auto.plate` | [`AutoPlateArgs`](crate::auto::AutoPlateArgs) | [`AutoPlateReport`](crate::auto::AutoPlateReport) |
+//! | `gates.auto.positive` | [`PositiveArgs`](crate::positive::PositiveArgs) | [`PositiveReport`](crate::positive::PositiveReport): the share of positive cells against a control |
 //! | `gates.doubtful` | [`DoubtfulArgs`](crate::doubtful::DoubtfulArgs) | list of [`DoubtfulGate`](crate::doubtful::DoubtfulGate): the automatic gates worth a look, with `effects` those that change the results most first |
 //! | `groups.list` | | list of [`GroupRow`](crate::groups::GroupRow) |
 //! | `keywords.list` | `sample` | [`SampleKeywords`](crate::keywords::SampleKeywords) |
@@ -276,6 +277,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "gates.copy" => json(session.copy_gates(args(arguments)?)?),
         "gates.auto.preview" => json(session.auto_preview(&args(arguments)?)?),
         "gates.auto.beads" => json(session.auto_beads(&args(arguments)?)?),
+        "gates.auto.positive" => json(session.auto_positive(&args(arguments)?)?),
         "gates.auto.plate" => json(session.auto_plate(args(arguments)?)?),
         "gates.doubtful" => json(session.doubtful_gates(&args(arguments)?)?),
         "groups.list" => json(session.groups()?),

@@ -90,6 +90,7 @@ pub mod plate_picture;
 pub mod platemap;
 pub mod platemap_read;
 pub mod plot;
+pub mod positive;
 pub mod proliferation;
 pub mod qfacs;
 pub mod sample;

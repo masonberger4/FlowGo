@@ -22,6 +22,7 @@ pub mod layouts;
 pub mod mcp;
 pub mod platemap;
 pub mod plates;
+pub mod positive;
 pub mod qfacs;
 pub mod server;
 pub mod skills;
