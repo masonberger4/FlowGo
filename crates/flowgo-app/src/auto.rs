@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Sampled, execute};
 use crate::auto_record::{AddAuto, AutoRecord};
+use crate::comp::is_raw_spectral;
 use crate::error::AppError;
 use crate::gating::{GateReport, GateSpec};
 use crate::live_lines::{CellLines, LiveLines};
@@ -583,6 +584,11 @@ impl Session {
                 }
                 Err(other) => return Err(other.into()),
             };
+            if let Some(live) = first_live
+                && is_raw_spectral(&group[0].sample, positions[live].0)
+            {
+                lines.on_raw_detector(&named[live].1);
+            }
             // The first live gate on a dye against a side scatter is placed
             // again where some cells are too bright to unmix.
             let live = named.iter().position(|(_, _, y, (method, _))| {

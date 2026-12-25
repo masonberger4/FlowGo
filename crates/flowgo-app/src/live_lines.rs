@@ -108,7 +108,8 @@ pub struct LiveLines {
     pub unnamed: usize,
     /// What there is to say of whole cell lines, each in a sentence or two:
     /// that nearly all of their cells took up the dye, or that nothing shows
-    /// whether they did. Their samples are not marked for it.
+    /// whether they did. Their samples are not marked for it. Also the advice
+    /// to unmix first.
     pub notes: Vec<String>,
     /// Samples outside those gated that said where the line goes.
     pub elsewhere: Option<Elsewhere>,
@@ -178,6 +179,8 @@ pub(crate) struct CellLines {
     of: BTreeMap<u64, usize>,
     /// What the gates of each value keep, and whether the line was its own.
     seen: BTreeMap<usize, (Vec<f64>, bool)>,
+    /// Whether unmixing has been advised.
+    advised: bool,
 }
 
 /// The labels of a sample by the name of their column in lower case.
@@ -398,6 +401,19 @@ impl CellLines {
             self.found.notes.push(note);
         }
         said
+    }
+
+    /// Says once that live gates on `detector`, one of an instrument whose
+    /// files are still to be unmixed, part several cell lines less well.
+    pub(crate) fn on_raw_detector(&mut self, detector: &str) {
+        if self.values.len() < 2 || self.advised {
+            return;
+        }
+        self.advised = true;
+        self.found.notes.push(format!(
+            "The live gate is on {detector}, a detector that has not been unmixed. Cell lines differ in the light of their own that adds to it, so with {} of them live and dead cells are usually told apart better on the unmixed dye. If you can, unmix these samples and gate them again.",
+            self.values.len()
+        ));
     }
 
     /// Takes note of samples outside those gated that placed the line.

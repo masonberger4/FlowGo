@@ -4,6 +4,7 @@ Engine: `auto_gate_kinds` in crates/flowgo-gate/src/auto.rs, `Common::of_kind` i
 
 - Why: the live cells of one line can hold more dye than the dead ones of another. With one gap for the plate, wells without a clear gap of their own borrow a line that is wrong for all of their cells.
 - Which cells a well holds comes from the plate map (app-plate-map.md). A column called Cell line or the like is found by its name (`NAMES`); any other has to be chosen. Without a map there is one line for all, and the box and the assistant ask for one. The gates do not follow a later change of the map.
+- On a detector that has not been unmixed (a file with 32 detectors or more), a note in `live_lines.notes` advises once to unmix first when the map names two lines or more (`on_raw_detector`). It is advice: on many plates the raw gates are good.
 - The live gate uses it, and the single cells gate for wells with few events (single-cells-gate.md). Cells are fitted as before (auto-gating.md).
 
 ## When a cell line gets a line of its own

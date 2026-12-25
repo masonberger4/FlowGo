@@ -46,8 +46,11 @@ const EVENTS: usize = 20;
 /// The most cells taken from a plate to learn from.
 const KNOWN_CELLS: usize = 80_000;
 const OFF_CELLS: usize = 40_000;
-/// How much worse an earlier reading may do and still be used again.
+/// How much worse an earlier reading may do on the cells on scale and still
+/// be used again, and the share of the cells off scale it must tell as the
+/// new one does.
 const AS_GOOD: f64 = 0.01;
+const TOLD_ALIKE: f64 = 0.95;
 /// The value of a cell whose dye cannot be read: above every live gate.
 const UNREADABLE: &str = "1000000000";
 
@@ -275,7 +278,8 @@ impl Session {
                 continue;
             };
             let reading = own_light::read(&shared.matrix, shared.dye, &off, &off_marks, &known, line);
-            let record = self.corrected_dye(shared, base, reading, &known, line, &label, &placed.new)?;
+            let record =
+                self.corrected_dye(shared, base, reading, (&known, &off), line, &label, &placed.new)?;
             let Some((record, is_new)) = record else { continue };
             if let Some(corrects) = &record.corrects {
                 let detectors = |named: &[(String, f64)]| -> Vec<String> {
@@ -593,7 +597,7 @@ impl Session {
         shared: &Sharing,
         mut corrects: Corrects,
         reading: Option<Reading>,
-        known: &KnownCells,
+        (known, off): (&KnownCells, &Cells),
         line: f64,
         label: &str,
         new: &[DerivedRecord],
@@ -629,6 +633,7 @@ impl Session {
                         && agrees
                             .zip(reading.agreement)
                             .is_some_and(|(a, b)| a >= b - AS_GOOD)
+                        && earlier.same_side(reading, &shared.matrix, off, line) >= TOLD_ALIKE
                 }
                 _ => false,
             };

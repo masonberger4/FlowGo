@@ -48,6 +48,14 @@ const LEAST_AGREEMENT: f64 = 0.8;
 const LIVE_LIGHT: f64 = 0.995;
 /// Places tried for the line.
 const PLACES: usize = 300;
+/// Cells with more light per size than this share of them are left out of the
+/// fit of the weights: with next to no scatter, a few of them would decide it.
+const FITTED: f64 = 0.99;
+/// How strongly the weights are held back, as a share of the detectors' mean
+/// square. Detectors of one dye look much alike, and without it the fit sets
+/// large weights of opposite sign against each other, other ones with other
+/// cells.
+const HELD_BACK: f64 = 0.003;
 
 /// Cells as rows of detector values, with the size each is measured by.
 #[derive(Clone, Debug, Default)]
@@ -262,31 +270,15 @@ pub fn read(
         return by_live_light(matrix, dye, &own, known, &cells, line);
     }
 
-    // Least squares on dye and light per size: every cell counts the same,
-    // whatever its size.
-    let n = own.len();
-    let (mut squares, mut products) = (vec![0.0; n * n], vec![0.0; n]);
     let light = |cell: usize| {
         let row = known.cells.row(count, cell);
         own.iter()
             .map(|&d| row[d] / known.cells.size[cell])
             .collect::<Vec<f64>>()
     };
-    for &cell in &cells {
-        let values = light(cell);
-        let dye = known.dye[cell] / known.cells.size[cell];
-        for (i, a) in values.iter().enumerate() {
-            products[i] += a * dye;
-            for (j, b) in values.iter().enumerate() {
-                squares[i * n + j] += a * b;
-            }
-        }
-    }
-    let inverse = invert(n, &squares)?;
-    let weights: Vec<f64> = inverse
-        .chunks(n)
-        .map(|row| row.iter().zip(&products).map(|(a, b)| a * b).sum())
-        .collect();
+    let weights = steady_weights(own.len(), &cells, light, |cell| {
+        known.dye[cell] / known.cells.size[cell]
+    })?;
 
     // The place of the line among these readings.
     let mut sides = [Vec::new(), Vec::new()];
@@ -315,6 +307,65 @@ pub fn read(
         per_size: line - place,
         agreement: Some(agreement),
     })
+}
+
+/// What each of `n` detectors counts, so that the sum of a cell's light per
+/// size comes close to its dye per size. Least squares, where every cell
+/// counts the same whatever its size, made so that other cells of the same
+/// plate give about the same weights: without the cells that hold the most
+/// light per size, and with large weights held back.
+fn steady_weights(
+    n: usize,
+    cells: &[usize],
+    light: impl Fn(usize) -> Vec<f64>,
+    dye: impl Fn(usize) -> f64,
+) -> Option<Vec<f64>> {
+    let square = |values: &[f64]| values.iter().map(|value| value * value).sum::<f64>();
+    let mut lit: Vec<f64> = cells.iter().map(|&cell| square(&light(cell))).collect();
+    let most = at_share(&mut lit, FITTED);
+    let (mut squares, mut products, mut fitted) = (vec![0.0; n * n], vec![0.0; n], 0.0);
+    let mut sums = vec![0.0; n];
+    for &cell in cells {
+        let values = light(cell);
+        if square(&values) > most {
+            continue;
+        }
+        let dye = dye(cell);
+        fitted += 1.0;
+        for (i, a) in values.iter().enumerate() {
+            sums[i] += a;
+            products[i] += a * dye;
+            for (j, b) in values.iter().enumerate() {
+                squares[i * n + j] += a * b;
+            }
+        }
+    }
+    // Each detector in units of its own spread, so that all are held back
+    // alike.
+    let spread: Vec<f64> = (0..n)
+        .map(|i| (squares[i * n + i] / fitted - (sums[i] / fitted).powi(2)).sqrt())
+        .collect();
+    if !spread.iter().all(|spread| *spread > 0.0) {
+        return None;
+    }
+    for i in 0..n {
+        products[i] /= spread[i];
+        for j in 0..n {
+            squares[i * n + j] /= spread[i] * spread[j];
+        }
+    }
+    let held = HELD_BACK * (0..n).map(|i| squares[i * n + i]).sum::<f64>() / n as f64;
+    for i in 0..n {
+        squares[i * n + i] += held;
+    }
+    let inverse = invert(n, &squares)?;
+    Some(
+        inverse
+            .chunks(n)
+            .zip(&spread)
+            .map(|(row, spread)| row.iter().zip(&products).map(|(a, b)| a * b).sum::<f64>() / spread)
+            .collect(),
+    )
 }
 
 /// The reading of a plate without dead cells: the dye's best detector alone,
@@ -362,6 +413,21 @@ impl Reading {
             .iter()
             .all(|side| side[0] >= FEW)
             .then(|| (share(sides[0]) + share(sides[1])) / 2.0)
+    }
+
+    /// The share of `cells` that this reading and `other` put on the same
+    /// side of `line`. Two readings can part the cells on scale equally well
+    /// and still tell many of those off scale differently.
+    pub fn same_side(&self, other: &Reading, matrix: &SpilloverMatrix, cells: &Cells, line: f64) -> f64 {
+        let count = matrix.detectors().len();
+        let (mut all, mut same) = (0_usize, 0_usize);
+        for cell in (0..cells.size.len()).filter(|&cell| cells.usable(cell)) {
+            let size = cells.size[cell];
+            let below = |reading: &Reading| reading.of(cells.row(count, cell), size) <= line * size;
+            all += 1;
+            same += usize::from(below(self) == below(other));
+        }
+        same as f64 / all.max(1) as f64
     }
 
     /// The reading of one cell from its light in every detector of the
@@ -446,6 +512,55 @@ mod tests {
             let value = reading.of(off.row(4, at), 100.0);
             assert_eq!(value <= line * 100.0 + 1e-6, at % 2 == 0, "cell {at}: {value}");
         }
+    }
+
+    /// Cells on scale whose dye detectors look alike, a few of them with next
+    /// to no scatter and light that has nothing to do with their dye.
+    fn known_with_outliers(from: usize) -> KnownCells {
+        let mut known = known(true);
+        for at in 0..3 {
+            let odd = (at + from) * 7 % 5;
+            known
+                .cells
+                .light
+                .extend([40.0 + 30.0 * odd as f64, 90.0 - 15.0 * odd as f64, 50.0, 10.0]);
+            known.cells.size.push(0.02);
+            known.dye.push(if odd % 2 == 0 { 5.0 } else { 60.0 });
+            known.live.push(odd % 2 == 0);
+        }
+        known
+    }
+
+    #[test]
+    fn a_few_cells_with_next_to_no_scatter_do_not_decide_the_reading() {
+        let (off, marks) = off();
+        let matrix = matrix([0.03, 0.05, 0.4, 1.0]);
+        let reading = |known: &KnownCells| read(&matrix, 1, &off, &marks, known, 0.5).unwrap();
+        let plain = reading(&known(true));
+        for from in 0..5 {
+            let with = reading(&known_with_outliers(from));
+            for ((_, a), (_, b)) in plain.weights.iter().zip(&with.weights) {
+                assert!(
+                    (a - b).abs() < 0.05,
+                    "{:?} against {:?}",
+                    plain.weights,
+                    with.weights
+                );
+            }
+            assert!(plain.same_side(&with, &matrix, &off, 0.5) > 0.99);
+        }
+    }
+
+    #[test]
+    fn readings_that_tell_cells_off_scale_differently_are_told_apart() {
+        let (off, marks) = off();
+        let matrix = matrix(STAIN);
+        let reading = read(&matrix, 1, &off, &marks, &known(true), 0.5).unwrap();
+        assert_eq!(reading.same_side(&reading, &matrix, &off, 0.5), 1.0);
+        let mut other = reading.clone();
+        // Half of the cells are dead, and this one takes them all for live.
+        other.per_size -= 100.0;
+        assert_eq!(reading.same_side(&other, &matrix, &off, 0.5), 0.5);
     }
 
     #[test]

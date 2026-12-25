@@ -15,10 +15,11 @@ flowgo-comp src/own_light.rs (the reading), flowgo-app src/off_scale.rs (the liv
 - `gates.auto.plate` looks for such cells in the live gate's parent. From 1% and 20 cells of a sample on, it places the live gates of all samples with that matrix on a derived parameter "…, off-scale cells corrected": the unmixed dye, and off scale a weighted sum of the dye's own detectors plus a share of the scatter. Unmixed values and matrix stay as they are.
 - `own_light::read` finds those detectors in the off-scale cells (their light must not grow with the stain) and learns the weights from cells on scale, whose state is known. The values are for telling live from dead, not an amount of dye to report.
 - Where no detector is left, the cells get the value 1e9: they are left out, counted, and the person is told.
-- An earlier corrected dye is used again when it does as well for the new plate, so plates do not each add one.
-- On the made-up cells it kept 1 to 15% of the dead and 64 to 100% of the live ones. The live ones lost are mostly the very brightest. Cells on scale changed side in up to 1.5%, on the plates where off-scale cells had moved the line before.
+- An earlier corrected dye is used again when it parts the cells on scale as well and puts 95% of the off-scale cells on the same side (`same_side`), so plates do not each add one. Agreement on scale alone is no proof: readings that kept 14 and 25% of the off-scale cells agreed on scale to 0.4 points.
+- On the made-up cells it keeps 1 to 17% of the dead and 73 to 99% of the live ones. The live ones lost are mostly the very brightest. Cells on scale changed side in up to 1.5%, on the plates where off-scale cells had moved the line before.
 
 ## Limits
+- Very bright cells on scale are still read from the unmixed dye, and dead ones can be kept: bright-cells-dye.md.
 - The constants in own_light.rs were set on these same eight plates and one bright stain.
 - Spectral matrices only: a square one leaves a dye no detectors of its own. Not tried on another instrument.
 - If the stain reaches no detector on scale, how much each cell holds cannot be judged, and the dye counts as not readable.
