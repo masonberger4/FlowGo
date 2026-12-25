@@ -253,8 +253,10 @@ export class Store {
       return findPath(tree.populations, pathOf(before.populations, id));
     };
     this.set({ tree, view: keep(view), picked: keep(picked) });
-    if (this.opening?.sample === tree.sample) this.showGate(this.opening.population);
-    else this.opening = null;
+    const { opening } = this;
+    if (opening?.sample === tree.sample) this.showGate(opening.population);
+    // The parameters may come after the tree or before it. The plot turns to the gate once both are here.
+    if (opening?.sample !== tree.sample || this.parameters?.sample === tree.sample) this.opening = null;
   }
 
   private async reload(): Promise<void> {
@@ -657,9 +659,10 @@ export class Store {
   plotted(sample: number, rows: readonly { index: number; name: string }[]): void {
     this.parameters = { sample, rows };
     const { opening } = this;
+    if (opening === null || this.current() === null) return;
     this.opening = null;
     // Another population may have been picked since.
-    if (opening?.sample === sample && this.state.picked === opening.population) this.showGate(opening.population);
+    if (opening.sample === sample && this.state.picked === opening.population) this.showGate(opening.population);
   }
 
   /**
