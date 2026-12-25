@@ -221,3 +221,44 @@ test("lists the samples worth a look, those whose gate changes the results most 
   await expect(list.getByRole("option")).toHaveCount(3);
   await expect(bar).toHaveCount(0);
 });
+
+test("fits the live gate within each cell line of the plate map", async ({ page }) => {
+  const box = page.getByRole("form", { name: "Auto gate plate" });
+  const open = async () => {
+    await page.getByRole("button", { name: "Auto gate plate" }).click();
+    await box.getByRole("checkbox", { name: "Live", exact: true }).check();
+    await box.getByLabel("Live X parameter").selectOption("3");
+    await box.getByLabel("Live Y parameter").selectOption("1");
+  };
+
+  // Nothing says what the wells hold: the box asks, and leads to the plate map.
+  await open();
+  await expect(box).toContainText("say first which well holds which");
+  await box.getByRole("button", { name: "Plate map…" }).click();
+  await expect(box).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: /plate map/i })).toBeVisible();
+  const text = "File name\tCell line\tDonor\nWell A1.fcs\tLine A\t1\nWell A2.fcs\tLine A\t2\nWell A3.fcs\tLine B\t2\n";
+  await engine(page.request, "platemap.apply", { text });
+  await page.reload();
+  await page.getByRole("option", { name: /Well A1/ }).click();
+  await expect(painted(page)).toHaveAttribute("data-painted", /\|/);
+
+  // The column is found by its name, and the person can take another or none.
+  await open();
+  const lines = box.getByLabel("Live line");
+  await expect(lines).toHaveValue("Cell line");
+  await expect(lines.getByRole("option")).toHaveText(["The same for all", "By Cell line (2)", "By Donor (2)"]);
+  if (process.env.FLOWGO_SHOTS) await box.screenshot({ path: join(process.env.FLOWGO_SHOTS, "auto-plate.png") });
+  await box.getByRole("button", { name: "Auto gate 3 samples" }).click();
+  await expect(page.getByText(/Auto gated 3 samples\./)).toBeVisible();
+  await page.getByRole("button", { name: "Details" }).click();
+  await expect(page.getByText(/The live gate has a line of its own for \d of 2 cell lines \(Cell line\)\./)).toBeVisible();
+  await page.getByRole("button", { name: "Undo" }).click();
+
+  await open();
+  await lines.selectOption("The same for all");
+  await expect(box).toContainText("One line can be far off for some.");
+  const asked = page.waitForRequest((request) => request.url().endsWith("/api/call") && (request.postData() ?? "").includes("gates.auto.plate"));
+  await box.getByRole("button", { name: "Auto gate 3 samples" }).click();
+  expect((await asked).postDataJSON().args.cell_lines).toBe("");
+});

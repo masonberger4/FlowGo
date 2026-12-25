@@ -88,11 +88,25 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
     }
     let samples: Vec<u64> = rows.iter().map(|row| row.id).collect();
     arguments.insert("samples".to_owned(), json!(samples));
+    if let Some(column) = arguments.remove("cell_line_column") {
+        arguments.insert("cell_lines".to_owned(), column);
+    }
     let report = session.auto_plate(serde_json::from_value(Value::Object(arguments))?)?;
     if report.off_scale.iter().any(|off| off.read_on.is_empty()) {
         notes.push("Some cells are too bright for the instrument, and no detector shows their viability dye alone. The Live gate leaves them out: tell the person, because they may be the brightest live cells.");
     } else if !report.off_scale.is_empty() {
         notes.push("Some cells are too bright for the instrument, and unmixing gets their viability dye wrong. The Live gate reads the dye of those cells on the detectors their stain hardly reaches. Their stain itself reads too low, so a median that falls among them is a lower limit.");
+    }
+    match &report.live_lines {
+        Some(lines) if lines.column.is_none() && !lines.asked => notes.push(if lines.columns.is_empty() {
+            "No plate map says which cells each well holds, so one line parts live from dead cells in all of them. That can be far off when the samples hold more than one cell line, because cell lines take up different amounts of the dye. Ask the person which wells hold which cell line. If there is more than one, undo, set them with apply_plate_map in a column named Cell line, and gate again."
+        } else {
+            "No column of the plate map is named as cell lines, so one line parts live from dead cells in all samples. If a column in live_lines says which cells a well holds, undo and gate again with it as cell_line_column."
+        }),
+        Some(lines) if lines.lines.iter().any(|line| !line.own && line.kept_percent < 50.0) => notes.push(
+            "In the cell lines of live_lines with own false and a low kept_percent most cells took up the dye. They count as dead and the gate leaves them out. Name these cell lines to the person: their numbers rest on the few cells that are left, and a dye that stained live cells would look the same.",
+        ),
+        _ => {}
     }
     let by_well = wells_tell_apart(&rows);
     // The marks in the gate records are the ones of this review, and name
@@ -128,6 +142,12 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
             "dye_read_on": off.read_on,
             "live_gate_is_on": off.parameter,
         })).collect::<Vec<Value>>(),
+        "live_lines": report.live_lines.as_ref().map(|lines| json!({
+            "by": lines.column,
+            "plate_map_columns": lines.columns,
+            "samples_without_value": lines.unnamed,
+            "lines": shortened(lines.lines.iter().map(|line| json!(line)).collect(), 4_000),
+        })),
         "skipped": {
             "count": report.skipped.len(),
             "samples": shortened(report.skipped.iter().map(|sample| json!(sample)).collect(), 6_000),

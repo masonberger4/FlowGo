@@ -142,7 +142,7 @@ mod work;
 
 pub use auto::{
     AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, Check, LiveLine, OWN_FIT_EVENTS, Placement, Pulse,
-    Side, Tightness, auto_gate, auto_gate_chain, auto_gate_each, auto_members,
+    Side, Tightness, auto_gate, auto_gate_chain, auto_gate_each, auto_gate_kinds, auto_members,
 };
 pub use axis::{AxisSettings, LinearSettings, WspTransform};
 pub use doublets::DoubletLimit;
