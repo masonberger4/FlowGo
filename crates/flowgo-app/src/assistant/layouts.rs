@@ -388,6 +388,23 @@ pub fn make(session: &Session, mut arguments: Map<String, Value>) -> Result<Valu
     }))
 }
 
+/// The path of a population that some of these samples have.
+pub(super) fn population_path(
+    session: &Session,
+    rows: &[SampleRow],
+    asked: &str,
+) -> Result<Vec<String>, AppError> {
+    for row in rows {
+        let mut known = paths(session, row.id)?.into_iter().map(|(_, path)| path);
+        if let Some(path) = known.find(|path| same_path(path, asked)) {
+            return Ok(path);
+        }
+    }
+    Err(AppError::not_found(format!(
+        "None of these samples has a population {asked}. plate_gates shows their populations: give the whole path, such as Cells/Single Cells."
+    )))
+}
+
 /// `overlay_conditions`: the overlays of a plate, by what its wells hold.
 pub fn overlay(session: &Session, mut arguments: Map<String, Value>) -> Result<Value, AppError> {
     let rows = picked(session, &mut arguments)?;
@@ -396,23 +413,7 @@ pub fn overlay(session: &Session, mut arguments: Map<String, Value>) -> Result<V
     let x_param = parameter(session, &rows, x)?;
     let path = match text_of(&arguments, "population") {
         None => Vec::new(),
-        Some(asked) => {
-            let mut found = None;
-            for row in &rows {
-                found = paths(session, row.id)?
-                    .into_iter()
-                    .map(|(_, path)| path)
-                    .find(|path| same_path(path, asked));
-                if found.is_some() {
-                    break;
-                }
-            }
-            found.ok_or_else(|| {
-                AppError::not_found(format!(
-                    "None of these samples has a population {asked}. plate_gates shows their populations: give the whole path, such as Cells/Single Cells."
-                ))
-            })?
-        }
+        Some(asked) => population_path(session, &rows, asked)?,
     };
     let plots = match arguments.get("plots_by") {
         None | Some(Value::Null) => Vec::new(),

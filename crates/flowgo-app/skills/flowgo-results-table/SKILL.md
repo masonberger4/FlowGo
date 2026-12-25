@@ -23,6 +23,15 @@ When the person wants replicates averaged, or stains set against a control, and 
 3. Read it with `preview_table` and pass on its `problems`: they say which conditions have no control, and where a ratio is left empty because the control is not above zero.
 4. The mean, SD and n are of wells. With `n` 1 there is no SD. A ratio does not say whether a difference is significant.
 
+## Percent positive
+
+When the person wants to know how many cells are positive, and a plate map says which wells are the control:
+
+1. Ask which value marks the control, unless you know it from the steps above.
+2. Call `gate_positive` with PICK, `control_column: "Stain"` and `control: "<value>"`, before `results_table`. `controls` works as above. Each sample gets a gate that begins at the 99th percentile of its control's cells.
+3. Pass on its `notes`: which controls are doubtful, and which samples got no gate. When they say that more samples would have a control without one of the columns, ask the person whether that is right, and call it again with `within: ["Cell line"]`, the columns that are left.
+4. Call `results_table`. The percentage stands after the median of its stain. Report both: the percentage does not say how bright the cells are, and against a control with a bright tail it reads too low.
+
 ## Other columns
 
 When the person wants columns that `results_table` does not make, call `create_table` with `columns` such as:

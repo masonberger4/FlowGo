@@ -43,6 +43,27 @@ export interface TableRow extends TableRecord {
   headers: string[];
 }
 
+/** The reply of `gates.auto.positive`, as far as it is shown. */
+export interface PositiveReport {
+  done: boolean;
+  state: WorkspaceState;
+  gated: number;
+  added: number;
+  moved: number;
+  columns: number;
+  notes: string[];
+}
+
+/** What percent positive did, in words. */
+export function positiveOutcome(report: PositiveReport): { text: string; notes: string[] } {
+  const { gated, added, moved, notes } = report;
+  if (gated === 0) return { text: "No sample got a gate for its positive cells.", notes };
+  const samples = gated === 1 ? "1 sample" : `${gated.toLocaleString("en-US")} samples`;
+  if (!report.done) return { text: `The gates for positive cells of ${samples} are where they belong already.`, notes };
+  const what = added > 0 || moved === 0 ? "Gated the" : "Moved the gates for";
+  return { text: `${what} positive cells of ${samples}. The table shows their percentage beside each stain.`, notes };
+}
+
 interface TableReport {
   done: boolean;
   label: string | null;
@@ -326,6 +347,21 @@ export class TablesStore {
   /** Puts the samples together into conditions, or gives each its own row again. */
   setConditions = (conditions: Conditions | undefined, label: string): Promise<void> =>
     this.change(label, ({ conditions: _old, ...table }) => (conditions === undefined ? table : { ...table, conditions }));
+
+  /**
+   * Places a gate on every stain of the table that begins at a percentile of
+   * the control's cells, and shows its share beside the stain: percent
+   * positive. One step of undo.
+   */
+  async addPositive(percentile: number): Promise<void> {
+    const table = this.current();
+    if (!table) return;
+    const report = await this.main.command<PositiveReport>("gates.auto.positive", { table: table.id, group: this.state.group, percentile });
+    if (report === null) return;
+    const { text, notes } = positiveOutcome(report);
+    this.main.toast("info", text, notes);
+    await this.load();
+  }
 
   setMath = (math: boolean): void => this.set({ math });
 

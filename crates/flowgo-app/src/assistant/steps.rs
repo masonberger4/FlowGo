@@ -15,6 +15,7 @@ use crate::comp::MatrixArgs;
 use crate::conditions::{self, Conditions};
 use crate::doubtful::{DoubtfulArgs, FEW_EVENTS, GateEffect, glow, labelled_detector};
 use crate::platemap::label_names;
+use crate::positive::positive_name;
 use crate::tables::{ColumnRecord, ColumnSpec, CreateTable, TablePreview};
 use crate::{AppError, SampleRow, Session};
 
@@ -173,14 +174,14 @@ pub(super) fn paths(session: &Session, sample: u64) -> Result<Vec<(u64, Vec<Stri
 }
 
 /// Whether nothing in `all` lies inside `path`.
-fn innermost(path: &[String], all: &[Vec<String>]) -> bool {
+pub(super) fn innermost(path: &[String], all: &[Vec<String>]) -> bool {
     !all.iter()
         .any(|other| other.len() > path.len() && other.starts_with(path))
 }
 
 /// The conditions `results_table` is asked to put the samples into. A name
 /// or a control that no sample holds is refused, with those there are.
-fn conditions(
+pub(super) fn conditions(
     rows: &[SampleRow],
     arguments: &mut Map<String, Value>,
 ) -> Result<Option<Conditions>, AppError> {
@@ -273,6 +274,9 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
     let conditions = conditions(&rows, &mut arguments)?;
 
     let mut populations: Vec<Vec<String>> = Vec::new();
+    // Those that hold the cells brighter than a control: their share goes
+    // beside the stain, and the stain is read in the population above.
+    let mut positive: Vec<Vec<String>> = Vec::new();
     let mut ungated = 0;
     // The parameters with a stain's result, by short name.
     let mut stains: Vec<(String, Option<String>)> = Vec::new();
@@ -281,9 +285,15 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
     for row in &rows {
         let found = paths(session, row.id)?;
         ungated += usize::from(found.is_empty());
-        for (_, path) in found {
-            if !populations.contains(&path) {
-                populations.push(path);
+        let above_control = session.positive_gates(&session.sampled(row.id)?)?;
+        for (id, path) in found {
+            let list = if above_control.contains(&id) {
+                &mut positive
+            } else {
+                &mut populations
+            };
+            if !list.contains(&path) {
+                list.push(path);
             }
         }
         for parameter in session.parameter_rows(row.id)? {
@@ -329,6 +339,7 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
         rename: None,
         hidden: false,
     };
+    let positive_shown: Vec<String> = positive.iter().map(|path| path.join("/")).collect();
     let held = label_names(rows.iter().flat_map(|row| row.labels.keys()));
     let mut columns: Vec<ColumnRecord> = held
         .iter()
@@ -340,10 +351,17 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
         columns.push(column(path, "freq_parent", None));
     }
     for path in populations.iter().filter(|path| innermost(path, &populations)) {
-        for (parameter, _) in &stains {
+        for (parameter, label) in &stains {
             columns.push(column(path, &stat, Some(parameter)));
+            let gate = positive_name(label.as_deref().unwrap_or(parameter));
+            let (own, others): (Vec<_>, Vec<_>) = positive
+                .into_iter()
+                .partition(|other| other.split_last() == Some((&gate, path.as_slice())));
+            positive = others;
+            columns.extend(own.iter().map(|own| column(own, "freq_parent", None)));
         }
     }
+    columns.extend(positive.iter().map(|other| column(other, "freq_parent", None)));
     if columns.len() > MAX_COLUMNS {
         notes.push(format!(
             "The table would have {} columns; only the first {MAX_COLUMNS} were made. Use create_table to choose the ones that matter.",
@@ -365,6 +383,7 @@ pub fn results_table(session: &Session, mut arguments: Map<String, Value>) -> Re
         "plate_map": held,
         "one_row_per": conditions.as_ref().map_or_else(|| json!("sample"), |conditions| json!(conditions)),
         "populations": populations.iter().map(|path| path.join("/")).collect::<Vec<_>>(),
+        "percent_positive": positive_shown,
         "stat": stat,
         "stains": stains
             .iter()
@@ -678,6 +697,12 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
         }) {
             problems.push(json!({ "sample": row.id, "name": row.name, "problem": problem }));
         }
+        // Few positive cells are a result, not a doubt.
+        let positive = session.positive_gates(&session.sampled(row.id)?)?;
+        let known: Vec<_> = known
+            .into_iter()
+            .filter(|(id, _)| !positive.contains(id))
+            .collect();
         let all: Vec<Vec<String>> = known.iter().map(|(_, path)| path.clone()).collect();
         for (id, path) in known.iter().filter(|(_, path)| innermost(path, &all)) {
             let count = tree

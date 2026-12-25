@@ -29,6 +29,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `table-export.md`, `flowjo-table-export.md`: table export and FlowJo's format
 - `app-tables.md`, `app-tables-formulas.md`, `app-tables-tableau.md`: the table editor, formulas and Tableau
 - `app-conditions.md`: one table row per condition, against a control
+- `percent-positive.md`: percent positive beside the median, against the same control
 - `show-math.md`: the math behind a table cell, and the pattern for other numbers
 - `layout-engine.md`: drawing and exporting layouts
 - `layout-limits.md`: how large a layout can be, its speed, and the data a page keeps

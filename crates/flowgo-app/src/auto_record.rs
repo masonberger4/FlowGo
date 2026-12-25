@@ -2,8 +2,8 @@
 //! it, kept in the workspace with the gate.
 //!
 //! One object of kind [`AUTO_GATE_KIND`] goes with each gate that
-//! `gates.auto.plate` or `gates.auto.beads` places or the Auto gate tool draws, under the key of
-//! its population and in the same step of undo. It is never changed
+//! `gates.auto.plate`, `gates.auto.beads` or `gates.auto.positive` places or
+//! the Auto gate tool draws, under the key of its population and in the same step of undo. It is never changed
 //! afterwards. It holds the corners the gate was given, so whether the gate
 //! was moved since is seen by comparing, and no edit of gates has to know of
 //! it. A removed gate leaves its record behind: an undo brings the gate back
@@ -32,6 +32,9 @@ use crate::error::AppError;
 use crate::gate_copies::{CopyRecord, stored_copy};
 use crate::math::{Math, MathInput, Open, input, num, place};
 use crate::session::Session;
+
+/// How the input that is a positive gate's lower end is named.
+const BEGINS: &str = "where the gate begins";
 
 /// The kind of the record kept with an automatic gate.
 pub const AUTO_GATE_KIND: &str = "auto.gate";
@@ -79,6 +82,35 @@ pub(crate) enum AutoRule {
         /// Where it is highest.
         at: f64,
     },
+    /// Everything brighter than nearly all cells of a control.
+    Positive {
+        /// The stain, by its label.
+        stain: String,
+        /// The population the gate and the control's cells are in.
+        inside: String,
+        /// What the control's wells hold.
+        control: String,
+        /// The percentile of the control's cells where the gate begins.
+        percentile: f64,
+        /// The control's median.
+        median: f64,
+        /// How many cells it has.
+        events: u64,
+        wells: Vec<ControlWell>,
+        /// Why the control is worth a look, in words, when it is. Only the
+        /// gates of its own wells are marked with it.
+        #[serde(default)]
+        caution: Option<String>,
+    },
+}
+
+/// A sample whose cells were part of a control.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ControlWell {
+    pub(crate) sample: u64,
+    pub(crate) name: String,
+    /// The population its cells were taken from; none for all events.
+    pub(crate) population: Option<u64>,
 }
 
 /// From where on an event was taken for a doublet.
@@ -140,11 +172,15 @@ pub(crate) struct AutoRecord {
 }
 
 /// The corners of a gate that is a polygon, or the ends of one that is a
-/// range, and keeps what is inside.
+/// range, and keeps what is inside. A range without an upper end has its
+/// lower one twice.
 fn corners(gate: &Gate) -> Option<Cow<'_, [[f64; 2]]>> {
     match &gate.shape {
         Shape::Polygon { vertices, .. } if !gate.inverted => Some(Cow::Borrowed(vertices)),
-        Shape::Range { range, .. } if !gate.inverted => Some(Cow::Owned(vec![[range.min?, range.max?]])),
+        Shape::Range { range, .. } if !gate.inverted => {
+            let from = range.min?;
+            Some(Cow::Owned(vec![[from, range.max.unwrap_or(from)]]))
+        }
         _ => None,
     }
 }
@@ -281,6 +317,42 @@ impl AutoRecord {
         })
     }
 
+    /// The record of a gate on the cells brighter than a control, which
+    /// begins at `cut`. `marked` when the sample is part of the control.
+    pub(crate) fn positive(
+        rule: AutoRule,
+        x: &str,
+        cut: f64,
+        (parent_events, inside_events): (u64, u64),
+        marked: bool,
+    ) -> AutoRecord {
+        let (samples, caution) = match &rule {
+            AutoRule::Positive { wells, caution, .. } => (wells.len(), caution.clone()),
+            _ => (1, None),
+        };
+        AutoRecord {
+            rule,
+            x: x.to_owned(),
+            y: String::new(),
+            corners: vec![[cut, cut]],
+            fit: Some(Fit {
+                samples,
+                parent_events,
+                inside_events,
+                pooled: false,
+                clusters: 1,
+                placed: Placed::Outline,
+                review: caution.filter(|_| marked),
+            }),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        }
+    }
+
+    /// Whether the gate is one on the cells brighter than a control.
+    pub(crate) fn is_positive(&self) -> bool {
+        matches!(self.rule, AutoRule::Positive { .. })
+    }
+
     /// Whether the stored gate is still the one that was placed. A number
     /// read back from JSON can differ in its last digit.
     pub(crate) fn still(&self, stored: &StoredPopulation) -> bool {
@@ -347,6 +419,17 @@ impl AutoRecord {
             AutoRule::Peak { number, of, .. } => format!(
                 "The gate is on peak {number} of the {of} the beads make on {x}, counted from the dimmest. It ends where the density of events is lowest between this peak and the next"
             ),
+            AutoRule::Positive {
+                stain,
+                inside,
+                control,
+                percentile,
+                ..
+            } => format!(
+                "A cell is positive when its {stain} is above the {} percentile of the control ({control}) in {inside}, so {}% of the control's own cells are",
+                nth(*percentile),
+                num(((100.0 - percentile) * 1e6).round() / 1e6)
+            ),
         }
     }
 
@@ -407,10 +490,33 @@ impl AutoRecord {
                     inputs.push(input("The gate to", num(to)));
                 }
             }
+            AutoRule::Positive {
+                stain,
+                control,
+                percentile,
+                median,
+                events,
+                wells,
+                ..
+            } => {
+                inputs.push(input("Control", control.clone()));
+                inputs.push(input("Its samples", {
+                    let names: Vec<&str> = wells.iter().map(|well| well.name.as_str()).collect();
+                    names.join(", ")
+                }));
+                inputs.push(input("Its cells", events.to_string()));
+                inputs.push(input(format!("Its median of {stain}"), num(*median)));
+                if let [[from, _]] = self.corners[..] {
+                    let name = format!("Its {} percentile, {BEGINS}", nth(*percentile));
+                    inputs.push(input(name, num(from)));
+                }
+            }
         }
         if let Some(fit) = &self.fit {
-            inputs.push(input("Samples gated together", fit.samples.to_string()));
-            if !matches!(self.rule, AutoRule::Peak { .. }) {
+            if !self.is_positive() {
+                inputs.push(input("Samples gated together", fit.samples.to_string()));
+            }
+            if !matches!(self.rule, AutoRule::Peak { .. } | AutoRule::Positive { .. }) {
                 inputs.push(input("Clusters found", fit.clusters.to_string()));
             }
             inputs.push(input("Events it was placed in", fit.parent_events.to_string()));
@@ -430,6 +536,15 @@ impl AutoRecord {
             return (number == 1 || number == of).then(|| {
                 "There is no bead peak on its outer side, so there it reaches as far from the peak as it does on the inner side, counted on the plot's axis, or to a smaller peak that is nearer.".to_owned()
             });
+        }
+        if let AutoRule::Positive { wells, caution, .. } = &self.rule {
+            // Where the gate is marked with it, it is told already.
+            let caution = caution.iter().filter(|_| fit.review.is_none()).cloned();
+            let pooled = (wells.len() > 1).then(|| {
+                "The cells of the control's samples were put together as if they were one.".to_owned()
+            });
+            let said: Vec<String> = caution.chain(pooled).collect();
+            return (!said.is_empty()).then(|| said.join(" "));
         }
         let live = matches!(self.rule, AutoRule::Live { .. });
         if fit.pooled {
@@ -467,6 +582,18 @@ pub(crate) fn brief(value: f64) -> String {
     }
     let decimals = (3.0 - digits).max(0.0) as usize;
     num(format!("{value:.decimals$}").parse().unwrap_or(value))
+}
+
+/// A percentile in a sentence: 99th, 95th, 99.5th.
+fn nth(percentile: f64) -> String {
+    let ending = match percentile {
+        _ if percentile.fract() != 0.0 => "th",
+        51.0 | 61.0 | 71.0 | 81.0 | 91.0 => "st",
+        52.0 | 62.0 | 72.0 | 82.0 | 92.0 => "nd",
+        53.0 | 63.0 | 73.0 | 83.0 | 93.0 => "rd",
+        _ => "th",
+    };
+    format!("{}{ending}", num(percentile))
 }
 
 /// A share as a percentage, without the digits a product adds.
@@ -520,6 +647,21 @@ impl Command for AddAuto {
 /// Whether a population was made by an automatic gate.
 pub(crate) fn is_auto(file: &WorkspaceFile, tree: &str, id: PopulationId) -> Result<bool, AppError> {
     Ok(file.contains(AUTO_GATE_KIND, &population_key(tree, id))?)
+}
+
+/// Whether a population is a gate on the cells brighter than a control, or
+/// a copy of one. Results are read above such a gate, not in it.
+fn is_positive(file: &WorkspaceFile, tree: &str, id: PopulationId) -> Result<bool, AppError> {
+    let key = population_key(tree, id);
+    let key = match stored_copy(file, &key)? {
+        Some(copy) => copy.origin.auto,
+        None => Some(key),
+    };
+    let Some(key) = key else { return Ok(false) };
+    let bytes = file.get(AUTO_GATE_KIND, &key)?;
+    Ok(bytes
+        .and_then(|bytes| serde_json::from_slice::<AutoRecord>(&bytes).ok())
+        .is_some_and(|record| record.is_positive()))
 }
 
 /// The arguments of `math.gate`.
@@ -579,17 +721,53 @@ impl Session {
         Ok(marks)
     }
 
-    /// The populations of a sample that automatic gates made.
+    /// The populations of a sample that hold the cells brighter than a
+    /// control.
+    pub(crate) fn positive_gates(&self, sample: &Sampled) -> Result<BTreeSet<u64>, AppError> {
+        let guard = self.lock();
+        let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+        let mut found = BTreeSet::new();
+        for (id, _) in sample.def.iter().flat_map(|def| def.populations()) {
+            if is_positive(&open.file, &sample.key, id)? {
+                found.insert(id.0);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The populations of a sample that automatic gates made, but for those
+    /// that only ask how many cells are positive.
     pub(crate) fn automatic(&self, sample: &Sampled) -> Result<BTreeSet<PopulationId>, AppError> {
         let guard = self.lock();
         let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
         let mut found = BTreeSet::new();
         for (id, _) in sample.def.iter().flat_map(|def| def.populations()) {
-            if is_auto(&open.file, &sample.key, id)? {
+            if is_auto(&open.file, &sample.key, id)? && !is_positive(&open.file, &sample.key, id)? {
                 found.insert(id);
             }
         }
         Ok(found)
+    }
+
+    /// The math of the percentile a gate on positive cells begins at. Of
+    /// pooled samples there is none: no statistic of FlowGo's is of several.
+    fn percentile_of_control(&self, record: &AutoRecord) -> Option<Open> {
+        let AutoRule::Positive {
+            wells, percentile, ..
+        } = &record.rule
+        else {
+            return None;
+        };
+        let [well] = &wells[..] else { return None };
+        // The sample may be gone, or have another matrix now.
+        let position = self.sampled(well.sample).ok()?.position(&record.x)?;
+        Some(Open {
+            command: "math.stat",
+            args: json!({
+                "sample": well.sample, "population": well.population, "stat": "percentile",
+                "parameter": position, "percentile": percentile,
+            }),
+        })
     }
 
     /// Why a gate is where it is, when an automatic rule placed it or it is
@@ -660,6 +838,11 @@ impl Session {
         }
         if let Some(record) = &record {
             math.inputs.extend(record.inputs());
+            if let Some(open) = self.percentile_of_control(record)
+                && let Some(cut) = math.inputs.iter_mut().find(|input| input.name.ends_with(BEGINS))
+            {
+                cut.open = Some(open);
+            }
             if let Some(why) = record.fit.as_ref().and_then(|fit| fit.review.as_ref()) {
                 math.notes.push(if copy.is_some() {
                     format!("Marked as worth a look on the sample it was placed on: {why}")
@@ -796,7 +979,9 @@ impl AutoRecord {
                 "Two cells that pass the laser together have about twice the area of one and a longer pulse. An event is taken for a doublet when it has more than 1.5 times the usual area and its pulse is more than 1.3 times as long as the usual one and more than 2.5 standard deviations longer.".into(),
             );
         }
-        notes.push(if matches!(self.rule, AutoRule::Peak { .. }) {
+        notes.push(if self.is_positive() {
+            "A gate counts by the 256 steps of the plot's axis, so the step it begins in is inside and the control itself can keep a little more than its share. The gate does not follow later changes of the control: place the gates again after one.".into()
+        } else if matches!(self.rule, AutoRule::Peak { .. }) {
             "The ends lie on the plot's grid of 256 steps. Neighbouring peaks share no event.".into()
         } else if !matches!(self.rule, AutoRule::Live { .. }) {
             "The outline is drawn on the plot's grid of 256 steps and simplified to a few corners, so it follows the density closely, not exactly.".into()

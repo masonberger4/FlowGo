@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vitest";
 import type { PopulationRow, ScaleRow } from "../src/engine/types";
 import { controlFor, heldColumns, startConditions, startOverlays, toggleBy, toggleWithin, withinOf } from "../src/state/conditions";
-import { populationPaths, starterColumns, tableStat } from "../src/state/tables";
+import { populationPaths, positiveOutcome, type PositiveReport, starterColumns, tableStat } from "../src/state/tables";
 
 function row(id: number, name: string, parent: number | null): PopulationRow {
   return { id, name, parent, kind: "gate", gate: null, inverted: false, parameters: [], count: null } as unknown as PopulationRow;
 }
+
+describe("percent positive", () => {
+  const report = (patch: Partial<PositiveReport>): PositiveReport =>
+    ({ done: true, gated: 2, added: 2, moved: 0, columns: 1, notes: ["n"], ...patch }) as PositiveReport;
+
+  it("says what was done, and that nothing was", () => {
+    expect(positiveOutcome(report({})).text).toMatch(/^Gated the positive cells of 2 samples\./);
+    expect(positiveOutcome(report({ added: 0, moved: 1, gated: 1 })).text).toMatch(/^Moved the gates for positive cells of 1 sample\./);
+    expect(positiveOutcome(report({ done: false, added: 0, moved: 2 })).text).toBe("The gates for positive cells of 2 samples are where they belong already.");
+    expect(positiveOutcome(report({ done: false, gated: 0 }))).toEqual({ text: "No sample got a gate for its positive cells.", notes: ["n"] });
+  });
+});
 
 describe("table editor", () => {
   it("names each population by its path from the top of the tree", () => {
