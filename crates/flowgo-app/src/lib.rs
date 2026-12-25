@@ -69,6 +69,7 @@ pub mod keywords;
 pub mod kinetics;
 pub mod layout;
 pub mod legendplex;
+pub mod live_elsewhere;
 pub mod live_lines;
 pub mod lost_gates;
 pub mod map_controls;

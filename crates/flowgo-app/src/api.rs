@@ -39,6 +39,7 @@
 //! | `gates.auto.plate` | [`AutoPlateArgs`](crate::auto::AutoPlateArgs) | [`AutoPlateReport`](crate::auto::AutoPlateReport) |
 //! | `gates.auto.lines` | `samples` | [`LineColumns`](crate::live_lines::LineColumns): the plate-map columns that can tell cell lines apart for the live gate |
 //! | `gates.auto.positive` | [`PositiveArgs`](crate::positive::PositiveArgs) | [`PositiveReport`](crate::positive::PositiveReport): the share of positive cells against a control |
+//! | `gates.live.notes` | [`LiveNotesArgs`](crate::auto_record::LiveNotesArgs) | list of [`LiveNote`](crate::auto_record::LiveNote): what holds for the live gates of whole cell lines |
 //! | `gates.doubtful` | [`DoubtfulArgs`](crate::doubtful::DoubtfulArgs) | list of [`DoubtfulGate`](crate::doubtful::DoubtfulGate): the automatic gates worth a look, with `effects` those that change the results most first |
 //! | `groups.list` | | list of [`GroupRow`](crate::groups::GroupRow) |
 //! | `keywords.list` | `sample` | [`SampleKeywords`](crate::keywords::SampleKeywords) |
@@ -281,6 +282,7 @@ fn route(session: &Session, command: &str, arguments: Value) -> Result<Reply, Ap
         "gates.auto.positive" => json(session.auto_positive(&args(arguments)?)?),
         "gates.auto.plate" => json(session.auto_plate(args(arguments)?)?),
         "gates.auto.lines" => json(session.live_line_columns(&args(arguments)?)?),
+        "gates.live.notes" => json(session.live_notes(&args(arguments)?)?),
         "gates.doubtful" => json(session.doubtful_gates(&args(arguments)?)?),
         "groups.list" => json(session.groups()?),
         "groups.keywords" => json(session.group_keywords()?),

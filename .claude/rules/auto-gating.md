@@ -9,6 +9,7 @@ paths:
   - "crates/flowgo-app/src/auto.rs"
   - "crates/flowgo-app/src/auto_record.rs"
   - "crates/flowgo-app/src/live_lines.rs"
+  - "crates/flowgo-app/src/live_elsewhere.rs"
   - "crates/flowgo-app/src/off_scale.rs"
   - "crates/flowgo-gate/src/positive.rs"
   - "crates/flowgo-app/src/positive.rs"
@@ -37,6 +38,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `qfacs-bead-gates.md`: the gates on the peaks of a qFACS bead tube
 - `live-gate.md`: the live gate on a viability dye
 - `live-gate-cell-lines.md`: a live line for each cell line of the plate map
+- `live-gate-dyed-lines.md`: a cell line nearly all dyed, and samples whose cells all lie in one group
 - `live-gate-size.md`: what cell size adds to its marks
 - `app-groups.md`: sample groups
 - `app-sync-gates.md`: synchronized gates

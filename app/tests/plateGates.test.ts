@@ -97,13 +97,17 @@ describe("what a gated plate comes to", () => {
       columns: [],
       lines: [line("Line A", true, 90), line("Line B", false, 97), line("Line C", false, 2)],
       unnamed: 1,
+      notes: ["Nearly all cells of Line C took up the dye and count as dead."],
     };
     const { notes } = autoOutcome({ ...none, live_lines });
     expect(notes[0]).toBe("The live gate has a line of its own for 1 of 3 cell lines (Cell line).");
     expect(notes[1]).toMatch(/follow the whole plate: Line B\.$/);
-    expect(notes[2]).toMatch(/count as dead, .*: Line C\.$/);
+    expect(notes[2]).toBe("Nearly all cells of Line C took up the dye and count as dead.");
     expect(notes[3]).toBe("1 sample has no Cell line and follows the whole plate.");
-    expect(autoOutcome({ ...none, live_lines: { ...live_lines, column: null, lines: [], unnamed: 0 } }).notes).toEqual([]);
+    expect(autoOutcome({ ...none, live_lines: { ...live_lines, column: null, lines: [], unnamed: 0, notes: [] } }).notes).toEqual([]);
+    // Without a plate map a note may still hold for all the samples.
+    const note = "All cells of these samples lie in one group on the dye.";
+    expect(autoOutcome({ ...none, live_lines: { ...live_lines, column: null, lines: [], notes: [note] } }).notes).toEqual([note]);
   });
 
   it("says when live gates follow the other samples", () => {

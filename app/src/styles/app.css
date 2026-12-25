@@ -647,6 +647,26 @@ kbd {
   font-weight: 400;
 }
 
+.live-notes {
+  flex: none;
+  max-height: 40%;
+  overflow-y: auto;
+  margin: 0 10px 8px;
+  color: var(--text-soft);
+  font-size: 12px;
+  user-select: text;
+}
+
+.live-notes summary {
+  color: var(--warn);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.live-notes p {
+  margin: 6px 0 0;
+}
+
 .doubt-dot {
   flex: none;
   width: 6px;

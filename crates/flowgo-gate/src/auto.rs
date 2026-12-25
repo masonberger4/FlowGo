@@ -350,6 +350,10 @@ pub struct AutoStep {
     /// The forward and the side scatter area. With them a live gate that
     /// leaves out most cells can say whether those look dead.
     pub size: Option<(ParameterId, ParameterId)>,
+    /// For a live gate, the most dye per unit of scatter a live cell has in
+    /// other samples than those gated ([`LiveLine::usual`] of a gate fitted to
+    /// them). It is used when the samples gated show no gap of their own.
+    pub gap: Option<f64>,
 }
 
 impl AutoStep {
@@ -361,6 +365,7 @@ impl AutoStep {
             y,
             method,
             size: None,
+            gap: None,
         }
     }
 
@@ -447,6 +452,11 @@ pub enum Check {
     /// The sample's cells form one cluster close to where the other samples
     /// part live from dead, so it may be either.
     Between,
+    /// No sample shows live and dead cells apart, and the one group there is
+    /// lies away from zero. That is as true of cells that all took up the dye
+    /// as of live cells that glow by themselves, so the dye cannot tell which
+    /// they are. The gate keeps them.
+    OneGroup,
     /// The line of a live gate lies far from those of the other samples.
     Unlike,
     /// A live gate keeps less than half of the cells. The others took up the
@@ -986,7 +996,7 @@ impl<'a> Plot<'a> {
             large = (0..samples.len()).collect();
         }
         let (unit, histograms) = self.histograms(samples, parents, &large)?;
-        let common = Common::of(unit, &histograms);
+        let common = Common::of(unit, &histograms, self.step.gap);
         let cut = common.cut(&histograms).ok_or_else(no_cluster)?;
         self.live_outline(&counts, cut, common)
     }
@@ -1044,10 +1054,36 @@ impl<'a> Plot<'a> {
     /// Everything on the low side of a line of one amount of dye per scatter.
     fn live_outline(&self, counts: &[f64], cut: LiveCut, common: Common) -> Result<Fitted, GateError> {
         let (x0, x1, y0, y1) = occupied(counts)?;
+        // Where every cell is dyed, the gate is the empty part of the plot
+        // between no dye and the line.
+        let none = x0.min(i64::from(self.bin_x.event_bin(0.0)));
+        let outline = self
+            .live_corners(cut.ratio, (x0, x1, y0, y1))
+            .or_else(|| self.live_corners(cut.ratio, (none, x1, y0, y1)))
+            .ok_or_else(|| no_gate("no events fall on the side of the plot to keep"))?;
+        Ok(Fitted {
+            outline,
+            clusters: cut.clusters,
+            placement: cut.placement,
+            check: cut.check,
+            line: Some(LiveLine {
+                ratio: cut.ratio,
+                usual: common.gap(),
+                of_kind: false,
+                per_scatter: self.scatter,
+            }),
+            doublets: None,
+            anchor: Anchor::Live(common),
+        })
+    }
+
+    /// The corners of the low side of a line within these bins, or nothing
+    /// when the line leaves no room for it.
+    fn live_corners(&self, ratio: f64, (x0, x1, y0, y1): (i64, i64, i64, i64)) -> Option<Vec<(i64, i64)>> {
         // Where the line crosses each row, and the fewest rows that show its curve.
         let crossing = |row: i64| {
             let size = self.size(self.bin_y.bin_value(row as usize)).max(0.0);
-            i64::from(self.bin_x.event_bin(cut.ratio * size)).clamp(x0, x1)
+            i64::from(self.bin_x.event_bin(ratio * size)).clamp(x0, x1)
         };
         let mut rows = vec![y0, y1];
         while rows.len() < MAX_VERTICES {
@@ -1073,23 +1109,7 @@ impl<'a> Plot<'a> {
                 outline.push(vertex);
             }
         }
-        if outline.len() < 4 {
-            return Err(no_gate("no events fall on the side of the plot to keep"));
-        }
-        Ok(Fitted {
-            outline,
-            clusters: cut.clusters,
-            placement: cut.placement,
-            check: cut.check,
-            line: Some(LiveLine {
-                ratio: cut.ratio,
-                usual: common.gap(),
-                of_kind: false,
-                per_scatter: self.scatter,
-            }),
-            doublets: None,
-            anchor: Anchor::Live(common),
-        })
+        (outline.len() >= 4).then_some(outline)
     }
 
     /// Outlines the single cells of the samples, without their doublets.
@@ -2587,6 +2607,38 @@ mod tests {
         assert!(fits[7].inside_events < 30, "{:?}", fits[7]);
         assert_eq!(fits[8].check, Some(Check::MostlyDyed));
         assert!(fits[8].inside_events.abs_diff(600) < 20, "{:?}", fits[8]);
+    }
+
+    #[test]
+    fn one_group_away_from_zero_is_marked_until_other_samples_place_the_line() {
+        let mut random = Random(0x10E6);
+        let wells: Vec<[Vec<f64>; 2]> = (0..4).map(|_| dyed_well(&mut random, 0, 3_000)).collect();
+        for gates in each_of(&wells, &[AutoStep::live(0, 1)], &dye_axes()) {
+            let fit = gates[0].fit;
+            assert_eq!(
+                (fit.placement, fit.check),
+                (Placement::Spread, Some(Check::OneGroup))
+            );
+            assert!(fit.inside_events > 2_900, "{fit:?}");
+        }
+        let known = AutoStep {
+            gap: Some(0.012),
+            ..AutoStep::live(0, 1)
+        };
+        for gates in each_of(&wells, &[known], &dye_axes()) {
+            let fit = gates[0].fit;
+            assert_eq!(
+                (fit.placement, fit.check),
+                (Placement::Shared, Some(Check::MostlyDyed))
+            );
+            assert!(fit.inside_events < 30, "{fit:?}");
+            assert_eq!(fit.line.unwrap().usual, Some(0.012));
+        }
+        // Around zero there is no dye, and nothing to ask.
+        let wells: Vec<[Vec<f64>; 2]> = (0..4).map(|_| dyed_well(&mut random, 3_000, 0)).collect();
+        for gates in each_of(&wells, &[AutoStep::live(0, 1)], &dye_axes()) {
+            assert_eq!(gates[0].fit.check, None, "{:?}", gates[0].fit);
+        }
     }
 
     /// The live gates of wells that hold these kinds of cells.

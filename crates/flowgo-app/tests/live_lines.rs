@@ -30,13 +30,38 @@ impl Rng {
     }
 }
 
-/// Writes a little-endian FCS 3.1 file of `events` cells, 40% of them dead,
-/// with these amounts of dye on live and on dead ones.
-fn write_well(path: &Path, well: &str, seed: u64, events: usize, dye: [f64; 2]) {
+/// What a made-up well holds: its cells, the share of them that are dead, the
+/// amounts of dye on live and on dead ones, and the dye's detector voltage.
+#[derive(Clone, Copy)]
+struct Well {
+    events: usize,
+    dead: f64,
+    dye: [f64; 2],
+    volts: u32,
+}
+
+/// 4,000 cells with these amounts of dye, this share of them dead.
+fn cells(dead: f64, dye: [f64; 2]) -> Well {
+    Well {
+        events: 4_000,
+        dead,
+        dye,
+        volts: 400,
+    }
+}
+
+/// Writes a little-endian FCS 3.1 file of a well.
+fn write_well(path: &Path, well: &str, seed: u64, holds: Well) {
+    let Well {
+        events,
+        dead: share,
+        dye,
+        volts,
+    } = holds;
     let mut rng = Rng(seed);
     let mut data = Vec::with_capacity(events * NAMES.len() * 4);
     for _ in 0..events {
-        let dead = rng.unit() < 0.4;
+        let dead = rng.unit() < share;
         let size = 60_000.0 + 6_000.0 * rng.normal();
         let grain = 30_000.0 + 3_500.0 * rng.normal();
         let dye = dye[usize::from(dead)] * grain / 30_000.0 * (0.2 * rng.normal()).exp();
@@ -48,7 +73,7 @@ fn write_well(path: &Path, well: &str, seed: u64, events: usize, dye: [f64; 2]) 
         let mut text = format!(
             "|$BEGINANALYSIS|0|$ENDANALYSIS|0|$BEGINSTEXT|0|$ENDSTEXT|0|$BEGINDATA|{start:08}|$ENDDATA|{:08}|\
              $BYTEORD|1,2,3,4|$DATATYPE|F|$MODE|L|$NEXTDATA|0|$PAR|{}|$TOT|{events}|$CYT|Test cytometer|\
-             $PLATEID|P1|$WELLID|{well}|",
+             $PLATEID|P1|$WELLID|{well}|$P4V|{volts}|",
             start + data.len() - 1,
             NAMES.len(),
         );
@@ -85,23 +110,16 @@ fn call(session: &Session, command: &str, arguments: Value) -> Value {
     }
 }
 
-/// Row A holds a cell line that takes up much dye, row B one that takes up
-/// little: its dead cells hold less than the live ones of row A. The last
-/// well of row B has too few cells for a line of its own.
-fn plate(name: &str) -> (Session, PathBuf, Vec<u64>) {
+/// A workspace with these wells, five to a row.
+fn workspace(name: &str, wells: &[Well]) -> (Session, PathBuf, Vec<u64>) {
     let dir = std::env::temp_dir().join(format!("flowgo-lines-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let mut paths = Vec::new();
-    for at in 0..10u64 {
-        let (row, dye) = if at < 5 {
-            ('A', [3_000.0, 60_000.0])
-        } else {
-            ('B', [40.0, 1_000.0])
-        };
-        let well = format!("{row}{:02}", at % 5 + 1);
+    for (at, holds) in wells.iter().enumerate() {
+        let well = format!("{}{:02}", ['A', 'B', 'C'][at / 5], at % 5 + 1);
         let path = dir.join(format!("{well}.fcs"));
-        write_well(&path, &well, at + 1, if at == 9 { 400 } else { 4_000 }, dye);
+        write_well(&path, &well, at as u64 + 1, *holds);
         paths.push(path);
     }
     let s = Session::new(SessionConfig::under(dir.join("app")));
@@ -110,6 +128,16 @@ fn plate(name: &str) -> (Session, PathBuf, Vec<u64>) {
     let ids = added["added"].as_array().unwrap();
     let ids = ids.iter().map(|id| id.as_u64().unwrap()).collect();
     (s, dir, ids)
+}
+
+/// Row A holds a cell line that takes up much dye, row B one that takes up
+/// little: its dead cells hold less than the live ones of row A. The last
+/// well of row B has too few cells for a line of its own.
+fn plate(name: &str) -> (Session, PathBuf, Vec<u64>) {
+    let mut wells = [cells(0.4, [3_000.0, 60_000.0]); 10];
+    wells[5..].fill(cells(0.4, [40.0, 1_000.0]));
+    wells[9].events = 400;
+    workspace(name, &wells)
 }
 
 fn gate(s: &Session, ids: &[u64], cell_lines: Value) -> Value {
@@ -261,6 +289,149 @@ fn the_assistant_is_told_to_ask_for_the_cell_lines() {
     );
     assert_eq!(reply["live_lines"]["by"], "Donor");
     assert_eq!(reply["live_lines"]["lines"][0]["own"], true, "{reply}");
+    drop(s);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Cells without the dye, and dyed ones.
+const DYE: [f64; 2] = [150.0, 3_000.0];
+
+#[test]
+fn a_cell_line_nearly_all_dyed_is_said_once() {
+    let mut wells = [cells(0.3, DYE); 10];
+    wells[5..].fill(cells(0.96, DYE));
+    wells[9].dead = 0.995;
+    let (s, dir, ids) = workspace("dyed", &wells);
+    map(&s, "Cell line");
+    let report = gate(&s, &ids, Value::Null);
+    let notes = report["live_lines"]["notes"].as_array().unwrap().clone();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let note = notes[0].as_str().unwrap();
+    assert!(
+        note.starts_with(
+            "Nearly all cells of Line B took up the dye and count as dead. The live gate keeps 4%"
+        ),
+        "{note}"
+    );
+    // Only the well with next to no live cells is still marked by itself.
+    let review = report["review"].as_array().unwrap();
+    assert_eq!(review.len(), 1, "{review:?}");
+    assert_eq!(review[0]["sample"], ids[9]);
+    assert!(
+        review[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("too few for a median")
+    );
+
+    // The note stays with the gates.
+    let held = call(&s, "gates.live.notes", json!({}));
+    assert_eq!(held, json!([{ "note": note, "samples": ids[5..].to_vec() }]));
+    let here = call(&s, "gates.live.notes", json!({ "samples": ids[..5].to_vec() }));
+    assert_eq!(here, json!([]));
+    let why = call(
+        &s,
+        "math.gate",
+        json!({ "sample": ids[5], "population": live(&s, ids[5]).1 }),
+    );
+    assert!(
+        why["notes"].to_string().contains("Line B took up the dye"),
+        "{why}"
+    );
+    let outcome = call_tool(&s, "mcp", "check_plate", json!({ "samples": ids }));
+    let checked: Value = serde_json::from_str(&outcome.text).unwrap();
+    assert_eq!(checked["nothing_to_look_at"], false);
+    assert_eq!(
+        checked["live_gates_of_whole_cell_lines"],
+        json!([{ "note": note, "samples": 5 }])
+    );
+    call(&s, "history.undo", json!({}));
+    assert_eq!(call(&s, "gates.live.notes", json!({})), json!([]));
+    drop(s);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Whether the reply says that nothing shows if the cells are dyed.
+fn unsettled(report: &Value) -> bool {
+    report["live_lines"]["notes"][0]
+        .as_str()
+        .unwrap()
+        .contains("nothing tells whether that group took up the dye")
+}
+
+#[test]
+fn a_line_gated_alone_is_compared_with_the_other_samples() {
+    // Row A is all dyed. Row B shows both groups, but is recorded at another
+    // voltage in the first workspace.
+    let mut wells = [cells(1.0, DYE); 10];
+    wells[5..].fill(Well {
+        volts: 500,
+        ..cells(0.4, DYE)
+    });
+    let (s, dir, ids) = workspace("alone", &wells);
+    let report = gate(&s, &ids[..5], Value::Null);
+    assert!(unsettled(&report), "{report}");
+    assert_eq!(report["live_lines"]["elsewhere"], Value::Null);
+    assert_eq!(report["review"], json!([]));
+    assert!(live(&s, ids[0]).0 > 95.0);
+    let held = call(&s, "gates.live.notes", json!({}));
+    assert_eq!(held[0]["samples"], json!(ids[..5].to_vec()));
+    drop(s);
+    let _ = fs::remove_dir_all(dir);
+
+    wells[5..].fill(cells(0.4, DYE));
+    let (s, dir, ids) = workspace("beside", &wells);
+    let report = gate(&s, &ids[..5], Value::Null);
+    assert!(!unsettled(&report), "{report}");
+    assert_eq!(
+        report["live_lines"]["elsewhere"],
+        json!({ "samples": 5, "unstained": false })
+    );
+    let (share, population) = live(&s, ids[0]);
+    assert!(share < 5.0, "{share}");
+    let why = call(
+        &s,
+        "math.gate",
+        json!({ "sample": ids[0], "population": population }),
+    );
+    assert!(
+        why.to_string()
+            .contains("The usual gap of 5 other samples of the workspace"),
+        "{why}"
+    );
+    // The others have no gates for having been looked at.
+    let tree = call(&s, "gates.tree", json!({ "sample": ids[5] }));
+    assert_eq!(tree["populations"], json!([]));
+    drop(s);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unstained_samples_tell_dyed_cells_from_live_ones() {
+    // Rows A and B are one group each, dyed and not. Row C has no dye.
+    let mut wells = [cells(1.0, DYE); 13];
+    wells[5..10].fill(cells(0.0, [250.0, 0.0]));
+    wells[10..].fill(cells(0.0, DYE));
+    let (s, dir, ids) = workspace("unstained", &wells);
+    assert!(unsettled(&gate(&s, &ids[..5], Value::Null)));
+    call(&s, "history.undo", json!({}));
+
+    call(
+        &s,
+        "platemap.apply",
+        json!({ "text": "Well\tStain\nC1:C3\tUnstained\n" }),
+    );
+    let report = gate(&s, &ids[..5], Value::Null);
+    assert_eq!(
+        report["live_lines"]["elsewhere"],
+        json!({ "samples": 3, "unstained": true })
+    );
+    assert!(live(&s, ids[0]).0 < 5.0);
+    // Cells that glow a little more than the unstained ones are kept, and
+    // there is nothing left to say of them.
+    let report = gate(&s, &ids[5..10], Value::Null);
+    assert_eq!(report["live_lines"]["notes"].as_array().unwrap().len(), 1);
+    assert!(live(&s, ids[5]).0 > 97.0);
     drop(s);
     let _ = fs::remove_dir_all(dir);
 }

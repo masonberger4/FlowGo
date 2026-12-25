@@ -306,6 +306,8 @@ export interface LiveLines {
   lines: { value: string; samples: number; own: boolean; kept_percent: number }[];
   /** Samples without a value in the column. */
   unnamed: number;
+  /** What holds for whole cell lines, in sentences: nearly all cells dyed, or nothing to tell by. */
+  notes: string[];
 }
 
 /** The reply of `gates.auto.plate`. */

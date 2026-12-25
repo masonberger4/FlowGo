@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { groupStore, useGroupState } from "../state/groups";
 import { keywordsStore } from "../state/keywords";
 import { plateMapStore } from "../state/platemap";
-import { doubtfulStore, effectLine, effectText, movesText, useDoubtful } from "../state/doubtful";
+import { doubtfulStore, effectLine, effectText, movesText, notesOn, useDoubtful } from "../state/doubtful";
 import { mathStore } from "../state/math";
 import { farText, useShares } from "../state/shares";
 import { useAppState, useStore } from "../state/store";
@@ -91,6 +91,7 @@ export function SampleList() {
     [samples, members],
   );
   const markedHere = useMemo(() => listed.filter((sample) => marked.has(sample.id)), [listed, marked]);
+  const notes = useMemo(() => notesOn(doubtful.notes, new Set(listed.map((sample) => sample.id))), [doubtful.notes, listed]);
   const rows = useMemo(() => {
     const found = filterSamples(doubted ? markedHere : listed, filter);
     return doubted && sorted.key === "added"
@@ -303,6 +304,21 @@ export function SampleList() {
           <span>{markedHere.length.toLocaleString("en-US")} worth a look</span>
           {doubted && <span className="doubt-back">Show all</span>}
         </button>
+      )}
+      {notes.length > 0 && (
+        <details className="live-notes">
+          <summary>
+            Live gate: {notes.length.toLocaleString("en-US")} {notes.length === 1 ? "note" : "notes"}
+          </summary>
+          {notes.map(({ note, samples: about }) => (
+            <p key={note}>
+              {note}{" "}
+              <button type="button" className="link" onClick={() => store.selectAll(about)}>
+                Select {about.length === 1 ? "the sample" : `the ${about.length.toLocaleString("en-US")} samples`}
+              </button>
+            </p>
+          ))}
+        </details>
       )}
       <div className={`sample-columns${sharing ? " shares" : ""}`} role="row">
         {columns.map((column) => (

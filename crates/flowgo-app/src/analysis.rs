@@ -301,6 +301,15 @@ struct Derived {
 
 impl Sampled {
     pub(crate) fn of(open: &Open, sample: u64) -> Result<Sampled, AppError> {
+        Sampled::under(open, sample, open.model.matrix_of(&sample.to_string()))
+    }
+
+    /// The sample as it is with this matrix in place of its own.
+    pub(crate) fn under(
+        open: &Open,
+        sample: u64,
+        matrix: Option<flowgo_analysis::MatrixId>,
+    ) -> Result<Sampled, AppError> {
         let record = open
             .samples
             .get(&sample)
@@ -321,7 +330,7 @@ impl Sampled {
         // says why it has no count.
         let (mut unmixer, mut derived, mut matrix_problem) = (None, Vec::new(), None);
         let (mut spectral, mut matrix_name) = (false, None);
-        if let Some(matrix) = open.model.matrix_of(&key).and_then(|id| open.model.matrix(id)) {
+        if let Some(matrix) = matrix.and_then(|id| open.model.matrix(id)) {
             matrix_name = Some(matrix.name.clone());
             let own: Vec<&str> = names.iter().map(String::as_str).collect();
             match Unmixer::new(matrix, &own) {

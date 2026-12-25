@@ -29,6 +29,12 @@ export interface DoubtfulGate {
   effect: GateEffect | null;
 }
 
+/** A row of `gates.live.notes`: what holds for the live gates of a whole cell line, in words. */
+export interface LiveNote {
+  note: string;
+  samples: number[];
+}
+
 export interface DoubtfulState {
   /** Whether the sample list shows only these samples. */
   open: boolean;
@@ -36,6 +42,8 @@ export interface DoubtfulState {
   gates: ReadonlyMap<number, DoubtfulGate[]>;
   /** Where each sample stands in the order to look in, once what the gates change is known. */
   order: ReadonlyMap<number, number>;
+  /** What is said once of a cell line in place of a mark on each of its samples. */
+  notes: readonly LiveNote[];
   /** Whether what the gates change is still being worked out. */
   working: boolean;
 }
@@ -43,7 +51,7 @@ export interface DoubtfulState {
 /** Medians of fewer events are shaky, and such gates come after the others (`FEW_EVENTS` in the engine). */
 const FEW_EVENTS = 100;
 
-const NONE: DoubtfulState = { open: false, gates: new Map(), order: new Map(), working: false };
+const NONE: DoubtfulState = { open: false, gates: new Map(), order: new Map(), notes: [], working: false };
 
 /** The engine's rows by sample. They come in the order to look in, which a sample has from its first gate. */
 export function bySample(rows: readonly DoubtfulGate[]): Pick<DoubtfulState, "gates" | "order"> {
@@ -54,6 +62,13 @@ export function bySample(rows: readonly DoubtfulGate[]): Pick<DoubtfulState, "ga
     else held.push(row);
   }
   return { gates, order: new Map([...gates.keys()].map((sample, at) => [sample, at])) };
+}
+
+/** The notes on these samples only, each with those of them it is about. */
+export function notesOn(notes: readonly LiveNote[], samples: ReadonlySet<number>): LiveNote[] {
+  return notes
+    .map(({ note, samples: all }) => ({ note, samples: all.filter((id) => samples.has(id)) }))
+    .filter((held) => held.samples.length > 0);
 }
 
 /** What a gate changes, in words, as the engine has it for the assistant (`GateEffect::sentence`). */
@@ -121,9 +136,12 @@ export class DoubtfulStore {
     const asked = ++this.asked;
     const effects = this.state.open;
     if (effects) this.set({ ...this.state, working: true });
-    const rows = await this.main.host.call<DoubtfulGate[]>("gates.doubtful", { effects }).catch(() => []);
+    const [rows, notes] = await Promise.all([
+      this.main.host.call<DoubtfulGate[]>("gates.doubtful", { effects }).catch(() => []),
+      this.main.host.call<LiveNote[]>("gates.live.notes").catch(() => []),
+    ]);
     if (asked !== this.asked) return;
-    this.set({ ...this.state, ...bySample(rows), working: false });
+    this.set({ ...this.state, ...bySample(rows), notes, working: false });
   }
 }
 

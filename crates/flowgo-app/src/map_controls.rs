@@ -186,6 +186,17 @@ fn take_unstained(words: &mut Vec<String>) -> bool {
     words.len() < before
 }
 
+/// Whether the plate map, or else the name of its file, says of a sample that
+/// it holds cells without any stain.
+pub(crate) fn says_unstained(labels: &BTreeMap<String, String>, name: &str) -> bool {
+    let text = stain_text(labels);
+    if text.is_empty() {
+        take_unstained(&mut words(name))
+    } else {
+        read(&text).says == Says::Unstained
+    }
+}
+
 /// Whether the words speak of a live/dead dye, by its maker's name or by
 /// what it is for.
 fn speaks_of_live_dead(words: &[String]) -> bool {
