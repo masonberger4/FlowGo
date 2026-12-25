@@ -115,6 +115,9 @@ struct Snapshot {
     /// The names of the derived parameters and of the results of t-SNE,
     /// UMAP and FlowSOM, which a FlowJo file cannot be given.
     own_parameters: BTreeSet<String>,
+    /// The gates that were moved from a dye corrected for cells off scale to
+    /// the unmixed dye, by that dye.
+    corrected: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Snapshot {
@@ -151,7 +154,7 @@ impl Snapshot {
                 group_links.insert(id, link);
             }
         })?;
-        let group_trees = groups
+        let mut group_trees: BTreeMap<u64, TreeDef> = groups
             .keys()
             .filter_map(|id| Some((*id, open.model.tree(&tree_key(*id))?.clone())))
             .collect();
@@ -169,7 +172,28 @@ impl Snapshot {
                 table_links.insert(id, link);
             }
         })?;
-        let own_parameters = derived::stored(open)?
+        let derived = derived::stored(open)?;
+        // A live gate on a dye corrected for cells off scale goes on the
+        // unmixed dye itself, which a FlowJo file can hold.
+        let mut corrected: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for record in derived.values() {
+            let Some(corrects) = &record.corrects else {
+                continue;
+            };
+            for tree in trees.values_mut().chain(group_trees.values_mut()) {
+                let on = |name: &String| *name == record.name;
+                let gates: Vec<String> = tree
+                    .populations()
+                    .filter(|(_, population)| population.rule.parameters().iter().any(on))
+                    .map(|(_, population)| population.name.clone())
+                    .collect();
+                if !gates.is_empty() {
+                    *tree = tree.with_parameter(&record.name, &corrects.dye);
+                    corrected.entry(corrects.dye.clone()).or_default().extend(gates);
+                }
+            }
+        }
+        let own_parameters = derived
             .into_values()
             .map(|record| record.name)
             .chain(
@@ -181,6 +205,7 @@ impl Snapshot {
             .collect();
         Ok(Snapshot {
             own_parameters,
+            corrected,
             tables,
             table_links,
             layouts,
@@ -194,6 +219,19 @@ impl Snapshot {
             matrices,
             origins,
             links,
+        })
+    }
+
+    /// A line for each dye whose gates were corrected for cells off scale.
+    fn gates_on_corrected_dyes(&self) -> impl Iterator<Item = String> + '_ {
+        self.corrected.iter().map(|(dye, gates)| {
+            let gates: Vec<&str> = gates.iter().map(String::as_str).collect();
+            format!(
+                "These gates are written on {dye}, which is wrong for cells off the instrument's scale: {}. \
+                 FlowGo reads the dye of such cells apart and FlowJo does not, so there the gates keep many \
+                 of them whatever their state, and the counts differ in samples that hold many.",
+                gates.join(", ")
+            )
         })
     }
 
@@ -925,7 +963,10 @@ impl Session {
             session: self,
             snapshot: &snapshot,
             binder: Binder::new(),
-            notes: snapshot.gates_without_parameter(),
+            notes: snapshot
+                .gates_on_corrected_dyes()
+                .chain(snapshot.gates_without_parameter())
+                .collect(),
             new_files: HashMap::new(),
         };
         let base = snapshot.base();

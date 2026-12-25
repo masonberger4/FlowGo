@@ -87,6 +87,11 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
     let samples: Vec<u64> = rows.iter().map(|row| row.id).collect();
     arguments.insert("samples".to_owned(), json!(samples));
     let report = session.auto_plate(serde_json::from_value(Value::Object(arguments))?)?;
+    if report.off_scale.iter().any(|off| off.read_on.is_empty()) {
+        notes.push("Some cells are too bright for the instrument, and no detector shows their viability dye alone. The Live gate leaves them out: tell the person, because they may be the brightest live cells.");
+    } else if !report.off_scale.is_empty() {
+        notes.push("Some cells are too bright for the instrument, and unmixing gets their viability dye wrong. The Live gate reads the dye of those cells on the detectors their stain hardly reaches. Their stain itself reads too low, so a median that falls among them is a lower limit.");
+    }
     let by_well = wells_tell_apart(&rows);
     // The marks in the gate records are the ones of this review, and name
     // the population. Older ones of the sample are left out.
@@ -113,6 +118,14 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
         "to_check": to_check,
         "live_gate_set_by_width": report.lone,
         "live_gate_set_by_other_samples": report.borrowed,
+        "cells_off_scale": report.off_scale.iter().map(|off| json!({
+            "cells": off.cells,
+            "kept_as_live": off.kept,
+            "samples": off.samples,
+            "off_scale_in": off.detectors,
+            "dye_read_on": off.read_on,
+            "live_gate_is_on": off.parameter,
+        })).collect::<Vec<Value>>(),
         "skipped": {
             "count": report.skipped.len(),
             "samples": shortened(report.skipped.iter().map(|sample| json!(sample)).collect(), 6_000),

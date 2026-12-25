@@ -31,6 +31,7 @@ use crate::doubtful::GateEffect;
 use crate::error::AppError;
 use crate::gate_copies::{CopyRecord, stored_copy};
 use crate::math::{Math, MathInput, Open, input, num, place};
+use crate::off_scale::OffScaleCells;
 use crate::session::Session;
 
 /// How the input that is a positive gate's lower end is named.
@@ -65,6 +66,10 @@ pub(crate) enum AutoRule {
         usual: Option<f64>,
         /// False when the y axis is no scatter.
         per_scatter: bool,
+        /// The cells too bright for the instrument, when x is a dye corrected
+        /// for them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        off_scale: Option<OffScaleCells>,
     },
     /// The outline through a point, drawn with the Auto gate tool.
     Contour { point: [f64; 2] },
@@ -220,6 +225,7 @@ impl AutoRecord {
                 ratio,
                 usual,
                 per_scatter,
+                off_scale: None,
             },
             _ => return None,
         };
@@ -348,6 +354,38 @@ impl AutoRecord {
         }
     }
 
+    /// The record of a live gate on a dye corrected for cells off scale.
+    pub(crate) fn with_off_scale(mut self, cells: Option<&OffScaleCells>) -> AutoRecord {
+        if let AutoRule::Live { off_scale, .. } = &mut self.rule {
+            *off_scale = cells.cloned();
+        }
+        self
+    }
+
+    /// What the live gate does with cells off scale, in words.
+    fn off_scale_note(&self) -> Option<String> {
+        let AutoRule::Live {
+            off_scale: Some(off), ..
+        } = &self.rule
+        else {
+            return None;
+        };
+        let why = format!(
+            "Cells off the instrument's scale in {} are too bright to unmix, and their {} comes out wrong, mostly far below zero.",
+            off.detectors.join(", "),
+            off.dye
+        );
+        Some(if off.read_on.is_empty() {
+            format!("{why} No detector shows the dye alone in them, so the gate leaves them out.")
+        } else {
+            format!(
+                "{why} For them {} is the dye as read on {}, which that light hardly reaches. For all other cells it is the unmixed dye.",
+                self.x,
+                off.read_on.join(", ")
+            )
+        })
+    }
+
     /// Whether the gate is one on the cells brighter than a control.
     pub(crate) fn is_positive(&self) -> bool {
         matches!(self.rule, AutoRule::Positive { .. })
@@ -462,6 +500,7 @@ impl AutoRecord {
                 ratio,
                 usual,
                 per_scatter,
+                off_scale,
             } => {
                 let what = if *per_scatter {
                     format!("{} per unit of {}", self.x, self.y)
@@ -474,6 +513,14 @@ impl AutoRecord {
                     value: Some(usual.map_or_else(|| "none found".to_owned(), num)),
                     open: None,
                 });
+                if let Some(off) = off_scale {
+                    inputs.push(input("Cells off scale", off.cells.to_string()));
+                    inputs.push(input("Of these, kept as live", off.kept.to_string()));
+                    inputs.push(input("They are off scale in", off.detectors.join(", ")));
+                    if !off.read_on.is_empty() {
+                        inputs.push(input("Their dye was read on", off.read_on.join(", ")));
+                    }
+                }
             }
             AutoRule::Contour { point } => {
                 inputs.push(input(format!("{} of the point", self.x), num(point[0])));
@@ -859,6 +906,7 @@ impl Session {
                 None => "this sample",
             };
             math.notes.extend(record.how(on));
+            math.notes.extend(record.off_scale_note());
         }
 
         // What it keeps now, as the count's own math has it.

@@ -80,6 +80,7 @@ pub mod math_kinetics;
 pub mod math_legendplex;
 pub mod math_proliferation;
 pub mod math_qfacs;
+pub mod off_scale;
 pub mod overlays;
 mod page_data;
 mod page_titles;

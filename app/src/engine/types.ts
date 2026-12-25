@@ -273,6 +273,21 @@ export interface AutoStepSpec {
   tightness?: AutoTightness;
 }
 
+/** Cells off the instrument's scale, whose dye the live gate reads on other detectors. */
+export interface OffScale {
+  /** The derived parameter the live gates are on. */
+  parameter: string;
+  /** The unmixed dye it stands for. */
+  dye: string;
+  samples: number;
+  cells: number;
+  /** Those the live gates keep. */
+  kept: number;
+  detectors: string[];
+  /** Empty when the dye cannot be read, and then none is kept. */
+  read_on: string[];
+}
+
 /** The reply of `gates.auto.plate`. */
 export interface AutoPlateReport extends GateReport {
   gated: number;
@@ -282,6 +297,8 @@ export interface AutoPlateReport extends GateReport {
   lone: number;
   /** Samples with one group of cells on the dye, whose live gate follows the gap of the other samples. */
   borrowed: number;
+  /** Live gates on a corrected dye, because some cells are too bright for the instrument. One entry per matrix. */
+  off_scale: OffScale[];
   /** The gates worth a look, sample by sample, and why. */
   review: { sample: number; name: string; gate: string; reason: string }[];
   skipped: { sample: number; name: string; reason: string }[];

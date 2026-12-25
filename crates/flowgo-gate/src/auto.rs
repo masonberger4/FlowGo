@@ -1158,6 +1158,16 @@ impl<'a> Plot<'a> {
     }
 }
 
+/// The events of the sample's population that an automatic gate selects,
+/// for a series that is placed in more than one call.
+pub fn auto_members<S: EventSource + ?Sized>(
+    gate: &Gate,
+    sample: &mut AutoSample<'_, S>,
+) -> Result<EventMask, GateError> {
+    let parent = sample.parent;
+    members_of(gate, sample, parent)
+}
+
 /// The events of the sample's parent population that the gate selects.
 fn members_of<S: EventSource + ?Sized>(
     gate: &Gate,

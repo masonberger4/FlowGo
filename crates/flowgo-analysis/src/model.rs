@@ -108,6 +108,20 @@ impl TreeDef {
             .map(|(parameter, held)| (parameter.as_str(), &held.scale))
     }
 
+    /// The tree with the gates and the axis of the parameter `from` on `to`
+    /// instead, for a reader that does not know `from`. An axis that `to`
+    /// has of its own gives way to that of `from`, on which the gates count.
+    pub fn with_parameter(&self, from: &str, to: &str) -> TreeDef {
+        let mut tree = self.clone();
+        if let Some(held) = tree.scales.remove(from) {
+            tree.scales.insert(to.to_owned(), held);
+        }
+        for population in tree.populations.values_mut() {
+            population.rule.rename(from, to);
+        }
+        tree
+    }
+
     /// True when nothing is stored for the tree.
     pub fn is_empty(&self) -> bool {
         self.populations.is_empty() && self.scales.is_empty()

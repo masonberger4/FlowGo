@@ -209,6 +209,13 @@ impl NamedRule {
         &self.parameters
     }
 
+    /// Puts a gate that is on the parameter `from` on `to`.
+    pub(crate) fn rename(&mut self, from: &str, to: &str) {
+        for name in self.parameters.iter_mut().filter(|name| *name == from) {
+            to.clone_into(name);
+        }
+    }
+
     /// The rule. Its gate's parameters are positions in
     /// [`parameters`](Self::parameters).
     pub fn rule(&self) -> &Rule {
