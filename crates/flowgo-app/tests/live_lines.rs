@@ -191,9 +191,8 @@ fn each_cell_line_of_the_plate_map_gets_its_own_live_line() {
     call(&s, "workspace.close", json!({}));
     call(&s, "workspace.open", json!({ "path": dir.join("w.flowgo") }));
     assert_eq!(why(ids[0]), own);
-    // Windows deletes no file that is still open.
     drop(s);
-    fs::remove_dir_all(dir).unwrap();
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -233,9 +232,8 @@ fn the_column_can_be_chosen_or_left_out() {
                 "steps": [{ "kind": "cells", "x": 0, "y": 2 }] }),
     );
     assert_eq!(cells["live_lines"], Value::Null);
-    // Windows deletes no file that is still open.
     drop(s);
-    fs::remove_dir_all(dir).unwrap();
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -263,7 +261,6 @@ fn the_assistant_is_told_to_ask_for_the_cell_lines() {
     );
     assert_eq!(reply["live_lines"]["by"], "Donor");
     assert_eq!(reply["live_lines"]["lines"][0]["own"], true, "{reply}");
-    // Windows deletes no file that is still open.
     drop(s);
-    fs::remove_dir_all(dir).unwrap();
+    let _ = fs::remove_dir_all(dir);
 }
