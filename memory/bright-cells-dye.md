@@ -21,7 +21,7 @@ Checked on those plates, before and after:
 - Halves of the events: at most one well of a plate with 100 or more live cells moves the stain's median by over half, except on the plate with the most bright cells, whose row was not changed (1 and 7 of about 50; chance alone gives 2 or 3).
 
 ## Left over
-- About 0.01 of the stain is still taken off the dye on every plate, those with a clean row too. It matters only where most live cells are very bright: on one plate, giving that back as well would move 23 of 60 medians by over 10% and 6 by over half. Not built: against the raw light, that plate would keep 4% instead of 12% of its bright dead cells but lose 21% instead of 14% of the live ones.
+- About 0.01 of the stain is still taken off the dye on every plate, those with a clean row too. It matters only where most live cells are very bright: on one plate, giving that back as well would move 23 of 60 medians by over 10% and 6 by over half. Not built: against the raw light, that plate would keep 4% instead of 12% of its bright dead cells but lose 21% instead of 14% of the live ones. Such wells are marked instead: unsteady-medians.md.
 - With only a handful of dye-only wells the dye's own row can be poor, and then the light is not found on some plates. The matrix is graded poor there and says so.
 - Needs autofluorescence rows. One bright stain and one instrument tried.
 - A bright control of the stain without the dye avoids all of it.

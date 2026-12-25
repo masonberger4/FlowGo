@@ -31,6 +31,7 @@ use crate::gating::{GateReport, GateSpec};
 use crate::live_lines::{CellLines, LiveLines};
 use crate::off_scale::{OffScale, PutDerivedRecord, Ready};
 use crate::session::Session;
+use crate::unsteady::Unsteady;
 
 /// The arguments of `gates.auto.preview`.
 #[derive(Debug, Deserialize)]
@@ -616,7 +617,11 @@ impl Session {
                 }
                 None => Vec::new(),
             };
-            for (at, (ready, gates)) in group.iter().zip(series).enumerate() {
+            for (at, (ready, gates)) in group.iter_mut().zip(series).enumerate() {
+                let unsteady = match live {
+                    Some(live) => self.unsteady(ready, &gates, live, positions[live])?,
+                    None => None,
+                };
                 self.store_scales(&ready.sample, &wanted, &mut commands)?;
                 let own = corrected.samples.get(at).cloned().flatten();
                 // The names by position, with that of the corrected dye.
@@ -653,6 +658,10 @@ impl Session {
                         check.map(|check| reason_of(check, &found.fit)),
                         said.and_then(|said| said.doubt.clone()),
                         own.and_then(|own| own.cells.doubt(found.fit.inside_events)),
+                        unsteady
+                            .as_ref()
+                            .filter(|_| live == Some(step))
+                            .map(Unsteady::doubt),
                     ];
                     let doubts: Vec<String> = doubts.into_iter().flatten().collect();
                     let reason = (!doubts.is_empty()).then(|| doubts.join(" "));

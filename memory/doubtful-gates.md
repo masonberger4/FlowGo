@@ -10,6 +10,7 @@ Engine: crates/flowgo-app/src/doubtful.rs, command `gates.doubtful`. Screen: "N 
 - **It is the most a gate can matter, not how wrong it is.** Leaving out a good live gate moves a median too, when dead cells carry another amount of stain.
 - The effect is never stored: it is worked out again after every edit while the list is open. A 96-well plate takes 0.2 s in a release build on a 4-core cloud container; the marks alone take milliseconds.
 - A live gate is marked too when 20% or more of the cells it keeps are off the instrument's scale (off-scale-results.md). That reason comes after any other of the same gate.
+- A live gate on an unmixed dye is also marked when it decides a stain's median by a hair: 1% of that stain more or less in the dye moves the median by over half (unsteady-medians.md).
 - "Why the gate is here" of a marked gate gives both medians. A moved gate and a copied one are not listed.
 - `Store.openGate` shows a gate of another sample: it waits for that sample's gating tree and then its parameters.
 
