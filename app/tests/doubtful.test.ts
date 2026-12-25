@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { SampleRow } from "../src/engine/types";
-import { bySample, type DoubtfulGate, effectLine, effectText, movesText } from "../src/state/doubtful";
+import { bySample, type DoubtfulGate, effectLine, effectText, movesText, notesOn } from "../src/state/doubtful";
 import { sortByRank } from "../src/ui/samples";
 
 const gate = (sample: number, name: string, moves: number | null, events = 500): DoubtfulGate => ({
@@ -27,4 +27,12 @@ it("says what a gate changes", () => {
   const few = gate(1, "Live", 12, 36).effect;
   expect(few && effectText(few)).toContain("Only 36 events are in it.");
   expect([movesText(12.34), movesText(0.02)]).toEqual(["12.3%", "0%"]);
+});
+
+it("keeps the notes on the samples shown", () => {
+  const notes = [
+    { note: "Line A", samples: [1, 2, 3] },
+    { note: "Line B", samples: [4, 5] },
+  ];
+  expect(notesOn(notes, new Set([2, 3, 9]))).toEqual([{ note: "Line A", samples: [2, 3] }]);
 });

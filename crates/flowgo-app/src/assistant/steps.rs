@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use super::plates::{ROOM, fitting, page, pick, picks, shortened};
 use crate::auto::{AutoStepSpec, AutoTightness, ParameterRow, usual_steps};
-use crate::auto_record::brief;
+use crate::auto_record::{LiveNotesArgs, brief};
 use crate::comp::MatrixArgs;
 use crate::conditions::{self, Conditions};
 use crate::doubtful::{DoubtfulArgs, FEW_EVENTS, GateEffect, glow, labelled_detector};
@@ -103,10 +103,14 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
         } else {
             "No column of the plate map is named as cell lines, so one line parts live from dead cells in all samples. If a column in live_lines says which cells a well holds, undo and gate again with it as cell_line_column."
         }),
-        Some(lines) if lines.lines.iter().any(|line| !line.own && line.kept_percent < 50.0) => notes.push(
-            "In the cell lines of live_lines with own false and a low kept_percent most cells took up the dye. They count as dead and the gate leaves them out. Name these cell lines to the person: their numbers rest on the few cells that are left, and a dye that stained live cells would look the same.",
-        ),
         _ => {}
+    }
+    if report
+        .live_lines
+        .as_ref()
+        .is_some_and(|lines| !lines.notes.is_empty())
+    {
+        notes.push("live_lines.notes says what holds for whole cell lines, and their samples are not in to_check for it. Tell the person each of them: where most cells took up the dye they count as dead, so the numbers of that line rest on the few cells that are left, and a dye that stained live cells would look the same.");
     }
     let by_well = wells_tell_apart(&rows);
     // The marks in the gate records are the ones of this review, and name
@@ -146,6 +150,7 @@ pub fn auto_gate(session: &Session, mut arguments: Map<String, Value>) -> Result
             "by": lines.column,
             "plate_map_columns": lines.columns,
             "samples_without_value": lines.unnamed,
+            "notes": shortened(lines.notes.iter().map(|note| json!(note)).collect(), 6_000),
             "lines": shortened(lines.lines.iter().map(|line| json!(line)).collect(), 4_000),
         })),
         "skipped": {
@@ -799,6 +804,9 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
             resting.push((median, said));
         }
     }
+    let live_notes = session.live_notes(&LiveNotesArgs {
+        samples: Some(ids.clone()),
+    })?;
     let bare: Vec<Value> = ids
         .iter()
         .filter(|id| !with_matrix.contains(id))
@@ -814,6 +822,7 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
     let clear = doubtful == 0
         && resting.is_empty()
         && marked.is_empty()
+        && live_notes.is_empty()
         && ungated.is_empty()
         && few.is_empty()
         && problems.is_empty()
@@ -826,6 +835,13 @@ pub fn check_plate(session: &Session, mut arguments: Map<String, Value>) -> Resu
         "without_gates": list(ungated, 1_500),
         "gates_to_look_at": grouped(&marked, by_well, 8_000),
         "marked_gates_changed_since": moved,
+        "live_gates_of_whole_cell_lines": shortened(
+            live_notes
+                .iter()
+                .map(|held| json!({ "note": held.note, "samples": held.samples.len() }))
+                .collect(),
+            6_000,
+        ),
         "few_events": { "fewer_than": FEW_EVENTS, "count": few.len(), "list": shortened(few, 4_000) },
         "medians_resting_on_cells_off_scale": {
             "from_percent": WORTH_SAYING,

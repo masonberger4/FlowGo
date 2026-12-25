@@ -178,14 +178,39 @@ test("gates every sample of the plate with gates of its own, as one step", async
   await expect.poll(async () => (await tree(page, ids[1] ?? 0)).length).toBe(0);
 });
 
-test("lists the samples worth a look, those whose gate changes the results most first", async ({ page }) => {
-  // Most of the cells carry CD3. Taken for a viability dye, it has every live gate marked.
+/** Gates the plate with CD3 taken for a viability dye. Most of the cells carry it. */
+async function gateOnCd3(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Auto gate plate" }).click();
   const box = page.getByRole("form", { name: "Auto gate plate" });
   await box.getByRole("checkbox", { name: "Live", exact: true }).check();
   await box.getByLabel("Live X parameter").selectOption("3");
   await box.getByLabel("Live Y parameter").selectOption("1");
   await box.getByRole("button", { name: "Auto gate 3 samples" }).click();
+}
+
+test("says once that most cells of all samples took up the dye", async ({ page }) => {
+  await gateOnCd3(page);
+  await expect(page.getByText("Auto gated 3 samples.")).toBeVisible();
+  // The note is there after the message is gone, and after the page is opened again.
+  await page.reload();
+  await expect(page.getByRole("button", { name: /worth a look/ })).toHaveCount(0);
+  const notes = page.locator(".live-notes");
+  await notes.getByText("Live gate: 1 note").click();
+  await expect(notes).toContainText("Most cells of these samples took up the dye and count as dead.");
+  await notes.getByRole("button", { name: "Select the 3 samples" }).click();
+  await expect(page.getByText("3 samples selected")).toBeVisible();
+  if (process.env.FLOWGO_SHOTS) await page.screenshot({ path: join(process.env.FLOWGO_SHOTS, "live-notes.png") });
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(notes).toHaveCount(0);
+});
+
+test("lists the samples worth a look, those whose gate changes the results most first", async ({ page }) => {
+  // With too few samples of a cell line to speak of the line, each live gate is marked.
+  await engine(page.request, "platemap.apply", { text: "File name\tCell line\nWell A1.fcs\tLine A\nWell A2.fcs\tLine B\nWell A3.fcs\tLine C\n" });
+  await page.reload();
+  await page.getByRole("option", { name: /Well A1/ }).click();
+  await expect(painted(page)).toHaveAttribute("data-painted", /\|/);
+  await gateOnCd3(page);
   await expect(page.getByText("Auto gated 3 samples. 3 are worth a look.")).toBeVisible();
 
   // The list is there after the message is gone, and after the page is opened again.
@@ -220,6 +245,7 @@ test("lists the samples worth a look, those whose gate changes the results most 
   await bar.click();
   await expect(list.getByRole("option")).toHaveCount(3);
   await expect(bar).toHaveCount(0);
+  await engine(page.request, "history.undo");
 });
 
 test("fits the live gate within each cell line of the plate map", async ({ page }) => {

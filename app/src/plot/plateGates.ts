@@ -95,20 +95,16 @@ type Outcome = Pick<AutoPlateReport, "gated" | "shared" | "lone" | "borrowed" | 
 
 /** What the live gates of a plate's cell lines follow, in words. */
 function lineNotes(found: LiveLines | null): string[] {
-  if (found === null || found.column === null) return [];
+  if (found === null) return [];
+  if (found.column === null) return found.notes;
   const { lines, unnamed } = found;
   const own = lines.filter((line) => line.own).length;
-  const few = lines.filter((line) => !line.own && line.kept_percent < 50).map((line) => line.value);
   const others = lines.filter((line) => !line.own && line.kept_percent >= 50).map((line) => line.value);
   const notes = [`The live gate has a line of its own for ${own} of ${plural(lines.length, "cell line", "cell lines")} (${found.column}).`];
   if (others.length > 0) {
     notes.push(`No clear gap between live and dead cells, so these follow the whole plate: ${others.join(", ")}.`);
   }
-  if (few.length > 0) {
-    notes.push(
-      `Most cells took up the dye and count as dead, so the live gate keeps few. Check that the dye worked as it should: ${few.join(", ")}.`,
-    );
-  }
+  notes.push(...found.notes);
   if (unnamed > 0) {
     notes.push(`${plural(unnamed, "sample has", "samples have")} no ${found.column} and ${unnamed === 1 ? "follows" : "follow"} the whole plate.`);
   }
@@ -126,7 +122,7 @@ export function autoOutcome({ gated, shared, lone, borrowed, off_scale, live_lin
     notes.push(`${plural(shared, "sample has", "samples have")} too few events for gates of their own and share the plate's.`);
   }
   if (lone > 0) {
-    notes.push("No dead cells stand apart from the live ones, so the live gates are set by the width of the live cluster.");
+    notes.push("No sample shows live and dead cells apart, so the live gates are set by the width of the one group there is.");
   }
   if (borrowed > 0) {
     notes.push(`${plural(borrowed, "sample shows", "samples show")} no live and dead groups apart, so the live gate goes where the other samples have their gap.`);

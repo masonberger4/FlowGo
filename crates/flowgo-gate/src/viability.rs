@@ -305,8 +305,9 @@ impl Common {
         gaps
     }
 
-    /// What samples with enough events of their own have in common.
-    pub(crate) fn of(unit: f64, samples: &[Histogram]) -> Common {
+    /// What samples with enough events of their own have in common. `known`
+    /// is the gap of other samples, for when these show none.
+    pub(crate) fn of(unit: f64, samples: &[Histogram], known: Option<f64>) -> Common {
         let gaps = Common::gaps(unit, samples);
         let enough = FEW_GAPS
             .min(samples.len())
@@ -316,7 +317,10 @@ impl Common {
         } else {
             // A gap too shallow to trust in one sample shows in all of them.
             let found = Histogram::pooled(samples).clusters(1.0, EXPECTED_GAP);
-            found.deepest().map(|gap| unit * found.bottom(gap).sinh())
+            found
+                .deepest()
+                .map(|gap| unit * found.bottom(gap).sinh())
+                .or(known)
         };
         Common {
             unit,
@@ -402,11 +406,14 @@ impl Common {
         let deviation = found.deviation(peak, unit);
         let beside = middle + BESIDE_LIVE * deviation;
         let Some(gap) = self.gap else {
+            // Cells without the dye lie around zero once their own glow is
+            // unmixed. Any others may hold it or not.
+            let unsure = (place_of(peak) > NO_DYE).then_some(Check::OneGroup);
             return Some(LiveCut {
                 ratio: beside,
                 clusters,
                 placement: Placement::Spread,
-                check: self.check(sample, beside, None),
+                check: self.check(sample, beside, unsure),
             });
         };
         let near = (middle - gap).abs() < BESIDE_DEAD * deviation;

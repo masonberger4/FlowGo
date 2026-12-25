@@ -5,13 +5,18 @@
 //! cells a line of its own ([`flowgo_gate::auto_gate_kinds`]). What a well
 //! holds comes from the plate map ([`crate::platemap`]): the column is found
 //! by its name, or named by the person, or left out for one line for all.
+//!
+//! Dyed cells count as dead, so a cell line that took up the dye as a whole
+//! has hardly any live cells left. That is one fact about the line and is
+//! said once ([`LiveNote`](crate::auto_record::LiveNote)), not as a mark on each of its samples.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flowgo_gate::AutoFit;
+use flowgo_gate::{AutoFit, Check, OWN_FIT_EVENTS};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
+use crate::live_elsewhere::Elsewhere;
 use crate::platemap::label_names;
 use crate::session::Session;
 
@@ -29,6 +34,19 @@ const NAMES: [&str; 10] = [
     "cellname",
     "kindofcells",
 ];
+
+/// The fewest samples of a cell line that are spoken of as a line.
+const LINE_SAMPLES: usize = 3;
+/// The share of a line's samples a note must hold for, and the share where
+/// nothing says that the samples hold the same cells.
+const OF_A_LINE: f64 = 0.5;
+const OF_ALL: f64 = 0.9;
+/// With fewer live cells than this a sample of a dyed line keeps a mark: the
+/// median of 50 cells is easily off by a tenth. FlowGo's own limit.
+const FEW_LIVE: u64 = 50;
+/// A line whose live gate keeps less than this many percent is nearly all
+/// dyed.
+const NEARLY_ALL: f64 = 10.0;
 
 /// The arguments of `gates.auto.lines`.
 #[derive(Debug, Clone, Deserialize)]
@@ -87,6 +105,23 @@ pub struct LiveLines {
     pub lines: Vec<LiveLineRow>,
     /// Samples without a value in that column.
     pub unnamed: usize,
+    /// What there is to say of whole cell lines, each in a sentence or two:
+    /// that nearly all of their cells took up the dye, or that nothing shows
+    /// whether they did. Their samples are not marked for it.
+    pub notes: Vec<String>,
+    /// Samples outside those gated that said where the line goes.
+    pub elsewhere: Option<Elsewhere>,
+}
+
+/// What a sample's live gate is told besides its own check.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Said {
+    /// The note on its cell line.
+    pub(crate) note: Option<String>,
+    /// Whether that note says what the gate's check would.
+    pub(crate) covers: bool,
+    /// Why the sample is worth a look nevertheless.
+    pub(crate) doubt: Option<String>,
 }
 
 /// The cell line of a sample, as a gate's record keeps it.
@@ -262,6 +297,55 @@ impl CellLines {
         })
     }
 
+    /// Looks at the live gates of samples that were fitted together, and says
+    /// of each cell line as a whole what holds for nearly all of it.
+    pub(crate) fn judge(&mut self, fits: &[(u64, AutoFit)]) -> Vec<Said> {
+        let mut said = vec![Said::default(); fits.len()];
+        let mut lines: BTreeMap<Option<usize>, Vec<usize>> = BTreeMap::new();
+        for (at, (sample, _)) in fits.iter().enumerate() {
+            let kind = self.kind(*sample);
+            if kind.is_some() || self.found.column.is_none() {
+                lines.entry(kind).or_default().push(at);
+            }
+        }
+        for (kind, members) in lines {
+            let (cells, least) = match kind {
+                Some(kind) => (format!("cells of {}", self.values[kind]), OF_A_LINE),
+                None => ("cells of these samples".to_owned(), OF_ALL),
+            };
+            let of: Vec<&AutoFit> = members.iter().map(|&at| &fits[at].1).collect();
+            let Some((note, unsettled)) = note_on(&cells, least, &of) else {
+                continue;
+            };
+            for at in members {
+                let fit = &fits[at].1;
+                let few = !unsettled && fit.inside_events < FEW_LIVE;
+                said[at] = Said {
+                    note: Some(note.clone()),
+                    covers: fit
+                        .check
+                        .is_some_and(|check| is_one_group(check) == unsettled && (unsettled || dyed(fit))),
+                    doubt: few.then(|| {
+                        let left = match fit.inside_events {
+                            0 => "No live cell is".to_owned(),
+                            1 => "Only 1 live cell is".to_owned(),
+                            count => format!("Only {count} live cells are"),
+                        };
+                        format!("{left} left, too few for a median to rely on. The others took up the dye.")
+                    }),
+                };
+            }
+            self.found.notes.push(note);
+        }
+        said
+    }
+
+    /// Takes note of samples outside those gated that placed the line.
+    pub(crate) fn settled_by(&mut self, elsewhere: Elsewhere) {
+        self.found.notes.push(elsewhere.sentence());
+        self.found.elsewhere = Some(elsewhere);
+    }
+
     /// What the reply says of the cell lines.
     pub(crate) fn report(self) -> LiveLines {
         let CellLines {
@@ -285,6 +369,77 @@ impl CellLines {
         found.lines.sort_by_key(|line| line.value.to_lowercase());
         found
     }
+}
+
+fn is_one_group(check: Check) -> bool {
+    check == Check::OneGroup
+}
+
+/// Whether most cells of a sample took up the dye, or lie so close to those
+/// that did that the gate leaves them out.
+fn dyed(fit: &AutoFit) -> bool {
+    2 * fit.inside_events < fit.parent_events
+        && matches!(
+            fit.check,
+            Some(Check::MostlyDyed | Check::DyedLookDead { .. } | Check::KeepsSmall { .. } | Check::Between)
+        )
+}
+
+/// What holds for over `least` of the live gates of one kind of cells, in
+/// words, and whether it is that nothing shows if the cells took up the dye.
+fn note_on(cells: &str, least: f64, fits: &[&AutoFit]) -> Option<(String, bool)> {
+    let judged: Vec<&AutoFit> = fits
+        .iter()
+        .copied()
+        .filter(|fit| !fit.pooled && fit.parent_events >= OWN_FIT_EVENTS)
+        .collect();
+    let holds = |count: usize| judged.len() >= LINE_SAMPLES && count as f64 > least * judged.len() as f64;
+    let count = |test: &dyn Fn(&AutoFit) -> bool| judged.iter().filter(|fit| test(fit)).count();
+    if holds(count(&|fit| fit.check.is_some_and(is_one_group))) {
+        return Some((
+            format!(
+                "All {cells} lie in one group on the dye, and no sample shows live and dead cells apart, so nothing tells whether that group took up the dye. It is kept as live. To settle it, add samples recorded with the same settings that are unstained or hold both live and dead cells, and gate again."
+            ),
+            true,
+        ));
+    }
+    if !holds(count(&dyed)) {
+        return None;
+    }
+    let mut kept: Vec<f64> = judged
+        .iter()
+        .map(|fit| 100.0 * fit.inside_events as f64 / fit.parent_events as f64)
+        .collect();
+    kept.sort_unstable_by(f64::total_cmp);
+    let mut live: Vec<u64> = judged.iter().map(|fit| fit.inside_events).collect();
+    live.sort_unstable();
+    let kept = kept[kept.len() / 2];
+    let mut note = format!(
+        "{} {cells} took up the dye and count as dead. The live gate keeps {} of them: {} live cells a sample ({} to {}).",
+        if kept < NEARLY_ALL { "Nearly all" } else { "Most" },
+        if kept < 0.5 {
+            "under 1%".to_owned()
+        } else {
+            format!("{kept:.0}%")
+        },
+        live[live.len() / 2],
+        live[0],
+        live[live.len() - 1],
+    );
+    let of = judged.len();
+    let close = count(&|fit| dyed(fit) && fit.check == Some(Check::Between));
+    if close > 0 {
+        note.push_str(&format!(
+            " In {close} of {of} samples the dyed cells lie close to the line, so how many are left is less certain."
+        ));
+    }
+    let small = count(&|fit| dyed(fit) && matches!(fit.check, Some(Check::KeepsSmall { .. })));
+    if small > 0 {
+        note.push_str(&format!(
+            " In {small} of {of} samples the cells kept are so much smaller than the others that they may be debris."
+        ));
+    }
+    Some((note, false))
 }
 
 #[cfg(test)]

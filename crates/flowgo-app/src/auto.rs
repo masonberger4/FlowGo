@@ -13,7 +13,7 @@
 //!
 //! Both keep the rule that made a gate with it: see [`crate::auto_record`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use flowgo_analysis::{AddChain, CacheSource, NamedRule, SetScale};
 use flowgo_gate::{
@@ -170,6 +170,9 @@ pub(crate) fn reason_of(check: Check, fit: &AutoFit) -> String {
         }
         Check::Between => {
             "Its cells form one group close to where other samples part live cells from dead ones.".to_owned()
+        }
+        Check::OneGroup => {
+            "All its cells lie in one group on the dye, and no sample shows live and dead cells apart, so they may all have taken up the dye. The gate keeps them.".to_owned()
         }
         Check::Unlike => "Its live cells end at another amount of dye than in the other samples.".to_owned(),
         Check::MostlyDyed => format!(
@@ -333,6 +336,23 @@ pub(crate) fn scales_for(
         }
     }
     Ok(scales)
+}
+
+/// The gates of samples that are fitted together.
+fn fit_group(
+    steps: &[AutoStep],
+    group: &mut [Ready],
+    kinds: &[Option<usize>],
+) -> Result<Vec<Vec<AutoGate>>, GateError> {
+    let mut samples: Vec<AutoSample<'_, CacheSource>> = group
+        .iter_mut()
+        .map(|ready| AutoSample {
+            scales: &ready.scales,
+            source: &mut ready.source,
+            parent: None,
+        })
+        .collect();
+    auto_gate_kinds(steps, &mut samples, kinds, OWN_FIT_EVENTS)
 }
 
 impl Session {
@@ -499,6 +519,7 @@ impl Session {
         let mut review: Vec<AutoReview> = Vec::new();
         let mut off_scale: Vec<OffScale> = Vec::new();
         let (mut gated, mut shared, mut lone, mut borrowed) = (0, 0, 0, 0);
+        let requested: BTreeSet<u64> = arguments.samples.iter().copied().collect();
         for (positions, mut group) in groups {
             // The forward and side scatter areas, from the gate placed on both.
             let size = named
@@ -511,7 +532,7 @@ impl Session {
                         _ => None,
                     }
                 });
-            let steps: Vec<AutoStep> = named
+            let mut steps: Vec<AutoStep> = named
                 .iter()
                 .zip(&positions)
                 .map(|((name, _, _, (method, _)), (x, y))| AutoStep {
@@ -520,17 +541,25 @@ impl Session {
                 })
                 .collect();
             let kinds: Vec<Option<usize>> = group.iter().map(|ready| lines.kind(ready.sample.id)).collect();
-            let fitted: Result<Vec<Vec<AutoGate>>, GateError> = {
-                let mut samples: Vec<AutoSample<'_, CacheSource>> = group
-                    .iter_mut()
-                    .map(|ready| AutoSample {
-                        scales: &ready.scales,
-                        source: &mut ready.source,
-                        parent: None,
-                    })
-                    .collect();
-                auto_gate_kinds(&steps, &mut samples, &kinds, OWN_FIT_EVENTS)
-            };
+            let mut fitted = fit_group(&steps, &mut group, &kinds);
+            // Where all the cells lie in one group, other samples may say
+            // whether it took up the dye.
+            let first_live = steps
+                .iter()
+                .position(|step| matches!(step.method, AutoMethod::Live));
+            let mut elsewhere = None;
+            if let (Some(live), Ok(series)) = (first_live, &fitted)
+                && series
+                    .iter()
+                    .any(|gates| gates[live].fit.check == Some(Check::OneGroup))
+                && let Some((gap, from)) =
+                    self.live_gap_elsewhere(&steps, live, &group[0].sample, &requested)?
+            {
+                steps[live].gap = Some(gap);
+                fitted = fit_group(&steps, &mut group, &kinds);
+                lines.settled_by(from);
+                elsewhere = Some(from);
+            }
             let mut series = match fitted {
                 Ok(series) => series,
                 Err(GateError::AutoGate(why)) => {
@@ -561,6 +590,17 @@ impl Session {
             off_scale.extend(corrected.report);
             let wanted: Vec<ParameterId> = positions.iter().flat_map(|(x, y)| [*x, *y]).collect();
             let together = group.len();
+            let said = match first_live {
+                Some(live) => {
+                    let fits: Vec<(u64, AutoFit)> = group
+                        .iter()
+                        .zip(&series)
+                        .map(|(ready, gates)| (ready.sample.id, gates[live].fit))
+                        .collect();
+                    lines.judge(&fits)
+                }
+                None => Vec::new(),
+            };
             for (at, (ready, gates)) in group.iter().zip(series).enumerate() {
                 self.store_scales(&ready.sample, &wanted, &mut commands)?;
                 let own = corrected.samples.get(at).cloned().flatten();
@@ -592,8 +632,11 @@ impl Session {
                 {
                     let own = own.as_ref().filter(|_| live == Some(step));
                     let x = own.map_or(x, |own| &own.name);
+                    let said = said.get(at).filter(|_| first_live == Some(step));
+                    let check = found.fit.check.filter(|_| !said.is_some_and(|said| said.covers));
                     let doubts = [
-                        found.fit.check.map(|check| reason_of(check, &found.fit)),
+                        check.map(|check| reason_of(check, &found.fit)),
+                        said.and_then(|said| said.doubt.clone()),
                         own.and_then(|own| own.cells.doubt(found.fit.inside_events)),
                     ];
                     let doubts: Vec<String> = doubts.into_iter().flatten().collect();
@@ -620,6 +663,7 @@ impl Session {
                         record
                             .with_off_scale(own.map(|own| &own.cells))
                             .with_cell_line(line)
+                            .with_said(said, elsewhere.filter(|_| said.is_some()))
                     }));
                     populations.push((found.name, NamedRule::gate(found.gate, &names)?));
                 }

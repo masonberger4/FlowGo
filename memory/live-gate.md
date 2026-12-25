@@ -8,14 +8,14 @@
 - So the ratio is put on an inverse hyperbolic sine axis whose linear part is as wide as the densest cluster of the plate's middle sample.
 
 ## How a plate is fitted
-- Each sample's own gap comes first. The median of those gaps is the plate's. A sample without one is looked at again for a shallower gap near the plate's, then takes the plate's (`Placement::Shared`, `borrowed` in the reply). When no sample has a gap and all of them pooled have none, the line sits 3 deviations beside the cluster (`Placement::Spread`, `lone`): the plate has no clear dead cells. That is a fact about the plate, not a warning.
+- Each sample's own gap comes first. The median of those gaps is the plate's. A sample without one is looked at again for a shallower gap near the plate's, then takes the plate's (`Placement::Shared`, `borrowed` in the reply). When no sample has a gap and all of them pooled have none, the line sits 3 deviations beside the cluster (`Placement::Spread`, `lone`). Is that cluster away from zero, nothing in these samples says whether it is live or dyed (`Check::OneGroup`), and other samples of the workspace are asked: live-gate-dyed-lines.md.
 - Samples whose cell line the plate map names borrow from their own cell line first: live-gate-cell-lines.md.
 - The line never goes below zero dye. Clusters far below zero are cells another stain has driven off the instrument's range; they are not taken for the live ones. Where a plate holds many, the gate is placed again on a corrected dye: off-scale-cells.md.
 - A y axis that is neither linear nor logarithmic is no scatter, and the line is then one amount of dye.
 
 ## Marks (`Check`)
 - `MostlyDyed`: the gate keeps under half of the cells. `Between`: one cluster within 2 deviations of the plate's gap. `Unlike`: a gap far from the plate's. `Edge`: over 10% of the events at the line. A sample with fewer than 500 events shares the plate's gate and is not marked.
-- `MostlyDyed` gives way to `DyedLookDead` or `KeepsSmall` when the sizes of the cells say more: live-gate-size.md. A mark never moves a gate.
+- `MostlyDyed` gives way to `DyedLookDead` or `KeepsSmall` when the sizes of the cells say more: live-gate-size.md. A mark never moves a gate. Where a mark holds for most of a cell line it is one note on the line instead (live-gate-dyed-lines.md).
 
 ## Checked
 - Plates gated by hand (tests/private_autogate.rs, 384 samples): median F1 0.951, 0.965 and 0.881 with a gate per sample, against 0.953, 0.965 and 0.860 for the earlier split. Most of what is missing comes from the gates before it: inside the hand-drawn single cells a prototype of the rule reached 0.99.

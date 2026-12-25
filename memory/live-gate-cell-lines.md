@@ -12,7 +12,7 @@ At least 3 of its samples, and one in ten, show a gap. The usual gap is their me
 - lies within half a width of zero (`KIND_LEAST`), among cells without dye;
 - has under 3% of the line's cells below it: there is no live group to part.
 
-Dyed cells count as dead. A whole line in one dyed group is therefore left out, by the plate's gap, and marked; the reply lists such lines with `own: false` and a low `kept_percent`. The dye alone cannot tell them from live cells that took it up. One question or one mark for each such line, in place of a mark for each well, is not built.
+Dyed cells count as dead. A whole line in one dyed group is therefore left out, by the plate's gap, and that is said once for the line: live-gate-dyed-lines.md.
 
 A well with one group near its own line's gap takes that gap as it is, and is marked `Between`. Between unlike cells the group's width moves the line instead (`cut_of`), which emptied such wells.
 

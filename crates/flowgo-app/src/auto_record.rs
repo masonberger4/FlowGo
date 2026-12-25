@@ -30,7 +30,8 @@ use crate::auto::AutoTightness;
 use crate::doubtful::GateEffect;
 use crate::error::AppError;
 use crate::gate_copies::{CopyRecord, stored_copy};
-use crate::live_lines::LineOf;
+use crate::live_elsewhere::Elsewhere;
+use crate::live_lines::{LineOf, Said};
 use crate::math::{Math, MathInput, Open, input, num, place};
 use crate::off_scale::OffScaleCells;
 use crate::session::Session;
@@ -74,6 +75,9 @@ pub(crate) enum AutoRule {
         /// The cell line, when the plate map names it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cells: Option<LineOf>,
+        /// The samples outside those gated together whose gap `usual` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elsewhere: Option<Elsewhere>,
     },
     /// The outline through a point, drawn with the Auto gate tool.
     Contour { point: [f64; 2] },
@@ -189,6 +193,9 @@ pub(crate) struct Fit {
     /// Why the gate is worth a look, in words, when it is.
     #[serde(default)]
     review: Option<String>,
+    /// What holds for its whole cell line, in words, for a live gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line_note: Option<String>,
 }
 
 /// The record of one automatic gate.
@@ -261,6 +268,7 @@ impl AutoRecord {
                 per_scatter,
                 off_scale: None,
                 cells: None,
+                elsewhere: None,
             },
             _ => return None,
         };
@@ -283,6 +291,7 @@ impl AutoRecord {
                 clusters: fit.clusters,
                 placed,
                 review,
+                line_note: None,
             }),
             version: env!("CARGO_PKG_VERSION").to_owned(),
         })
@@ -322,6 +331,7 @@ impl AutoRecord {
                 clusters: fit.clusters,
                 placed: Placed::Outline,
                 review,
+                line_note: None,
             }),
             version: env!("CARGO_PKG_VERSION").to_owned(),
         })
@@ -353,6 +363,7 @@ impl AutoRecord {
                 clusters: of,
                 placed: Placed::Valley,
                 review,
+                line_note: None,
             }),
             version: env!("CARGO_PKG_VERSION").to_owned(),
         })
@@ -384,6 +395,7 @@ impl AutoRecord {
                 clusters: 1,
                 placed: Placed::Outline,
                 review: caution.filter(|_| marked),
+                line_note: None,
             }),
             version: env!("CARGO_PKG_VERSION").to_owned(),
         }
@@ -403,6 +415,26 @@ impl AutoRecord {
             *cells = line;
         }
         self
+    }
+
+    /// The record of a live gate with what is said of its cell line and the
+    /// samples elsewhere that placed the line.
+    pub(crate) fn with_said(mut self, said: Option<&Said>, from: Option<Elsewhere>) -> AutoRecord {
+        if let Some(fit) = &mut self.fit {
+            fit.line_note = said.and_then(|said| said.note.clone());
+        }
+        if let AutoRule::Live { elsewhere, .. } = &mut self.rule {
+            *elsewhere = from;
+        }
+        self
+    }
+
+    /// The samples outside those gated together that placed a live line.
+    fn elsewhere(&self) -> Option<Elsewhere> {
+        match &self.rule {
+            AutoRule::Live { elsewhere, .. } => *elsewhere,
+            _ => None,
+        }
     }
 
     /// The cell line whose own samples placed the gate.
@@ -557,6 +589,7 @@ impl AutoRecord {
                 per_scatter,
                 off_scale,
                 cells,
+                elsewhere: _,
             } => {
                 let what = if *per_scatter {
                     format!("{} per unit of {}", self.x, self.y)
@@ -565,9 +598,13 @@ impl AutoRecord {
                 };
                 inputs.push(input(format!("The line: {what}"), num(*ratio)));
                 inputs.push(MathInput {
-                    name: match self.own_line() {
-                        Some(line) => format!("The usual gap of the samples of {line}"),
-                        None => "The usual gap of the samples gated together".into(),
+                    name: match (self.own_line(), self.elsewhere()) {
+                        (_, Some(from)) if from.unstained => {
+                            format!("Where dyed cells begin, from {}", from.who())
+                        }
+                        (_, Some(from)) => format!("The usual gap of {}", from.who()),
+                        (Some(line), _) => format!("The usual gap of the samples of {line}"),
+                        _ => "The usual gap of the samples gated together".into(),
                     },
                     value: Some(usual.map_or_else(|| "none found".to_owned(), num)),
                     open: None,
@@ -708,6 +745,9 @@ impl AutoRecord {
             Placed::Shared => format!("The cells of {sample} form one group with no gap of their own, so the gap of the other samples and the width of the group placed the line."),
             Placed::Spread => "No gap between live and dead cells was found, so the line lies 3 standard deviations beside the live cells.".to_owned(),
         };
+        if let Some(from) = self.elsewhere() {
+            return Some(from.sentence());
+        }
         Some(match &self.rule {
             AutoRule::Live {
                 cells: Some(line), ..
@@ -832,29 +872,62 @@ pub struct AutoMark {
     pub changed: bool,
 }
 
+/// The arguments of `gates.live.notes`.
+#[derive(Debug, Default, Deserialize)]
+pub struct LiveNotesArgs {
+    /// The samples, or nothing for all of them.
+    #[serde(default)]
+    pub samples: Option<Vec<u64>>,
+}
+
+/// What holds for the live gates of a whole cell line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LiveNote {
+    /// The note, in words.
+    pub note: String,
+    /// The samples of the line.
+    pub samples: Vec<u64>,
+}
+
+/// The records of a sample's automatic gates with their populations. The
+/// stored tree is enough, so a whole workspace is looked through without
+/// setting up a sample.
+fn auto_records(
+    open: &crate::session::Open,
+    sample: u64,
+) -> Result<Vec<(PopulationId, &StoredPopulation, AutoRecord)>, AppError> {
+    if !open.samples.contains_key(&sample) {
+        return Err(AppError::not_found(format!(
+            "The workspace has no sample {sample}."
+        )));
+    }
+    let key = sample.to_string();
+    let mut records = Vec::new();
+    for (id, stored) in open
+        .model
+        .tree(&key)
+        .into_iter()
+        .flat_map(|def| def.populations())
+    {
+        let Some(bytes) = open.file.get(AUTO_GATE_KIND, &population_key(&key, id))? else {
+            continue;
+        };
+        // A record this FlowGo cannot read says nothing here; math.gate says
+        // that it is damaged.
+        if let Ok(record) = serde_json::from_slice::<AutoRecord>(&bytes) {
+            records.push((id, stored, record));
+        }
+    }
+    Ok(records)
+}
+
 impl Session {
     /// The automatic gates of a sample that were marked as worth a look.
     pub fn auto_marks(&self, sample: u64) -> Result<Vec<AutoMark>, AppError> {
         let guard = self.lock();
         let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
-        if !open.samples.contains_key(&sample) {
-            return Err(AppError::not_found(format!(
-                "The workspace has no sample {sample}."
-            )));
-        }
-        // The stored tree is enough, so a whole workspace is looked through
-        // without setting up a sample.
-        let key = sample.to_string();
         let mut marks = Vec::new();
-        for (id, stored) in open.model.tree(&key).iter().flat_map(|def| def.populations()) {
-            let Some(bytes) = open.file.get(AUTO_GATE_KIND, &population_key(&key, id))? else {
-                continue;
-            };
-            // A record this FlowGo cannot read says nothing here; math.gate
-            // says that it is damaged.
-            let Ok(record) = serde_json::from_slice::<AutoRecord>(&bytes) else {
-                continue;
-            };
+        for (id, stored, record) in auto_records(open, sample)? {
             if let Some(reason) = record.fit.as_ref().and_then(|fit| fit.review.clone()) {
                 marks.push(AutoMark {
                     population: id.0,
@@ -865,6 +938,36 @@ impl Session {
             }
         }
         Ok(marks)
+    }
+
+    /// What was said of whole cell lines when their live gates were placed,
+    /// for the samples whose gate is as it was placed.
+    pub fn live_notes(&self, arguments: &LiveNotesArgs) -> Result<Vec<LiveNote>, AppError> {
+        let guard = self.lock();
+        let open = guard.as_ref().ok_or_else(AppError::no_workspace)?;
+        let samples: Vec<u64> = match &arguments.samples {
+            Some(samples) => samples.clone(),
+            None => open.samples.keys().copied().collect(),
+        };
+        let mut notes: Vec<LiveNote> = Vec::new();
+        for sample in samples {
+            for (_, stored, record) in auto_records(open, sample)? {
+                let Some(note) = record.fit.as_ref().and_then(|fit| fit.line_note.as_ref()) else {
+                    continue;
+                };
+                if !record.still(stored) {
+                    continue;
+                }
+                match notes.iter_mut().find(|held| held.note == *note) {
+                    Some(held) => held.samples.push(sample),
+                    None => notes.push(LiveNote {
+                        note: note.clone(),
+                        samples: vec![sample],
+                    }),
+                }
+            }
+        }
+        Ok(notes)
     }
 
     /// The populations of a sample that hold the cells brighter than a
@@ -1011,6 +1114,8 @@ impl Session {
                     .unwrap_or("the sample it was placed on"),
                 None => "this sample",
             };
+            math.notes
+                .extend(record.fit.as_ref().and_then(|fit| fit.line_note.clone()));
             math.notes.extend(record.how(on));
             math.notes.extend(record.off_scale_note());
         }
