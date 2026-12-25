@@ -32,7 +32,7 @@ use crate::off_scale_results::{
 use crate::session::Session;
 use crate::tables::{
     ColumnRecord, ColumnSpec, Format, PreviewRow, Problems, RunTable, Shares, TablePreview, TableRecord,
-    formula_problems, table_error,
+    formula_problems, population_at, table_error,
 };
 
 /// The most columns whose values make a condition.
@@ -314,21 +314,33 @@ pub(crate) fn label(holds: &[Option<String>]) -> String {
     held.join(" · ")
 }
 
-/// A mean against its control's, or why there is none.
-fn against(how: How, mean: f64, control: f64) -> Result<f64, &'static str> {
-    match how {
-        How::Difference => Ok(mean - control),
-        How::Ratio if control > 0.0 => Ok(mean / control),
-        How::Ratio => Err("The control's mean is not above zero, so a ratio to it says nothing."),
+/// Why a condition has no ratio to its control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RatioGap {
+    /// The control's mean is zero or below.
+    Control,
+    /// The condition's own mean is below zero.
+    Mean,
+}
+
+impl RatioGap {
+    /// What is not as a ratio needs it, for one condition.
+    fn because(self) -> &'static str {
+        match self {
+            RatioGap::Control => "the control's mean is not above zero",
+            RatioGap::Mean => "the condition's own mean is below zero",
+        }
     }
 }
 
-/// Which way a comparison can be off when its two means can.
-fn limit_against(how: How, mean: f64, own: Option<Limit>, control: Option<Limit>) -> Option<Limit> {
-    // A negative mean gets closer to zero as the control grows.
-    let grows = how == How::Ratio && mean < 0.0;
-    let control = control.map(|limit| if grows { limit } else { limit.turned() });
-    Limit::both(own, control)
+/// A mean against its control's, or why there is none.
+fn against(how: How, mean: f64, control: f64) -> Result<f64, RatioGap> {
+    match how {
+        How::Difference => Ok(mean - control),
+        How::Ratio if control > 0.0 && mean >= 0.0 => Ok(mean / control),
+        How::Ratio if control > 0.0 => Err(RatioGap::Mean),
+        How::Ratio => Err(RatioGap::Control),
+    }
 }
 
 /// How a comparison is written: a ratio is a plain number, and a difference
@@ -345,8 +357,9 @@ fn compared(value: f64, how: How, column: &ColumnDefinition, style: NumberStyle)
     written(value, as_column, style).0
 }
 
-/// The conditions without a ratio because of their control, by column.
-type NoRatio = BTreeMap<usize, Vec<String>>;
+/// The conditions without a ratio although both means are there, by column
+/// and reason.
+type NoRatio = BTreeMap<(usize, RatioGap), Vec<String>>;
 
 /// Some of these names, and how many more there are.
 pub(crate) fn some_of(names: &[String]) -> String {
@@ -473,7 +486,8 @@ impl<'t> Results<'t> {
         let (base, _) = self.spread(control, column, style).mean?;
         against(self.how(), mean, base).ok()?;
         let limit = |wells: &[usize]| self.off_scale(wells, column).and_then(|share| share.limit);
-        limit_against(self.how(), mean, limit(&row.wells), limit(control))
+        // The higher the control, the lower the comparison.
+        Limit::both(limit(&row.wells), limit(control).map(Limit::turned))
     }
 
     /// What to know of a mean that rests on cells off scale.
@@ -733,8 +747,8 @@ impl<'t> Results<'t> {
         let (control, _) = self.spread(wells, column, style).mean?;
         match against(self.how(), *mean, control) {
             Ok(value) => Some(compared(value, self.how(), &self.columns[column], style)),
-            Err(_) => {
-                no_ratio.entry(column).or_default().push(row.label());
+            Err(why) => {
+                no_ratio.entry((column, why)).or_default().push(row.label());
                 None
             }
         }
@@ -797,11 +811,12 @@ impl<'t> Results<'t> {
 
     /// Says which ratios are left out.
     fn explain_ratios(&self, no_ratio: &NoRatio, problems: &mut Problems) {
-        for (column, rows) in no_ratio {
+        for ((column, why), rows) in no_ratio {
             problems.add(format!(
-                "{} has no ratio in {} of the conditions, because the control's mean is not above zero. Use the difference. They are: {}.",
+                "{} has no ratio in {} of the conditions, because {}. Use the difference. They are: {}.",
                 self.columns[*column].label(),
                 rows.len(),
+                why.because(),
                 some_of(rows)
             ));
         }
@@ -875,7 +890,10 @@ impl<'t> Results<'t> {
                         let cell = compared(value, how, &self.columns[column], style);
                         rounded(&mut math, cell.text());
                     }
-                    Err(why) => math.notes.push(format!("{why} Use the difference.")),
+                    Err(why) => math.notes.push(format!(
+                        "There is no ratio, because {}. Use the difference.",
+                        why.because()
+                    )),
                 },
                 (None, _) => math
                     .notes
@@ -1002,6 +1020,69 @@ impl Session {
         (wells, left_out)
     }
 
+    /// The wells a table by condition is made of: those that hold something
+    /// and have at least one of the populations its columns name. A plate
+    /// that is not gated would only add rows without a number. When no well
+    /// has any, all stay, so that the table says what is missing.
+    fn table_wells(
+        &self,
+        table: &TableRecord,
+        by: &[String],
+        samples: &[u64],
+        problems: &mut Problems,
+    ) -> (Vec<Well>, usize) {
+        let (wells, left_out) = self.wells(by, samples, problems);
+        let paths: BTreeSet<&[String]> = table
+            .columns
+            .iter()
+            .filter_map(|column| match &column.value {
+                ColumnSpec::Statistic { path, .. } => Some(path.as_slice()),
+                _ => None,
+            })
+            .collect();
+        let has_one = |well: &Well| {
+            // A sample that cannot be read says so when its values are.
+            self.sampled(well.sample).map_or(true, |sample| {
+                paths.iter().any(|path| population_at(&sample, path).is_some())
+            })
+        };
+        let (gated, ungated): (Vec<Well>, Vec<Well>) = wells.into_iter().partition(has_one);
+        if gated.is_empty() || ungated.is_empty() {
+            return (if gated.is_empty() { ungated } else { gated }, left_out);
+        }
+        let one = ungated.len() == 1;
+        let mut line = format!(
+            "{} {} none of the table's populations, so {} left out.",
+            ungated.len(),
+            if one { "sample has" } else { "samples have" },
+            if one { "it is" } else { "they are" },
+        );
+        let rows: BTreeSet<&[Option<String>]> = gated.iter().map(|well| well.holds.as_slice()).collect();
+        let mut gone: Vec<String> = Vec::new();
+        for well in ungated
+            .iter()
+            .filter(|well| !rows.contains(well.holds.as_slice()))
+        {
+            let label = label(&well.holds);
+            if !gone.contains(&label) {
+                gone.push(label);
+            }
+        }
+        if !gone.is_empty() {
+            line.push_str(&format!(
+                " {} no row for that reason: {}.",
+                if gone.len() == 1 {
+                    "1 condition has".to_owned()
+                } else {
+                    format!("{} conditions have", gone.len())
+                },
+                some_of(&gone)
+            ));
+        }
+        problems.add(line);
+        (gated, left_out)
+    }
+
     /// Fills in the values of every column of the table for these samples,
     /// formulas included.
     fn well_values(
@@ -1031,7 +1112,7 @@ impl Session {
         problems: &mut Problems,
     ) -> Result<Results<'t>, AppError> {
         let conditions = conditions_of(table)?;
-        let (mut wells, left_out) = self.wells(&conditions.by, samples, problems);
+        let (mut wells, left_out) = self.table_wells(table, &conditions.by, samples, problems);
         // A formula may read the rows of samples that are in no condition.
         let mut values: BTreeMap<u64, (Vec<Value>, Shares)> =
             if formula::reads_other_rows(&table.definition()) {
@@ -1110,7 +1191,7 @@ impl Session {
             ));
         }
         let mut problems = Problems::default();
-        let (wells, _) = self.wells(&conditions.by, &samples, &mut problems);
+        let (wells, _) = self.table_wells(&table, &conditions.by, &samples, &mut problems);
         let mut results = Results::new(&table, conditions, wells);
         let row = results
             .rows
@@ -1408,10 +1489,14 @@ mod tests {
     }
 
     #[test]
-    fn a_ratio_needs_a_control_above_zero() {
+    fn a_ratio_needs_a_control_above_zero_and_a_mean_not_below() {
         assert_eq!(against(How::Ratio, 6.0, 2.0), Ok(3.0));
-        assert!(against(How::Ratio, 6.0, 0.0).is_err());
-        assert!(against(How::Ratio, 6.0, -2.0).is_err());
-        assert_eq!(against(How::Difference, 6.0, -2.0), Ok(8.0));
+        assert_eq!(against(How::Ratio, 0.0, 2.0), Ok(0.0));
+        assert_eq!(against(How::Ratio, 6.0, 0.0), Err(RatioGap::Control));
+        assert_eq!(against(How::Ratio, 6.0, -2.0), Err(RatioGap::Control));
+        assert_eq!(against(How::Ratio, -6.0, 2.0), Err(RatioGap::Mean));
+        // Two means below zero would give a ratio above it.
+        assert_eq!(against(How::Ratio, -6.0, -2.0), Err(RatioGap::Control));
+        assert_eq!(against(How::Difference, -6.0, 2.0), Ok(-8.0));
     }
 }

@@ -776,7 +776,7 @@ impl ColumnRecord {
 }
 
 /// A population's id in a sample, by its path of names.
-fn population_at(sample: &Sampled, path: &[String]) -> Option<Option<u64>> {
+pub(crate) fn population_at(sample: &Sampled, path: &[String]) -> Option<Option<u64>> {
     let mut population = None;
     for name in path {
         let (id, _) = sample

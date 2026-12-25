@@ -361,6 +361,32 @@ fn a_ratio_to_nothing_is_left_empty_and_bad_input_is_refused() {
     assert_eq!(row[8..], ["2000", "", "1", ""]);
     assert!(preview["problems"].to_string().contains("not above zero"));
 
+    // This one is below zero for HER2 at 2, whose control A2 is above it.
+    let below = json!({ "kind": "formula", "formula": "3009.5 - <Cell column=\"Median (FSC-A)\"/>", "rename": "Below" });
+    let compare = |how: &str| json!({ "by": ["Dose", "Stain", "Cells"], "compare": { "column": "Stain", "control": "IgG1", "as": how } });
+    let id = b.table(json!([median(), below.clone()]), compare("ratio"));
+    let preview = b.preview(id);
+    let row = |preview: &Value| {
+        let rows = cells(preview).into_iter();
+        let mut rows = rows.filter(|row| row[..3] == ["2", "HER2", "HeLa"]);
+        let row = rows.next().unwrap();
+        row[8..].iter().map(|cell| (*cell).to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(row(&preview), ["-1000", "", "1", ""]);
+    let problems = preview["problems"].to_string();
+    assert!(
+        problems.contains("Below has no ratio in 3 of the conditions, because the condition's own mean is below zero. Use the difference. They are: 2 · HER2 · HeLa; 10 · "),
+        "{problems}"
+    );
+    let math = b.call(
+        "math.condition",
+        json!({ "id": id, "column": 1, "part": "compare", "values": ["2", "HER2", "HeLa"] }),
+    );
+    assert_eq!(math["result"], Value::Null);
+    assert!(math["notes"].to_string().contains("own mean is below zero"));
+    let id = b.table(json!([median(), below]), compare("difference"));
+    assert_eq!(row(&b.preview(id)), ["-1000", "", "1", "-2000"]);
+
     let bad = json!({ "columns": [], "conditions": { "by": ["Cells"], "compare": { "column": "Stain", "control": "x" } } });
     assert!(b.refused("tables.create", bad).contains("do not go by Stain"));
     let plain = b.table(json!([median()]), Value::Null);
@@ -368,6 +394,57 @@ fn a_ratio_to_nothing_is_left_empty_and_bad_input_is_refused() {
         "math.condition",
         json!({ "id": plain, "column": 0, "part": "mean", "values": [] }),
     );
+}
+
+#[test]
+fn samples_without_the_tables_gates_add_no_rows() {
+    let b = bench("ungated");
+    let samples = b.call("samples.list", json!({}));
+    let samples: Vec<&Value> = samples.as_array().unwrap().iter().map(|row| &row["id"]).collect();
+    let live = |stat: &str| json!({ "kind": "statistic", "path": ["Live"], "stat": stat, "parameter": (stat == "median").then_some("FSC-A") });
+    let compare = json!({ "by": ["Cells", "Stain"], "compare": { "column": "Stain", "control": "IgG1" } });
+    let id = b.table(json!([live("median"), live("count")]), compare.clone());
+    // No sample is gated: every row stays, and the reason is said.
+    let preview = b.preview(id);
+    assert_eq!(cells(&preview).len(), 6);
+    assert!(preview["problems"].to_string().contains("has no population Live"));
+
+    // A1 to A3 and A7 are gated, so K562 HER3 and two of HeLa's have no row.
+    for at in [0, 1, 2, 6] {
+        b.call(
+            "gates.add",
+            json!({ "sample": samples[at], "name": "Live", "gate": { "type": "range", "x": 0, "range": { "min": 0.0 } } }),
+        );
+    }
+    let preview = b.preview(id);
+    let rows: Vec<Vec<&str>> = cells(&preview).iter().map(|row| row[..6].to_vec()).collect();
+    assert_eq!(
+        rows,
+        [
+            ["HeLa", "IgG1", "IgG1", "1510", "707", "2"],
+            ["HeLa", "HER2", "IgG1", "3010", "", "1"],
+            ["K562", "IgG1", "IgG1", "7010", "", "1"],
+        ]
+    );
+    let problems = preview["problems"].to_string();
+    assert!(
+        problems.contains("4 samples have none of the table's populations, so they are left out. 3 conditions have no row for that reason: "),
+        "{problems}"
+    );
+    assert!(!problems.contains("has no population"), "{problems}");
+    let math = json!({ "id": id, "column": 0, "part": "mean", "values": ["HeLa", "HER2"] });
+    assert_eq!(
+        b.call("math.condition", math)["inputs"].as_array().unwrap().len(),
+        1
+    );
+    let path = b.dir.join("gated.xlsx");
+    let report = b.call("tables.export", json!({ "id": id, "path": path }));
+    assert_eq!(report["rows"], 3);
+    assert_eq!(b.sheet(&path, "Wells").len(), 5);
+
+    // A column over all events has a value for every sample, so all stay.
+    let id = b.table(json!([live("median"), median()]), compare);
+    assert_eq!(cells(&b.preview(id)).len(), 6);
 }
 
 #[test]
