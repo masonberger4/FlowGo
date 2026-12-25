@@ -91,10 +91,10 @@ export const TIGHTNESS: readonly { value: AutoTightness; name: string; hint: str
   { value: "tight", name: "Tight", hint: "Keeps only the dense middle of each cluster." },
 ];
 
-type Outcome = Pick<AutoPlateReport, "gated" | "shared" | "lone" | "borrowed" | "review" | "skipped">;
+type Outcome = Pick<AutoPlateReport, "gated" | "shared" | "lone" | "borrowed" | "off_scale" | "review" | "skipped">;
 
 /** What a gated plate comes to: one line, and the lines behind "Details". */
-export function autoOutcome({ gated, shared, lone, borrowed, review, skipped }: Outcome): { text: string; notes: string[] } {
+export function autoOutcome({ gated, shared, lone, borrowed, off_scale, review, skipped }: Outcome): { text: string; notes: string[] } {
   const looked = new Set(review.map((entry) => entry.sample)).size;
   const notes: string[] = [];
   if (looked > 0) {
@@ -108,6 +108,14 @@ export function autoOutcome({ gated, shared, lone, borrowed, review, skipped }: 
   }
   if (borrowed > 0) {
     notes.push(`${plural(borrowed, "sample shows", "samples show")} no live and dead groups apart, so the live gate goes where the other samples have their gap.`);
+  }
+  for (const off of off_scale) {
+    const cells = `${plural(off.cells, "cell is", "cells are")} too bright for the instrument in ${off.detectors.join(", ")}, and unmixing gets the viability dye of such cells wrong.`;
+    notes.push(
+      off.read_on.length > 0
+        ? `${cells} The live gate reads their dye on ${off.read_on.join(", ")} instead and keeps ${off.kept.toLocaleString("en-US")} of them.`
+        : `${cells} No detector shows the dye alone, so the live gate leaves them out.`,
+    );
   }
   for (const entry of skipped.slice(0, 5)) notes.push(`${entry.name} was left as it was. ${entry.reason}`);
   if (skipped.length > 5) {

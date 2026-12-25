@@ -15,7 +15,7 @@
 
 use std::collections::BTreeMap;
 
-use flowgo_analysis::{AddChain, CacheSource, NamedRule};
+use flowgo_analysis::{AddChain, CacheSource, NamedRule, SetScale};
 use flowgo_gate::{
     AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, Check, EventSource, GateError, OWN_FIT_EVENTS,
     ParameterId, Placement, PopulationId, Pulse, Scales, Tightness, auto_gate, auto_gate_each,
@@ -27,6 +27,7 @@ use crate::analysis::{Sampled, execute};
 use crate::auto_record::{AddAuto, AutoRecord};
 use crate::error::AppError;
 use crate::gating::{GateReport, GateSpec};
+use crate::off_scale::{OffScale, PutDerivedRecord, Ready};
 use crate::session::Session;
 
 /// The arguments of `gates.auto.preview`.
@@ -300,6 +301,9 @@ pub struct AutoPlateReport {
     /// Of those, the samples whose cells form one group on the viability
     /// dye, so that the gap of the other samples placed their live gate.
     pub borrowed: usize,
+    /// The live gates that are on a corrected dye, because some samples
+    /// hold cells too bright for the instrument.
+    pub off_scale: Vec<OffScale>,
     /// The gates worth a look, sample by sample, and why.
     pub review: Vec<AutoReview>,
     /// Samples left as they were, and why.
@@ -320,13 +324,6 @@ pub(crate) fn scales_for(
         }
     }
     Ok(scales)
-}
-
-/// A sample ready to be gated with the others of its group.
-struct Ready {
-    sample: Sampled,
-    scales: Scales,
-    source: CacheSource,
 }
 
 impl Session {
@@ -482,6 +479,7 @@ impl Session {
 
         let mut commands: Vec<Box<dyn Command + Send>> = Vec::new();
         let mut review: Vec<AutoReview> = Vec::new();
+        let mut off_scale: Vec<OffScale> = Vec::new();
         let (mut gated, mut shared, mut lone, mut borrowed) = (0, 0, 0, 0);
         for (positions, mut group) in groups {
             // The forward and side scatter areas, from the gate placed on both.
@@ -514,7 +512,7 @@ impl Session {
                     .collect();
                 auto_gate_each(&steps, &mut samples, OWN_FIT_EVENTS)
             };
-            let series = match fitted {
+            let mut series = match fitted {
                 Ok(series) => series,
                 Err(GateError::AutoGate(why)) => {
                     for ready in &group {
@@ -528,10 +526,40 @@ impl Session {
                 }
                 Err(other) => return Err(other.into()),
             };
+            // The first live gate on a dye against a side scatter is placed
+            // again where some cells are too bright to unmix.
+            let live = named.iter().position(|(_, _, y, (method, _))| {
+                matches!(method, AutoMethod::Live) && scatter_area(y).is_some()
+            });
+            let corrected = match live {
+                Some(live) => self.correct_live(&steps, live, &mut group, &mut series)?,
+                None => None,
+            }
+            .unwrap_or_default();
+            for record in &corrected.new {
+                commands.push(Box::new(PutDerivedRecord(record.clone())));
+            }
+            off_scale.extend(corrected.report);
             let wanted: Vec<ParameterId> = positions.iter().flat_map(|(x, y)| [*x, *y]).collect();
             let together = group.len();
-            for (ready, gates) in group.iter().zip(series) {
+            for (at, (ready, gates)) in group.iter().zip(series).enumerate() {
                 self.store_scales(&ready.sample, &wanted, &mut commands)?;
+                let own = corrected.samples.get(at).cloned().flatten();
+                // The names by position, with that of the corrected dye.
+                let mut names = ready.sample.names.clone();
+                if let Some(live) = live.filter(|_| !corrected.samples.is_empty()) {
+                    let dye = &named[live].1;
+                    names.resize(corrected.position, String::new());
+                    names.push(own.as_ref().map_or(dye, |own| &own.name).clone());
+                }
+                if let Some(own) = &own {
+                    commands.push(Box::new(SetScale {
+                        tree: ready.sample.key.clone(),
+                        parameter: own.name.clone(),
+                        scale: ready.scales.get(corrected.position).cloned(),
+                        nudge: false,
+                    }));
+                }
                 gated += 1;
                 shared += usize::from(gates.iter().any(|gate| gate.fit.pooled));
                 let placed =
@@ -540,7 +568,11 @@ impl Session {
                 borrowed += placed(Placement::Shared);
                 let mut populations = Vec::with_capacity(gates.len());
                 let mut records = Vec::with_capacity(gates.len());
-                for (found, (_, x, y, (method, tightness))) in gates.into_iter().zip(&named) {
+                for (step, (found, (_, x, y, (method, tightness)))) in
+                    gates.into_iter().zip(&named).enumerate()
+                {
+                    let own = own.as_ref().filter(|_| live == Some(step));
+                    let x = own.map_or(x, |own| &own.name);
                     let reason = found.fit.check.map(|check| reason_of(check, &found.fit));
                     review.extend(reason.iter().map(|reason| AutoReview {
                         sample: ready.sample.id,
@@ -548,15 +580,16 @@ impl Session {
                         gate: found.name.clone(),
                         reason: reason.clone(),
                     }));
-                    records.push(AutoRecord::placed(
+                    let record = AutoRecord::placed(
                         (method, *tightness),
                         (x, y),
                         &found.gate,
                         &found.fit,
                         together,
                         reason,
-                    ));
-                    populations.push((found.name, NamedRule::gate(found.gate, &ready.sample.names)?));
+                    );
+                    records.push(record.map(|record| record.with_off_scale(own.map(|own| &own.cells))));
+                    populations.push((found.name, NamedRule::gate(found.gate, &names)?));
                 }
                 commands.push(Box::new(AddAuto {
                     chain: AddChain {
@@ -589,6 +622,7 @@ impl Session {
             shared,
             lone,
             borrowed,
+            off_scale,
             review,
             skipped,
         })

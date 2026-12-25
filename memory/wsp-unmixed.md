@@ -7,7 +7,7 @@ Code: `as_flowjos`, `named_first` and `shown_axes` in crates/flowgo-app/src/flow
 - A matrix made in FlowGo gets `weightOptAlgorithmType="OLS"` (spectral only), `version`, `status` and a `transforms:id` made from its content, so that a second save gives the same file. One that came from a file keeps its own attributes.
 - The detectors the results are named after come first in every row. FlowKit 1.3.2 refuses a spectral matrix in any other order, and one without `weightOptAlgorithmType`. That FlowJo needs either is unverified.
 - Every axis is written as FlowGo shows it, the fitted defaults included (unmixed dyes, A8 scatter): FlowJo's gate counts depend on the axis (flowjo-gate-rule.md). They come back as stored axes.
-- Not written: derived parameters and results of t-SNE, UMAP and FlowSOM. A gate on one is written and named in the save's notes. The controls and quality figures of a matrix stay in the .flowgo file only.
+- Not written: derived parameters and results of t-SNE, UMAP and FlowSOM. A gate on one is written and named in the save's notes; a gate on a dye corrected for cells off scale goes on the unmixed dye instead (off-scale-cells.md). The controls and quality figures of a matrix stay in the .flowgo file only.
 
 ## Checked
 - A private unmixed plate of 96 A8 files with 768 gates, one on each unmixed result among them: every count, median, label and axis came back the same.

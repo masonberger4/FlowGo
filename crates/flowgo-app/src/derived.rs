@@ -13,13 +13,15 @@
 
 use std::collections::BTreeMap;
 
-use flowgo_analysis::{BoundFormula, Formula};
+use flowgo_analysis::{BoundFormula, Formula, MatrixId};
+use flowgo_comp::Unmixer;
 use flowgo_journal::Step;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::gate_report;
 use crate::error::AppError;
 use crate::gating::GateReport;
+use crate::off_scale::Corrects;
 use crate::session::{Open, Session, run};
 
 /// The kind of a stored derived parameter. The object id is a number.
@@ -29,10 +31,10 @@ pub const DERIVED_KIND: &str = "derived";
 const MAX_NAME_CHARS: usize = 120;
 
 /// The most derived parameters a workspace can hold.
-const MAX_DERIVED: usize = 200;
+pub(crate) const MAX_DERIVED: usize = 200;
 
 /// The axis range a new derived parameter is shown on unless one is given.
-const DEFAULT_MAX: f64 = 262_144.0;
+pub(crate) const DEFAULT_MAX: f64 = 262_144.0;
 
 /// A derived parameter as the workspace file stores it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -47,6 +49,10 @@ pub struct DerivedRecord {
     pub min: f64,
     /// The high end of the parameter's default linear axis.
     pub max: f64,
+    /// The unmixed dye it stands for in live gates, when `gates.auto.plate`
+    /// made it for cells off scale.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrects: Option<Corrects>,
 }
 
 /// One derived parameter, for the interface.
@@ -232,16 +238,24 @@ impl Session {
                 samples: 0,
             })
             .collect();
-        // Count per parameter list, not per sample: a plate shares a few.
-        let mut by_panel: BTreeMap<&str, usize> = BTreeMap::new();
-        for sample in open.samples.values() {
-            *by_panel.entry(sample.panel.as_str()).or_default() += 1;
+        // Count per parameter list and matrix, not per sample: a plate
+        // shares a few.
+        let mut alike: BTreeMap<(&str, Option<MatrixId>), usize> = BTreeMap::new();
+        for (id, sample) in &open.samples {
+            let matrix = open.model.matrix_of(&id.to_string());
+            *alike.entry((sample.panel.as_str(), matrix)).or_default() += 1;
         }
-        for (panel, count) in by_panel {
+        for ((panel, matrix), count) in alike {
             let Some(panel) = open.panels.get(panel) else {
                 continue;
             };
             let mut names: Vec<String> = panel.parameters.iter().map(|p| p.name.clone()).collect();
+            if let Some(matrix) = matrix.and_then(|id| open.model.matrix(id)) {
+                let own: Vec<&str> = names.iter().map(String::as_str).collect();
+                if let Ok(unmixer) = Unmixer::new(matrix, &own) {
+                    names.extend(unmixer.output_names().iter().cloned());
+                }
+            }
             let start = names.len();
             for_sample(&records, &mut names);
             for name in &names[start..] {
@@ -292,12 +306,18 @@ impl Session {
                 "A derived parameter's axis needs a low end below its high end.",
             ));
         }
+        let formula = arguments.formula.trim().to_owned();
+        // With another formula it is the person's own.
+        let corrects = old
+            .filter(|old| old.formula == formula)
+            .and_then(|old| old.corrects.clone());
         let record = DerivedRecord {
             v: 1,
             name,
-            formula: arguments.formula.trim().to_owned(),
+            formula,
             min,
             max,
+            corrects,
         };
         if old == Some(&record) {
             return gate_report(open, None);
@@ -363,6 +383,7 @@ mod tests {
             formula: formula.into(),
             min: 0.0,
             max: 10.0,
+            corrects: None,
         }
     }
 

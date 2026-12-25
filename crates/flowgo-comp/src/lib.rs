@@ -90,6 +90,7 @@ pub mod leftover;
 mod linalg;
 mod mask;
 mod matrix;
+pub mod own_light;
 pub mod quality;
 pub mod suggest;
 mod unmix;

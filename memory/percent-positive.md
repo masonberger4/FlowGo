@@ -8,7 +8,7 @@
 - The gates do not follow a later change of the control, its gates or the matrix. Place them again.
 
 ## The percentage goes beside the median, never instead of it
-A control with a bright tail puts its 99th percentile in the tail, and then hardly any cell is positive although the medians differ by a lot. A few percent of such cells are enough. On some private plates nearly every control has them, and there the percentages say nothing. Most such cells are off the instrument's scale: off-scale-cells.md. So:
+A control with a bright tail puts its 99th percentile in the tail, and then hardly any cell is positive although the medians differ by a lot. A few percent of such cells are enough. On some private plates nearly every control has them, and there the percentages say nothing. Many such cells were dead ones off the instrument's scale, which the live gate now leaves out (off-scale-cells.md); tails remain in some controls. So:
 - `ControlCheck::Tail`: the cut is more than 8 lower spreads (median less the 15.87th percentile) above the median. Without a tail, controls were at 2.6 to 7.3.
 - `Top`: the cut is above a third of the axis's largest value, for controls whose main group is itself bright, which the first test cannot see.
 - `Few`: fewer than 5 cells above the cut (under 500 cells at the 99th percentile). With none above it (under 100) there is no gate.
