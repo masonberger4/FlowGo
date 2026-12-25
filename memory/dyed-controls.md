@@ -6,7 +6,7 @@
 ## Why controls are compared beyond the glow
 - Least squares gives a stain the same result whatever its row holds of other rows of the matrix: only the part outside their span matters. Wells with other cells or more dye differ exactly in those parts. So with autofluorescence rows, two controls agree when their signatures agree once the glow and every dye found by colour are taken out (`Sight`, `Glow::beyond`).
 - Only the glow and by-colour dyes are taken out, never an ordinary stain: a control that holds some of another real stain would shift that stain's values, and must keep disagreeing.
-- The pooled row itself is still the mean of raw medians. It holds some dye and glow (a dyed well's stained events less an undyed unstained control). The stain's result does not depend on that; the dye's own value in very bright cells does, a little. Not measured.
+- The pooled row itself is still the mean of raw medians. It holds some dye and glow (a dyed well's stained events less an undyed unstained control). The stain's result does not depend on that; the dye's own value in very bright cells does, enough to keep dead ones as live. The dye's light is taken out again afterwards: bright-cells-dye.md.
 
 ## Two stains of one colour (choices, FlowGo's own)
 - The stain whose controls show a second colour gives the shared one up: its controls of the shared colour are set aside (`Reason::ShowsOnly`, counted in the stain's note and in `shows_only` of the quality row) and its row is made from the rest. "A second colour" is a weak or better row once those controls are set aside.

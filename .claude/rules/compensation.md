@@ -27,5 +27,5 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `wrong-color.md`: a stain whose controls do not have the colour of the dye it is named after
 - `unexplained-light.md`: the check of a plate's samples for light no row explains, such as a dye without a control
 - `off-scale-cells.md`: saturated cells, whose unmixed dye is wrong, and how the live gate reads it instead
-- `bright-cells-dye.md`: why that reading is held back to be steady, and dead cells kept among very bright ones on scale
+- `bright-cells-dye.md`: why that reading is held back to be steady, and how the dye's light is taken out of the stain's row so that dead bright cells on scale are not kept
 - `below-zero.md`: the check for cells that read below zero in the raw data, which makes stain values negative

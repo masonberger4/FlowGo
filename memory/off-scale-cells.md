@@ -19,7 +19,7 @@ flowgo-comp src/own_light.rs (the reading), flowgo-app src/off_scale.rs (the liv
 - On the made-up cells it keeps 1 to 17% of the dead and 73 to 99% of the live ones. The live ones lost are mostly the very brightest. Cells on scale changed side in up to 1.5%, on the plates where off-scale cells had moved the line before.
 
 ## Limits
-- Very bright cells on scale are still read from the unmixed dye, and dead ones can be kept: bright-cells-dye.md.
+- Very bright cells on scale are read from the unmixed dye. What kept dead ones there, and what is left of it: bright-cells-dye.md.
 - The constants in own_light.rs were set on these same eight plates and one bright stain.
 - Spectral matrices only: a square one leaves a dye no detectors of its own. Not tried on another instrument.
 - If the stain reaches no detector on scale, how much each cell holds cannot be judged, and the dye counts as not readable.
