@@ -7,7 +7,7 @@ Engine: `auto_gate_kinds` in crates/flowgo-gate/src/auto.rs, `Common::of_kind` i
 - The live gate uses it, and the single cells gate for wells with few events (single-cells-gate.md). Cells are fitted as before (auto-gating.md).
 
 ## When a cell line gets a line of its own
-At least 3 of its samples, and one in ten, show a gap. The usual gap is their median, on an axis as wide as this line's own live cells: on the plate's axis, a line that takes up little dye shows no gap at all. Everything else follows the gap of the whole plate as before, marks included. So does a line whose gap
+At least 3 of its samples, and one in ten, show a gap. The usual gap is their median, on an axis as wide as this line's own live cells: on the plate's axis, a line that takes up little dye shows no gap at all. Everything else follows the gap of the whole plate as before, marks included (a plate without one: live-gate-few-samples.md). So does a line whose gap
 - would keep over 20 points more of its cells than the plate's gap does (`TURNS`). With nearly all cells in one dyed group, a few brighter ones make a gap above it, and the whole line would turn from dead to live. Fitting each line apart without this did so to whole lines on five of eight private plates, and took their marks away;
 - lies within half a width of zero (`KIND_LEAST`), among cells without dye;
 - has under 3% of the line's cells below it: there is no live group to part.

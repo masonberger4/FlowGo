@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flowgo_gate::{AutoFit, Check, OWN_FIT_EVENTS};
+use flowgo_gate::{AutoFit, Check, OWN_FIT_EVENTS, Placement};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
@@ -134,6 +134,38 @@ pub(crate) struct LineOf {
     pub(crate) value: String,
     /// Whether the gate is that of this cell line, not the plate's.
     pub(crate) own: bool,
+}
+
+/// The few samples that placed the live gates of a whole plate, as a gate's
+/// record keeps them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FewOf {
+    /// How many they are.
+    pub(crate) samples: usize,
+    /// The cell line they hold, when it is one line that shows the gap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cells: Option<String>,
+}
+
+impl FewOf {
+    /// Who they are: "the 8 samples of Line A".
+    pub(crate) fn who(&self) -> String {
+        match &self.cells {
+            Some(cells) => format!("the {} samples of {cells}", self.samples),
+            None => format!("the {} samples that show one clearly", self.samples),
+        }
+    }
+
+    /// What is said once of the `of` samples gated together.
+    fn note(&self, of: usize) -> String {
+        let who = match &self.cells {
+            Some(cells) => format!("Of these {of} samples, only the {} of {cells} show", self.samples),
+            None => format!("Only {} of these {of} samples show", self.samples),
+        };
+        format!(
+            "{who} live and dead cells clearly apart. Their gap places the live gates of the others too. Other cells may glow or take up the dye somewhat more or less, so the share of live cells is less exact there."
+        )
+    }
 }
 
 /// The cell lines of the samples to gate.
@@ -287,7 +319,9 @@ impl CellLines {
             self.found.unnamed += 1;
             return None;
         };
-        let own = fit.line.is_some_and(|line| line.of_kind);
+        let own = fit
+            .line
+            .is_some_and(|line| line.of_kind || line.few.is_some_and(|few| few.kind == Some(kind)));
         let (kept, any_own) = self.seen.entry(kind).or_default();
         kept.push(100.0 * fit.inside_events as f64 / fit.parent_events.max(1) as f64);
         *any_own |= own;
@@ -295,6 +329,16 @@ impl CellLines {
             column,
             value: self.values[kind].clone(),
             own,
+        })
+    }
+
+    /// The few samples whose gap placed the live gates of all of them, when it
+    /// did, as the record of such a gate keeps them.
+    pub(crate) fn few(&self, fit: &AutoFit) -> Option<FewOf> {
+        let few = fit.line?.few?;
+        Some(FewOf {
+            samples: few.samples,
+            cells: few.kind.and_then(|kind| self.values.get(kind)).cloned(),
         })
     }
 
@@ -319,13 +363,20 @@ impl CellLines {
                 lines.entry(kind).or_default().push(at);
             }
         }
+        if let Some(few) = fits.iter().find_map(|(_, fit)| self.few(fit)) {
+            self.found.notes.push(few.note(fits.len()));
+        }
+        // Samples that part live from dead cells, though too few to go by.
+        let apart = fits.iter().any(|(_, fit)| {
+            fit.placement == Placement::Valley && !fit.pooled && fit.parent_events >= OWN_FIT_EVENTS
+        });
         for (kind, members) in lines {
             let (cells, least) = match kind {
                 Some(kind) => (format!("cells of {}", self.values[kind]), OF_A_LINE),
                 None => ("cells of these samples".to_owned(), OF_ALL),
             };
             let of: Vec<&AutoFit> = members.iter().map(|&at| &fits[at].1).collect();
-            let Some((note, unsettled)) = note_on(&cells, least, &of) else {
+            let Some((note, unsettled)) = note_on(&cells, least, &of, apart) else {
                 continue;
             };
             for at in members {
@@ -396,7 +447,8 @@ fn dyed(fit: &AutoFit) -> bool {
 
 /// What holds for over `least` of the live gates of one kind of cells, in
 /// words, and whether it is that nothing shows if the cells took up the dye.
-fn note_on(cells: &str, least: f64, fits: &[&AutoFit]) -> Option<(String, bool)> {
+/// `apart` says whether a sample gated with them parts live from dead cells.
+fn note_on(cells: &str, least: f64, fits: &[&AutoFit], apart: bool) -> Option<(String, bool)> {
     let judged: Vec<&AutoFit> = fits
         .iter()
         .copied()
@@ -405,9 +457,14 @@ fn note_on(cells: &str, least: f64, fits: &[&AutoFit]) -> Option<(String, bool)>
     let holds = |count: usize| judged.len() >= LINE_SAMPLES && count as f64 > least * judged.len() as f64;
     let count = |test: &dyn Fn(&AutoFit) -> bool| judged.iter().filter(|fit| test(fit)).count();
     if holds(count(&|fit| fit.check.is_some_and(is_one_group))) {
+        let shown = if apart {
+            "too few of the samples gated with them show"
+        } else {
+            "no sample shows"
+        };
         return Some((
             format!(
-                "All {cells} lie in one group on the dye, and no sample shows live and dead cells apart, so nothing tells whether that group took up the dye. It is kept as live. To settle it, add samples recorded with the same settings that are unstained or hold both live and dead cells, and gate again."
+                "All {cells} lie in one group on the dye, and {shown} live and dead cells apart, so nothing tells whether that group took up the dye. It is kept as live. To settle it, add samples recorded with the same settings that are unstained or hold both live and dead cells, and gate again."
             ),
             true,
         ));

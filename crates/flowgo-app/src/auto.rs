@@ -173,7 +173,7 @@ pub(crate) fn reason_of(check: Check, fit: &AutoFit) -> String {
             "Its cells form one group close to where other samples part live cells from dead ones.".to_owned()
         }
         Check::OneGroup => {
-            "All its cells lie in one group on the dye, and no sample shows live and dead cells apart, so they may all have taken up the dye. The gate keeps them.".to_owned()
+            "All its cells lie in one group on the dye, and too few samples, if any, show live and dead cells apart to go by, so they may all have taken up the dye. The gate keeps them.".to_owned()
         }
         Check::NoneOfItsOwn => {
             "It has no clear cluster to outline, so it was given the gate of other samples.".to_owned()
@@ -309,7 +309,8 @@ pub struct AutoPlateReport {
     /// samples together.
     pub shared: usize,
     /// Of those, the samples whose live gate was set by the width of the
-    /// live cluster, because the samples fitted together show no dead one.
+    /// live cluster, because too few of the samples fitted together, or
+    /// none, show a dead one apart.
     pub lone: usize,
     /// Of those, the samples whose cells form one group on the viability
     /// dye, so that the gap of the other samples placed their live gate.
@@ -668,8 +669,10 @@ impl Session {
                         AutoMethod::SingleCells { .. } if found.fit.of_kind => lines.lent_to(ready.sample.id),
                         _ => None,
                     };
+                    let few = lines.few(&found.fit);
                     records.push(record.map(|record| {
                         record
+                            .with_few(few)
                             .with_off_scale(own.map(|own| &own.cells))
                             .with_cell_line(line)
                             .with_said(said, elsewhere.filter(|_| said.is_some()))

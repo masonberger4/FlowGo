@@ -122,7 +122,11 @@ export function autoOutcome({ gated, shared, lone, borrowed, off_scale, live_lin
     notes.push(`${plural(shared, "sample has", "samples have")} too few events for gates of their own and share the plate's.`);
   }
   if (lone > 0) {
-    notes.push("No sample shows live and dead cells apart, so the live gates are set by the width of the one group there is.");
+    notes.push(
+      lone < gated
+        ? `Too few samples show live and dead cells apart to go by, so the live gates of ${plural(lone, "sample", "samples")} are set by the width of the one group there is.`
+        : "No sample shows live and dead cells apart, so the live gates are set by the width of the one group there is.",
+    );
   }
   if (borrowed > 0) {
     notes.push(`${plural(borrowed, "sample shows", "samples show")} no live and dead groups apart, so the live gate goes where the other samples have their gap.`);

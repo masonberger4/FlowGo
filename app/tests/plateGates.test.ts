@@ -83,6 +83,11 @@ describe("what a gated plate comes to", () => {
     expect(outcome.notes).toHaveLength(1);
   });
 
+  it("does not say that no sample shows a gap when some do", () => {
+    expect(autoOutcome({ ...none, lone: 96 }).notes[0]).toContain("No sample shows");
+    expect(autoOutcome({ ...none, lone: 90 }).notes[0]).toContain("Too few samples show live and dead cells apart to go by, so the live gates of 90 samples");
+  });
+
   it("says what the live gate does with cells too bright for the instrument", () => {
     const off = { parameter: "Live/Dead, off-scale cells corrected", dye: "Comp-V5-A", samples: 4, cells: 1200, kept: 300, detectors: ["B5-A"], read_on: ["V4-A", "V5-A"] };
     expect(autoOutcome({ ...none, off_scale: [off] }).notes[0]).toContain("reads their dye on V4-A, V5-A instead and keeps 300 of them");

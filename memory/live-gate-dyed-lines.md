@@ -11,10 +11,11 @@ Dyed cells count as dead (the owner's rule).
 - The sentence is kept in the record of each gate (`line_note`), so it is there after opening again and goes with an undo.
 
 ## All cells in one group
+- One cell line with a gap of its own places the line of the others first (live-gate-few-samples.md). What follows is for when there is none.
 - With no gap in any sample, the one group used to be taken for live cells without a word, also when all of it was dyed. Raw, the two look alike: undyed groups lie 2.2 to 2.3 widths of their own from zero, a dyed one 2.0.
 - Unmixed cells without dye lie around zero (within about one width). There nothing is asked.
 - Else other samples of the workspace place the line, read with the matrix of the gated ones, and only when the cytometer and the voltages of the dye's and scatter's detectors are the same: up to 32, those of the same plate first, when 3 of them show a gap. Failing that, up to 8 that the plate map or file name calls unstained: the line goes at 1.5 times where their cells end (`ABOVE_UNSTAINED`), because the glow of cell lines differs by up to about 2.3 times.
-- When there are none, the group is kept as live and the line's note says that nothing can tell. A healthy raw plate without dead cells gets this note too.
+- When there are none, the group is kept as live and the line's note says that nothing can tell, and whether no sample shows a gap or too few do. A healthy raw plate without dead cells gets this note too.
 - The gate then has to lie below every cell. It is the empty part of the plot between zero and the line; before, such a sample could not be gated at all.
 
 ## Checked (private plates, December 2026)
