@@ -262,7 +262,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "check_plate",
             command: "gates.tree",
-            description: "What a person should look at on a plate, in one reply: the grade of its matrix and light no row explains, samples without a matrix or gates, automatic gates marked as worth a look, grouped by gate and reason with up to three to open for each, innermost populations with too few events, and files or gates with a problem. Changes nothing. Use it after unmixing and gating, and before reporting results.",
+            description: "What a person should look at on a plate, in one reply: the grade of its matrix and light no row explains, samples without a matrix or gates, automatic gates marked as worth a look, those that change the results most first and all of them by gate and reason, innermost populations with too few events, and files or gates with a problem. Changes nothing. Use it after unmixing and gating, and before reporting results.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(picking(json!({}), "The samples to check."), &[]),
@@ -581,7 +581,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "auto_gate_samples",
             command: "gates.auto.plate",
-            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x against a scatter area on y). Each step is placed inside the one before. to_check in the reply has the gates that do not fit the rest of the plate, grouped by gate and reason with up to three to open for each: look at those with show_plot. Pick the samples with samples, plate, group or name_contains. Leave like and steps out and FlowGo places its usual gates (Cells, Single Cells, and Live where a viability dye is found by name) on the parameters it picks itself; the reply says which.",
+            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x against a scatter area on y). Each step is placed inside the one before. to_check in the reply has the gates that do not fit the rest of the plate, grouped by gate and reason, and in open_first those that change the results most: look at those with show_plot. Pick the samples with samples, plate, group or name_contains. Leave like and steps out and FlowGo places its usual gates (Cells, Single Cells, and Live where a viability dye is found by name) on the parameters it picks itself; the reply says which.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(

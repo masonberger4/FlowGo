@@ -91,17 +91,14 @@ export const TIGHTNESS: readonly { value: AutoTightness; name: string; hint: str
   { value: "tight", name: "Tight", hint: "Keeps only the dense middle of each cluster." },
 ];
 
-/** The gates to look at that the outcome lists before it only counts them. */
-const LISTED = 40;
-
 type Outcome = Pick<AutoPlateReport, "gated" | "shared" | "lone" | "borrowed" | "review" | "skipped">;
 
 /** What a gated plate comes to: one line, and the lines behind "Details". */
 export function autoOutcome({ gated, shared, lone, borrowed, review, skipped }: Outcome): { text: string; notes: string[] } {
   const looked = new Set(review.map((entry) => entry.sample)).size;
-  const notes = review.slice(0, LISTED).map((entry) => `${entry.name}, ${entry.gate}: ${entry.reason}`);
-  if (review.length > LISTED) {
-    notes.push(`${plural(review.length - LISTED, "more gate is", "more gates are")} worth a look.`);
+  const notes: string[] = [];
+  if (looked > 0) {
+    notes.push('To see them, click "worth a look" above the sample list. Those whose gate changes the results most come first.');
   }
   if (shared > 0) {
     notes.push(`${plural(shared, "sample has", "samples have")} too few events for gates of their own and share the plate's.`);

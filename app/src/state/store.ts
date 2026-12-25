@@ -135,6 +135,8 @@ export class Store {
   private nextToast = 1;
   /** The parameters of the sample on the plot, as the plot last read them. */
   private parameters: { sample: number; rows: readonly { index: number; name: string }[] } | null = null;
+  /** The gate `openGate` is to show, until its sample's gating tree and parameters are here. */
+  private opening: { sample: number; population: number } | null = null;
   /** Another workspace was opened while an action was running here: see `sync`. */
   private behind = false;
   /** Counts the gating trees asked for, so a late answer is not shown. */
@@ -251,6 +253,10 @@ export class Store {
       return findPath(tree.populations, pathOf(before.populations, id));
     };
     this.set({ tree, view: keep(view), picked: keep(picked) });
+    const { opening } = this;
+    if (opening?.sample === tree.sample) this.showGate(opening.population);
+    // The parameters may come after the tree or before it. The plot turns to the gate once both are here.
+    if (opening?.sample !== tree.sample || this.parameters?.sample === tree.sample) this.opening = null;
   }
 
   private async reload(): Promise<void> {
@@ -652,6 +658,11 @@ export class Store {
   /** The plot has read the parameters of its sample. */
   plotted(sample: number, rows: readonly { index: number; name: string }[]): void {
     this.parameters = { sample, rows };
+    const { opening } = this;
+    if (opening === null || this.current() === null) return;
+    this.opening = null;
+    // Another population may have been picked since.
+    if (opening.sample === sample && this.state.picked === opening.population) this.showGate(opening.population);
   }
 
   /**
@@ -746,6 +757,14 @@ export class Store {
   openSample(id: number): void {
     this.focusSample(id);
     this.setPlot({ mode: "one" });
+  }
+
+  /** Selects a sample and shows one of its gates in the plot it was placed on. `order` is as for `select`. */
+  openGate(sample: number, population: number, order: number[]): void {
+    const here = this.state.focus === sample;
+    this.opening = here ? null : { sample, population };
+    this.select(sample, "one", order);
+    if (here) this.showGate(population);
   }
 
   /** Shows a sample's FCS file in the system's file manager. */
