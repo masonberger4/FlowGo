@@ -325,12 +325,13 @@ impl CellLines {
                     covers: fit
                         .check
                         .is_some_and(|check| is_one_group(check) == unsettled && (unsettled || dyed(fit))),
+                    // Without the count, so that such samples are listed as one group.
                     doubt: few.then(|| {
-                        let left = match fit.inside_events {
-                            0 => "No live cell is".to_owned(),
-                            1 => "Only 1 live cell is".to_owned(),
-                            count => format!("Only {count} live cells are"),
-                        };
+                        format!(
+                            "Under {FEW_LIVE} live cells are left, too few for a median to rely on. The others took up the dye."
+                        )
+                    }),
+                };
                         format!("{left} left, too few for a median to rely on. The others took up the dye.")
                     }),
                 };
