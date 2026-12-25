@@ -3,6 +3,7 @@ import { arrange, type Place } from "../../state/conditions";
 import type { MathRequest } from "../../state/math";
 import type { ColumnRecord, PreviewRow, TablePreview } from "../../state/tables";
 import { MathNumber } from "../math/MathNumber";
+import { TableNumber } from "./TableNumber";
 
 /** The part of the width that the columns staying in view may take. */
 const STUCK_SHARE = 0.5;
@@ -101,7 +102,7 @@ export function ConditionsGrid({
                 {blocks.flatMap((block) =>
                   block.parts.map(({ at }, order) => (
                     <td key={at} className={order === 0 ? "tables-first" : undefined}>
-                      <MathNumber request={mathOf(row, at)}>{row.cells[at]}</MathNumber>
+                      <TableNumber row={row} at={at} request={mathOf(row, at)} />
                     </td>
                   )),
                 )}

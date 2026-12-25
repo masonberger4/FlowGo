@@ -323,11 +323,11 @@ fn exports_hold_full_numbers_the_wells_and_the_math() {
     let mut lines = text.lines();
     assert_eq!(
         lines.next().unwrap().trim_start_matches('\u{feff}'),
-        "Cells,Stain,Control,Population,Population Path,Statistic,Parameter,Measure,Mean,SD,n,Ratio to control"
+        "Cells,Stain,Control,Population,Population Path,Statistic,Parameter,Measure,Mean,SD,n,Ratio to control,Off scale %,Off scale limit,Ratio to control | Off scale limit"
     );
     assert_eq!(
         lines.nth(1).unwrap(),
-        "HeLa,IgG1,IgG1,All events,,Count,,Count,20,0,2,"
+        "HeLa,IgG1,IgG1,All events,,Count,,Count,20,0,2,,,,"
     );
 
     let counts = json!({ "kind": "statistic", "path": [], "stat": "count" });

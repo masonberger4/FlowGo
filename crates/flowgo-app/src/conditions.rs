@@ -26,9 +26,12 @@ use serde_json::json;
 use crate::error::AppError;
 use crate::math::{Math, MathInput, Open, arg, num, rounded, spread_steps, step};
 use crate::math_export::MathSheet;
+use crate::off_scale_results::{
+    Beside, CellMark, LIMIT_HEADER, Limit, OffScaleShare, SHARE_HEADER, explain_marks, limit_cell, share_cell,
+};
 use crate::session::Session;
 use crate::tables::{
-    ColumnRecord, ColumnSpec, Format, PreviewRow, Problems, RunTable, TablePreview, TableRecord,
+    ColumnRecord, ColumnSpec, Format, PreviewRow, Problems, RunTable, Shares, TablePreview, TableRecord,
     formula_problems, table_error,
 };
 
@@ -286,6 +289,8 @@ pub(crate) struct Well {
     pub(crate) holds: Vec<Option<String>>,
     /// Its value for each column of the table. Empty until they are asked for.
     values: Vec<Value>,
+    /// How far each value rests on cells off scale.
+    shares: Shares,
 }
 
 /// One row: the wells that hold the same.
@@ -316,6 +321,14 @@ fn against(how: How, mean: f64, control: f64) -> Result<f64, &'static str> {
         How::Ratio if control > 0.0 => Ok(mean / control),
         How::Ratio => Err("The control's mean is not above zero, so a ratio to it says nothing."),
     }
+}
+
+/// Which way a comparison can be off when its two means can.
+fn limit_against(how: How, mean: f64, own: Option<Limit>, control: Option<Limit>) -> Option<Limit> {
+    // A negative mean gets closer to zero as the control grows.
+    let grows = how == How::Ratio && mean < 0.0;
+    let control = control.map(|limit| if grows { limit } else { limit.turned() });
+    Limit::both(own, control)
 }
 
 /// How a comparison is written: a ratio is a plain number, and a difference
@@ -424,6 +437,156 @@ impl<'t> Results<'t> {
                 _ => None,
             })
             .collect()
+    }
+
+    /// How far the mean of these wells rests on cells off scale: the mean of
+    /// their shares, and which way it can be off. Nothing when no well has
+    /// anything worth saying.
+    fn off_scale(&self, wells: &[usize], column: usize) -> Option<OffScaleShare> {
+        let shares = self.shares(wells, column)?;
+        self.worth_saying(wells, column).then_some(shares)
+    }
+
+    fn worth_saying(&self, wells: &[usize], column: usize) -> bool {
+        let shares = wells.iter().filter_map(|at| self.wells[*at].shares.get(column));
+        shares.flatten().any(OffScaleShare::worth_saying)
+    }
+
+    fn shares(&self, wells: &[usize], column: usize) -> Option<OffScaleShare> {
+        let shares = wells.iter().filter_map(|at| self.wells[*at].shares.get(column));
+        let shares: Vec<&OffScaleShare> = shares.flatten().collect();
+        let sum: f64 = shares.iter().map(|share| share.percent).sum();
+        (!shares.is_empty()).then(|| OffScaleShare {
+            percent: sum / shares.len() as f64,
+            limit: shares
+                .iter()
+                .fold(None, |all, share| Limit::both(all, share.limit)),
+        })
+    }
+
+    /// Which way the comparison of a row with its control can be off.
+    fn compared_limit(&self, row: &Condition, column: usize) -> Option<Limit> {
+        // A control against itself is 1, or 0, whatever its cells read.
+        let (_, control) = row.control.as_ref().filter(|(_, wells)| *wells != row.wells)?;
+        let style = NumberStyle::Full;
+        let (mean, _) = self.spread(&row.wells, column, style).mean?;
+        let (base, _) = self.spread(control, column, style).mean?;
+        against(self.how(), mean, base).ok()?;
+        let limit = |wells: &[usize]| self.off_scale(wells, column).and_then(|share| share.limit);
+        limit_against(self.how(), mean, limit(&row.wells), limit(control))
+    }
+
+    /// What to know of a mean that rests on cells off scale.
+    fn mean_says(&self, wells: &[usize], column: usize, share: &OffScaleShare) -> String {
+        let limited = wells
+            .iter()
+            .filter_map(|at| self.wells[*at].shares.get(column).copied().flatten())
+            .filter(|share| share.limit.is_some())
+            .count();
+        let of_wells = if wells.len() > 1 {
+            ", on average over the wells,"
+        } else {
+            ""
+        };
+        let start = format!(
+            "{:.0}% of the cells{of_wells} are off the instrument's scale",
+            share.percent
+        );
+        let Some(limit) = share.limit else {
+            return format!("{start}. The value holds as long as those cells belong in the population.");
+        };
+        let which = match limited {
+            1 if wells.len() == 1 => String::new(),
+            1 => " in 1 well".to_owned(),
+            wells => format!(" in {wells} wells"),
+        };
+        match limit {
+            Limit::AtLeast => {
+                format!(
+                    "{start} and read too low. They decide the value{which}, so the true value is this or higher."
+                )
+            }
+            Limit::AtMost => format!("{start}{which}, so the true value is this or lower."),
+            Limit::Unsure => format!("{start}. They decide the value{which}, so it can be off either way."),
+        }
+    }
+
+    /// What to know of a comparison whose means rest on cells off scale.
+    fn compare_says(&self, row: &Condition, column: usize, limit: Limit) -> String {
+        let limited = |wells: &[usize]| self.off_scale(wells, column).is_some_and(|s| s.limit.is_some());
+        let control = row.control.as_ref().is_some_and(|(_, wells)| limited(wells));
+        let whose = match (limited(&row.wells), control) {
+            (true, true) => "The mean and its control's both rest",
+            (false, true) => "The control's mean rests",
+            _ => "The mean rests",
+        };
+        let so = match limit {
+            Limit::AtLeast => "is this or higher",
+            Limit::AtMost => "is this or lower",
+            Limit::Unsure => "can be off either way",
+        };
+        format!("{whose} on cells off the instrument's scale, so the true value {so}.")
+    }
+
+    /// The cells of a row that rest on cells off scale.
+    fn marks(&self, row: &Condition, places: &[Place]) -> Vec<CellMark> {
+        let mark = |(cell, place): (usize, &Place)| match (place.part, place.column?) {
+            (Part::Mean, column) => {
+                let share = self.off_scale(&row.wells, column)?;
+                Some(CellMark {
+                    cell,
+                    percent: Some(share.percent),
+                    limit: share.limit,
+                    why: self.mean_says(&row.wells, column, &share),
+                })
+            }
+            (Part::Compare, column) => {
+                let limit = self.compared_limit(row, column)?;
+                Some(CellMark {
+                    cell,
+                    percent: None,
+                    limit: Some(limit),
+                    why: self.compare_says(row, column, limit),
+                })
+            }
+            _ => None,
+        };
+        places.iter().enumerate().filter_map(mark).collect()
+    }
+
+    /// The columns of a file beside those that rest on cells off scale.
+    fn beside(&self, places: &[Place]) -> Vec<(usize, String, Vec<Cell>)> {
+        let mut columns = Vec::new();
+        for (at, place) in places.iter().enumerate() {
+            let Some(column) = place.column else { continue };
+            let label = self.columns[column].label();
+            if place.part == Part::Mean {
+                let worth = |row: &Condition| self.worth_saying(&row.wells, column);
+                if !self.rows.iter().any(worth) {
+                    continue;
+                }
+                let shares: Vec<_> = self
+                    .rows
+                    .iter()
+                    .map(|row| self.shares(&row.wells, column))
+                    .collect();
+                columns.extend(crate::off_scale_results::columns(at + 1, &label, &shares));
+            } else if place.part == Part::Compare {
+                let limits: Vec<_> = self
+                    .rows
+                    .iter()
+                    .map(|row| self.compared_limit(row, column))
+                    .collect();
+                if limits.iter().any(Option::is_some) {
+                    columns.push((
+                        at + 1,
+                        format!("{label} | {} | {LIMIT_HEADER}", self.how().header()),
+                        limits.into_iter().map(limit_cell).collect(),
+                    ));
+                }
+            }
+        }
+        columns
     }
 
     fn spread(&self, wells: &[usize], column: usize, style: NumberStyle) -> SummaryWork {
@@ -719,6 +882,9 @@ impl<'t> Results<'t> {
                     .push("None of the condition's wells has a value.".into()),
                 (_, None) => math.notes.push("None of the control's wells has a value.".into()),
             }
+            if let Some(limit) = self.compared_limit(row, column) {
+                math.notes.push(self.compare_says(row, column, limit));
+            }
             math.notes.push(
                 "It says how far apart the two means are, not whether the wells differ by chance.".into(),
             );
@@ -762,6 +928,11 @@ impl<'t> Results<'t> {
             None => math
                 .notes
                 .push("One well has no spread, so this has no value.".into()),
+        }
+        if part == Part::Mean
+            && let Some(share) = self.off_scale(wells, column)
+        {
+            math.notes.push(self.mean_says(wells, column, &share));
         }
         math.notes
             .push("The wells' values are used in full, not as the table rounds them.".into());
@@ -811,7 +982,7 @@ impl Session {
         let columns: Vec<&ColumnRecord> = columns.iter().collect();
         let mut wells = Vec::with_capacity(samples.len());
         for &sample in samples {
-            let (name, values) = self.table_row(sample, &columns, false, problems);
+            let (name, values, _) = self.table_row(sample, &columns, false, problems);
             let holds = values.into_iter().map(|value| match value {
                 Value::Text(text) => Some(text.trim().to_owned()).filter(|text| !text.is_empty()),
                 _ => None,
@@ -821,6 +992,7 @@ impl Session {
                 name,
                 holds: holds.collect(),
                 values: Vec::new(),
+                shares: Vec::new(),
             };
             if well.holds.iter().any(Option::is_some) {
                 wells.push(well);
@@ -832,16 +1004,24 @@ impl Session {
 
     /// Fills in the values of every column of the table for these samples,
     /// formulas included.
-    fn well_values(&self, table: &TableRecord, samples: &[u64], problems: &mut Problems) -> Vec<Vec<Value>> {
+    fn well_values(
+        &self,
+        table: &TableRecord,
+        samples: &[u64],
+        problems: &mut Problems,
+    ) -> Vec<(Vec<Value>, Shares)> {
         let definition = table.definition();
         let hidden = formula_problems(&definition, problems);
         let columns: Vec<&ColumnRecord> = table.columns.iter().collect();
-        let mut rows: Vec<Vec<Value>> = samples
+        let (mut rows, shares): (Vec<Vec<Value>>, Vec<Shares>) = samples
             .iter()
-            .map(|id| self.table_row(*id, &columns, hidden, problems).1)
-            .collect();
+            .map(|id| {
+                let (_, values, shares) = self.table_row(*id, &columns, hidden, problems);
+                (values, shares)
+            })
+            .unzip();
         formula::fill(&definition, &mut rows);
-        rows
+        rows.into_iter().zip(shares).collect()
     }
 
     fn results<'t>(
@@ -853,16 +1033,17 @@ impl Session {
         let conditions = conditions_of(table)?;
         let (mut wells, left_out) = self.wells(&conditions.by, samples, problems);
         // A formula may read the rows of samples that are in no condition.
-        let mut values: BTreeMap<u64, Vec<Value>> = if formula::reads_other_rows(&table.definition()) {
-            let rows = self.well_values(table, samples, problems);
-            samples.iter().copied().zip(rows).collect()
-        } else {
-            let samples: Vec<u64> = wells.iter().map(|well| well.sample).collect();
-            let rows = self.well_values(table, &samples, problems);
-            samples.into_iter().zip(rows).collect()
-        };
+        let mut values: BTreeMap<u64, (Vec<Value>, Shares)> =
+            if formula::reads_other_rows(&table.definition()) {
+                let rows = self.well_values(table, samples, problems);
+                samples.iter().copied().zip(rows).collect()
+            } else {
+                let samples: Vec<u64> = wells.iter().map(|well| well.sample).collect();
+                let rows = self.well_values(table, &samples, problems);
+                samples.into_iter().zip(rows).collect()
+            };
         for well in &mut wells {
-            well.values = values.remove(&well.sample).unwrap_or_default();
+            (well.values, well.shares) = values.remove(&well.sample).unwrap_or_default();
         }
         let results = Results::new(table, conditions, wells);
         results.explain(left_out, problems);
@@ -880,7 +1061,7 @@ impl Session {
         let places = results.places();
         let shown = results.rows.len().min(PREVIEW_CONDITIONS);
         let mut no_ratio = NoRatio::new();
-        let rows = results.rows[..shown]
+        let rows: Vec<PreviewRow> = results.rows[..shown]
             .iter()
             .map(|row| PreviewRow {
                 sample: None,
@@ -891,16 +1072,18 @@ impl Session {
                     .map(|cell| cell.text().to_owned())
                     .collect(),
                 holds: Some(row.holds.clone()),
+                marks: results.marks(row, &places),
             })
             .collect();
         results.explain_ratios(&no_ratio, &mut problems);
         Ok(TablePreview {
             headers: results.headers(&places),
-            rows,
             samples: samples.len(),
             cut: shown < results.rows.len(),
             problems: problems.finish(),
             places,
+            off_scale: explain_marks(rows.iter().flat_map(|row| &row.marks)),
+            rows,
         })
     }
 
@@ -949,17 +1132,19 @@ impl Session {
                 about.iter().map(|at| results.wells[*at].sample).collect()
             };
             let rows = self.well_values(&table, &needed, &mut problems);
-            let mut values: BTreeMap<u64, Vec<Value>> = needed.into_iter().zip(rows).collect();
+            let mut values: BTreeMap<u64, (Vec<Value>, Shares)> = needed.into_iter().zip(rows).collect();
             for at in about {
                 let well = &mut results.wells[at];
-                well.values = values.remove(&well.sample).unwrap_or_default();
+                (well.values, well.shares) = values.remove(&well.sample).unwrap_or_default();
             }
         } else {
             for at in about {
                 let well = &mut results.wells[at];
-                let (_, value) = self.table_row(well.sample, &[column], true, &mut problems);
+                let (_, value, share) = self.table_row(well.sample, &[column], true, &mut problems);
                 well.values = vec![Value::Missing; arguments.column];
                 well.values.extend(value);
+                well.shares = vec![None; arguments.column];
+                well.shares.extend(share);
             }
         }
         let what = (arguments.column, arguments.part, arguments.control);
@@ -981,6 +1166,7 @@ impl Session {
         let results = self.results(table, samples, problems)?;
         let long = run.layout.as_deref() == Some("tableau");
         let mut no_ratio = NoRatio::new();
+        let mut beside = Vec::new();
         let (header, rows) = if long {
             results.long(&mut no_ratio)
         } else {
@@ -990,7 +1176,8 @@ impl Session {
                 .iter()
                 .map(|row| results.cells(row, &places, NumberStyle::Full, &mut no_ratio))
                 .collect();
-            let header = results.headers(&places).into_iter().map(Cell::Text).collect();
+            let header: Vec<Cell> = results.headers(&places).into_iter().map(Cell::Text).collect();
+            beside = results.beside(&places);
             (header, rows)
         };
         results.explain_ratios(&no_ratio, problems);
@@ -1003,13 +1190,16 @@ impl Session {
         let path = PathBuf::from(path);
         match format {
             Format::Csv => {
-                let mut file = CsvFile::create(&path).map_err(table_error)?;
+                let file = CsvFile::create(&path).map_err(table_error)?;
+                let mut file = Beside::new(file, beside);
                 write(&mut file)?;
                 file.finish().map_err(table_error)?;
             }
             Format::Xlsx => {
-                let mut file = XlsxFile::create(&path).map_err(table_error)?;
+                let file = XlsxFile::create(&path).map_err(table_error)?;
+                let mut file = Beside::new(file, beside);
                 write(&mut file)?;
+                let mut file = file.inner;
                 if !long {
                     results.write_wells(&mut file).map_err(table_error)?;
                 }
@@ -1047,6 +1237,11 @@ impl Results<'_> {
         if self.conditions.compare.is_some() {
             header.push(Cell::Text(self.how().header().into()));
         }
+        // Always there, so that a data connection finds the same fields.
+        header.extend([SHARE_HEADER, LIMIT_HEADER].map(|name| Cell::Text(name.into())));
+        if self.conditions.compare.is_some() {
+            header.push(Cell::Text(format!("{} | {LIMIT_HEADER}", self.how().header())));
+        }
         unique_headers(&mut header);
         let mut rows = Vec::new();
         for row in &self.rows {
@@ -1064,8 +1259,18 @@ impl Results<'_> {
                 let mut cells = about.clone();
                 cells.extend(measure);
                 cells.extend(self.cells(row, &of_column, NumberStyle::Full, no_ratio));
+                let compared = usize::from(self.conditions.compare.is_some());
                 // A measure that is not compared leaves that field empty.
-                cells.resize(header.len(), Cell::Empty);
+                cells.resize(header.len() - 2 - compared, Cell::Empty);
+                let share = self.shares(&row.wells, at);
+                cells.push(share_cell(share.as_ref()));
+                cells.push(limit_cell(share.and_then(|share| share.limit)));
+                if compared == 1 {
+                    let is_compared = of_column.iter().any(|place| place.part == Part::Compare);
+                    cells.push(limit_cell(
+                        is_compared.then(|| self.compared_limit(row, at)).flatten(),
+                    ));
+                }
                 rows.push(cells);
             }
         }
@@ -1076,7 +1281,16 @@ impl Results<'_> {
     /// of the rows they went into.
     fn write_wells(&self, file: &mut XlsxFile) -> Result<(), flowgo_table::TableError> {
         let shown: Vec<usize> = self.shown().map(|(at, _)| at).collect();
-        let labels: Vec<String> = shown.iter().map(|at| self.columns[*at].label()).collect();
+        let everyone: Vec<usize> = (0..self.wells.len()).collect();
+        let marked = |column: usize| self.worth_saying(&everyone, column);
+        let labels: Vec<String> = shown
+            .iter()
+            .flat_map(|at| {
+                let label = self.columns[*at].label();
+                let beside = [SHARE_HEADER, LIMIT_HEADER].map(|name| format!("{label} | {name}"));
+                std::iter::once(label).chain(beside.into_iter().filter(|_| marked(*at)))
+            })
+            .collect();
         let mut header = vec![("Sample", 28.0)];
         header.extend(self.conditions.by.iter().map(|name| (name.as_str(), 16.0)));
         header.extend(labels.iter().map(|label| (label.as_str(), 20.0)));
@@ -1094,6 +1308,11 @@ impl Results<'_> {
                     Some(Value::Text(text)) => Cell::Text(text.clone()),
                     _ => Cell::Empty,
                 });
+                if marked(*column) {
+                    let share = well.shares.get(*column).copied().flatten();
+                    cells.push(share_cell(share.as_ref()));
+                    cells.push(limit_cell(share.and_then(|share| share.limit)));
+                }
             }
             file.write_sheet_row(&cells)?;
         }

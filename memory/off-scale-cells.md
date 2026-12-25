@@ -22,6 +22,6 @@ flowgo-comp src/own_light.rs (the reading), flowgo-app src/off_scale.rs (the liv
 - The constants in own_light.rs were set on these same eight plates and one bright stain.
 - Spectral matrices only: a square one leaves a dye no detectors of its own. Not tried on another instrument.
 - If the stain reaches no detector on scale, how much each cell holds cannot be judged, and the dye counts as not readable.
-- The stain itself still reads too low by an unknown factor: a median among such cells is only a lower limit.
+- The stain itself still reads too low by an unknown factor. What that does to a median and how FlowGo says it: off-scale-results.md.
 - A live gate drawn by hand, or placed for one sample with the Auto gate tool, is on whatever axis the person chose.
 - A .wsp file gets the gate on the unmixed dye and the save says so. Read back, half to nearly all off-scale cells were then in Live; the cells on scale were the same ones.

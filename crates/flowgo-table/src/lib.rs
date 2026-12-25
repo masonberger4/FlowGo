@@ -112,6 +112,6 @@ pub use engine::{
 };
 pub use error::TableError;
 pub use format::{Cell, LARGE, NumberStyle, flowjo_number};
-pub use long::{LongSink, measure_cells, unique_headers};
+pub use long::{LONG_FIELDS, LongSink, measure_cells, unique_headers};
 pub use sink::{MemoryTable, TableSink};
 pub use xlsx::XlsxFile;

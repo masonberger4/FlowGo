@@ -16,6 +16,7 @@ Use this after unmixing and gating, before results are reported, or when the per
    3. `without_matrix` and `without_gates`: were these samples meant to be left out? Ask if you do not know. Controls often are.
    4. `gates_to_look_at`: `open_first` holds the marked gates that change the results most, in order. `changes` gives the median that moves most, with the gate and with it left out. Where the two are alike, the gate hardly matters. `groups` holds all marked gates by gate and reason: for each group say the gate, the `reason` and the `count`. Do not read out every well: `all` lists them, for when the person asks which.
    5. `few_events`: statistics from so few events are shaky.
+   6. `medians_resting_on_cells_off_scale`: many cells there are too bright for the instrument. Give the `count`, and name the wells whose median has `≥`: their true median is that or higher.
 4. For the first five gates in `open_first`, call `explain_gate` with its `sample` and `population`, and say in one sentence what it found and what `changes` says. Tell the person that "worth a look" above the sample list shows the marked samples in the same order.
 
 ## How to say it

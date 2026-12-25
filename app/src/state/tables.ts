@@ -9,6 +9,7 @@ import { useSyncExternalStore } from "react";
 import type { PopulationRow, ScaleRow, TreeReply, WorkspaceState } from "../engine/types";
 import type { Conditions, Place } from "./conditions";
 import { stainedMarkers } from "./markers";
+import type { CellMark } from "./offScale";
 import type { Store } from "./store";
 
 /** What a column shows: a statistic of a population, a keyword, or a FlowJo formula over other columns. */
@@ -78,6 +79,8 @@ export interface PreviewRow {
   cells: string[];
   /** What the row's wells hold, for a table by condition. */
   holds?: (string | null)[];
+  /** The cells that rest on cells off the instrument's scale. */
+  marks?: CellMark[];
 }
 
 export interface TablePreview {
@@ -88,6 +91,8 @@ export interface TablePreview {
   problems: string[];
   /** What each header's column holds, for a table by condition. */
   places?: Place[];
+  /** What the marks mean, when there are some. */
+  off_scale?: string;
 }
 
 interface TableExported {

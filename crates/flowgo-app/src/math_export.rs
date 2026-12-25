@@ -17,6 +17,7 @@ use flowgo_table::{
 
 use crate::error::AppError;
 use crate::math::{Math, TableMathArgs, formula_math, num, round_for_table, summary_math};
+use crate::off_scale_results::Beside;
 use crate::session::Session;
 use crate::tables::{
     ColumnRecord, ColumnSpec, Problems, RunTable, TableRecord, formula_problems, table_error,
@@ -301,13 +302,14 @@ impl Session {
         sheet.hidden = formula_problems(&definition, problems);
         let file = Rc::clone(&sheet.file);
         let has_summary = options.summary_rows;
-        let mut run = TableRun::start(&definition, options, Shared(Rc::clone(&file))).map_err(table_error)?;
+        let computed = self.computed(samples, &columns, sheet.hidden, problems);
+        let sink = Beside::new(Shared(Rc::clone(&file)), computed.beside(&columns));
+        let mut run = TableRun::start(&definition, options, sink).map_err(table_error)?;
         // A formula that reads another row waits for all of them.
         let wait = formula::reads_other_rows(&definition);
         let mut names = Vec::with_capacity(samples.len());
         let mut rows = Vec::with_capacity(samples.len());
-        for &id in samples {
-            let (name, values) = self.table_row(id, &columns, sheet.hidden, problems);
+        for (&id, (name, values)) in samples.iter().zip(computed.rows) {
             run.add_full_row(&name, values.clone()).map_err(table_error)?;
             sheet.statistics(self, id, &name)?;
             names.push(name);

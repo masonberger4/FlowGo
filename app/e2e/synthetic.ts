@@ -27,8 +27,11 @@ export const PARAMETERS = [
 
 const RANGE = 262144;
 
-/** Writes an FCS 3.1 file of `events` events, 32-bit floats, to `path`. */
-export function writeSyntheticFcs(path: string, events: number, seed = 7): void {
+/**
+ * Writes an FCS 3.1 file of `events` events, 32-bit floats, to `path`. In
+ * `offScale` of them B530-A is at the top of its range.
+ */
+export function writeSyntheticFcs(path: string, events: number, seed = 7, offScale = 0): void {
   const next = random(seed);
   const normal = (mean: number, spread: number): number => {
     const u = Math.max(next(), 1e-12);
@@ -66,6 +69,7 @@ export function writeSyntheticFcs(path: string, events: number, seed = 7): void 
     data[at + 1] = within(Math.max(0, side));
     data[at + 2] = within(Math.max(0, forward * normal(0.82, 0.03)));
     data[at + 3] = within(stain(cd3, 3.9));
+    if (offScale > 0 && next() < offScale) data[at + 3] = RANGE - 1;
     data[at + 4] = within(stain(cd4, 4.1));
     data[at + 5] = within(stain(cd8, 3.8));
   }

@@ -174,6 +174,7 @@ impl Session {
     fn heatmap_value(&self, sample: &Sampled, of: &HeatmapStat) -> Result<Option<f64>, AppError> {
         let reply = self.statistics(&StatArgs {
             sample: sample.id,
+            off_scale: false,
             requests: vec![of.request(sample)?],
         })?;
         Ok(reply.values.first().copied().flatten())

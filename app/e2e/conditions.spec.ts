@@ -157,3 +157,34 @@ test("a table by condition gets percent positive against its control", async ({ 
   await page.reload();
   await expect(page.getByText("CD3 FITC+")).toHaveCount(0);
 });
+
+test("a median that falls among cells off scale is shown as a lower limit", async ({ page }) => {
+  mkdirSync(folder, { recursive: true });
+  const files = ["C01", "C02", "C03"].map((well) => join(folder, `${well}-well.fcs`));
+  files.forEach((path, index) => writeSyntheticFcs(path, 1000, 91 + index, index === 1 ? 0.7 : 0));
+  await engine(page, "workspace.create", { path: join(folder, "Off scale test.flowgo") });
+  await engine(page, "samples.add", { paths: files });
+  await engine(page, "platemap.apply", { text: "Well\tStain\nC1\tIgG\nC2\tHER2\nC3\tEGFR\n" });
+  const columns = [{ kind: "statistic", path: [], stat: "median", parameter: "B530-A" }];
+  await engine(page, "tables.create", { name: "Medians", columns });
+  await page.goto("/");
+  await expect(page.getByText("C01-well.fcs").first()).toBeVisible();
+  await page.getByRole("button", { name: "Analyze", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Tables…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Tables" });
+  const preview = dialog.getByRole("table", { name: "Preview" });
+  const marked = preview.locator(".tables-marked");
+  await expect(marked).toHaveCount(1);
+  await expect(marked).toHaveText(/^\d+% off scale≥ \d+$/);
+  await expect(preview.getByRole("row", { name: /C02-well/ }).locator(".tables-marked")).toBeVisible();
+  await expect(dialog.getByText(/≥ marks a number whose true value is that or higher/)).toBeVisible();
+
+  // A table by condition says it of the mean and of the ratio, and the math too.
+  await dialog.getByLabel("One row per").selectOption("condition");
+  await dialog.getByLabel("Compare by").selectOption("Stain");
+  await dialog.getByLabel("Control", { exact: true }).selectOption("IgG");
+  await expect(marked).toHaveCount(2);
+  await expect(marked.nth(1)).toHaveText(/^≥ [\d.]+$/);
+  await marked.nth(1).getByRole("button").click();
+  await expect(page.getByRole("dialog", { name: "The math" }).getByText(/so the true value is this or higher/)).toBeVisible();
+});
