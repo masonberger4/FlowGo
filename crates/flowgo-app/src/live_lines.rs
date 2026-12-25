@@ -1,4 +1,5 @@
-//! Which cell line each sample of a plate holds, for the live gate.
+//! Which cell line each sample of a plate holds, for the live gate and for
+//! the single cells of samples with few events.
 //!
 //! Cell lines take up different amounts of a viability dye, so
 //! `gates.auto.plate` gives each one that shows a gap between live and dead
@@ -131,7 +132,7 @@ pub(crate) struct LineOf {
     pub(crate) column: String,
     /// What it says of the sample.
     pub(crate) value: String,
-    /// Whether the line is that of this cell line, not the plate's.
+    /// Whether the gate is that of this cell line, not the plate's.
     pub(crate) own: bool,
 }
 
@@ -294,6 +295,16 @@ impl CellLines {
             column,
             value: self.values[kind].clone(),
             own,
+        })
+    }
+
+    /// What the record of a single cells gate keeps of the cell line whose
+    /// samples lent it to this one.
+    pub(crate) fn lent_to(&self, sample: u64) -> Option<LineOf> {
+        Some(LineOf {
+            column: self.found.column.clone()?,
+            value: self.values[self.kind(sample)?].clone(),
+            own: true,
         })
     }
 

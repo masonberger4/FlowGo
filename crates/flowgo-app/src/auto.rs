@@ -124,7 +124,8 @@ pub struct AutoPlateArgs {
     /// The gates, outermost first. Each is placed inside the one before.
     pub steps: Vec<AutoStepSpec>,
     /// The column of the plate map that says which cells a well holds, so
-    /// that each cell line gets a live gate of its own. Found by its name
+    /// that each cell line gets a live gate of its own, and a sample with
+    /// few events the single cells gate of its cell line. Found by its name
     /// when left out; empty for one line for all the samples.
     #[serde(default)]
     pub cell_lines: Option<String>,
@@ -173,6 +174,9 @@ pub(crate) fn reason_of(check: Check, fit: &AutoFit) -> String {
         }
         Check::OneGroup => {
             "All its cells lie in one group on the dye, and no sample shows live and dead cells apart, so they may all have taken up the dye. The gate keeps them.".to_owned()
+        }
+        Check::NoneOfItsOwn => {
+            "It has no clear cluster to outline, so it was given the gate of other samples.".to_owned()
         }
         Check::Unlike => "Its live cells end at another amount of dye than in the other samples.".to_owned(),
         Check::MostlyDyed => format!(
@@ -457,7 +461,11 @@ impl Session {
         let has_live = named
             .iter()
             .any(|(_, _, _, (method, _))| matches!(method, AutoMethod::Live));
-        let mut lines = if has_live {
+        // Samples with few events borrow the single cells of their cell line.
+        let by_line = named.iter().any(|(_, _, _, (method, _))| {
+            matches!(method, AutoMethod::Live | AutoMethod::SingleCells { .. })
+        });
+        let mut lines = if by_line {
             self.cell_lines(&arguments.samples, arguments.cell_lines.as_deref())?
         } else {
             CellLines::default()
@@ -657,6 +665,7 @@ impl Session {
                     );
                     let line = match method {
                         AutoMethod::Live => lines.placed(ready.sample.id, &found.fit),
+                        AutoMethod::SingleCells { .. } if found.fit.of_kind => lines.lent_to(ready.sample.id),
                         _ => None,
                     };
                     records.push(record.map(|record| {
