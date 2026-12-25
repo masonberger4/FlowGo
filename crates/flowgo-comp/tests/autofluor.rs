@@ -463,3 +463,36 @@ fn per_cell_columns_are_reused_until_something_changes() {
         Err(CompError::Mismatch(_))
     ));
 }
+
+#[test]
+fn many_cells_are_searched_in_part_and_all_counted() {
+    // 90,000 cells of three kinds, the rarest one in a hundred, are more than
+    // the search looks at.
+    let detectors = names(&["D1", "D2", "D3", "D4"]);
+    let kinds = [[1.0, 0.6, 0.2, 0.1], [0.2, 1.0, 0.7, 0.1], [0.1, 0.1, 0.4, 1.0]];
+    let kind = |at: usize| match at % 100 {
+        0 => 2,
+        n if n < 40 => 1,
+        _ => 0,
+    };
+    let mut rng = Random(7);
+    let mut columns = vec![Vec::new(); 4];
+    for at in 0..90_000 {
+        for (column, light) in columns.iter_mut().zip(kinds[kind(at)]) {
+            column.push(1000.0 * light + 20.0 * rng.noise());
+        }
+    }
+    let slices: Vec<&[f64]> = columns.iter().map(Vec::as_slice).collect();
+    let mut events = UnstainedEvents::new(&detectors).unwrap().with_limit(90_000);
+    assert_eq!(events.push(&slices).unwrap(), 90_000);
+    let model = AfModel::discover(&events, &AfOptions::default()).unwrap();
+    let found: Vec<u64> = model.signatures().iter().map(|one| one.events).collect();
+    assert_eq!(
+        found,
+        [54_000, 35_100, 900][..],
+        "every cell is counted, not only those searched"
+    );
+    for (one, kind) in model.signatures().iter().zip(kinds) {
+        assert!(cosine(&one.signal, &kind) > 0.9999, "{one:?}");
+    }
+}

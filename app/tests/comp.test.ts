@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CompPreview, MatrixRow, MatrixSpec, SampleRow } from "../src/engine/types";
-import { type ControlDraft, freeTint, freshName, guessUse, mapEntries, notReady, otherwiseNamed, specs, TINTS, withControls, withProposed } from "../src/state/comp";
+import { type ControlDraft, freeTint, freshName, guessUse, mapEntries, notReady, otherwiseNamed, specs, takenFromMap, TINTS, withControls, withProposed } from "../src/state/comp";
 import {
   describeMatrix,
   isGlow,
@@ -226,5 +226,31 @@ describe("proposed controls", () => {
   it("names a matrix after its plate", () => {
     expect(freshName("spectral", [], "P2")).toBe("Unmixing P2");
     expect(freshName("compensation", [], "")).toBe("Compensation");
+  });
+});
+
+describe("the plate map", () => {
+  it("is summed up per stain, with its most common texts first", () => {
+    const one = (id: number, stain: string | null, says: string, elsewhere = false) => ({
+      sample: id,
+      use: stain === null ? ("unstained" as const) : ("stain" as const),
+      ...(stain === null ? {} : { stain }),
+      name: `${id}.fcs`,
+      well: null,
+      why: "",
+      says,
+      ...(elsewhere ? { elsewhere } : {}),
+    });
+    const taken = takenFromMap([
+      one(1, null, "Unstained"),
+      one(2, null, "Unstained", true),
+      one(3, "PE", "Isotype-PE"),
+      one(4, "PE", "CD3-PE"),
+      one(5, "PE", "CD3-PE"),
+    ]);
+    expect(taken).toEqual([
+      { stain: null, wells: 2, elsewhere: 1, says: [["Unstained", 2]] },
+      { stain: "PE", wells: 3, elsewhere: 0, says: [["CD3-PE", 2], ["Isotype-PE", 1]] },
+    ]);
   });
 });

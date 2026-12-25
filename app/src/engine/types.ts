@@ -609,13 +609,26 @@ export interface Proposed extends ControlSpec {
   well: string | null;
   /** Why FlowGo would take it, as a sentence. */
   why: string;
+  /** What the plate map says of it, when that is why. */
+  says?: string;
+  /** It is not among the samples asked about. */
+  elsewhere?: boolean;
+}
+
+/** A text of the plate map's stain columns that FlowGo cannot read. */
+export interface AskedStain {
+  text: string;
+  samples: number;
+  /** The first few wells that have it. */
+  wells: string[];
 }
 
 /** The reply of `comp.propose`. Nothing is stored by it. */
 export interface Proposal {
-  source: "map" | "names" | "cells" | "none";
+  source: "map" | "plate_map" | "names" | "cells" | "none";
   map: string | null;
   controls: Proposed[];
+  asked: AskedStain[];
   notes: string[];
   /** The names of the control maps that are kept. */
   maps: string[];

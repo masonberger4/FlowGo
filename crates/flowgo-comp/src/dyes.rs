@@ -211,12 +211,23 @@ impl Dye {
     /// `None` when it holds none that is known, or more than one, or what
     /// looks like a relative of a known one.
     pub fn named(stain: &str) -> Option<&'static Dye> {
+        let (found, unknown) = Dye::all_named(stain);
+        match found.as_slice() {
+            [dye] if !unknown => Some(dye),
+            _ => None,
+        }
+    }
+
+    /// Every known dye a text speaks of, each once, and whether it also
+    /// holds what looks like a relative of a known one, which is left out.
+    pub fn all_named(stain: &str) -> (Vec<&'static Dye>, bool) {
         let low = stain.to_lowercase();
         let words: Vec<&str> = low
             .split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|word| !word.is_empty())
             .collect();
-        let mut found: Option<&'static Dye> = None;
+        let mut found: Vec<&'static Dye> = Vec::new();
+        let mut unknown = false;
         let mut at = 0;
         while at < words.len() {
             // The longest run of words from here that is a dye's name.
@@ -238,16 +249,22 @@ impl Dye {
                     })
                 });
                 if number || partner {
-                    return None;
+                    unknown = true;
+                    at = end;
+                    continue;
                 }
             }
-            if found.is_some_and(|known| known != dye) {
-                return None;
+            if !found.contains(&dye) {
+                found.push(dye);
             }
-            found = Some(dye);
             at = end;
         }
-        found
+        (found, unknown)
+    }
+
+    /// Whether it is a dye that tells dead cells from live ones.
+    pub fn viability(&self) -> bool {
+        self.name.starts_with("Zombie") || self.name.starts_with("LIVE/DEAD")
     }
 
     /// Whether the dye is expected to shine in a detector.

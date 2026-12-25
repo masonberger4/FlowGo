@@ -3,6 +3,7 @@ paths:
   - "crates/flowgo-comp/**"
   - "crates/flowgo-app/src/comp.rs"
   - "crates/flowgo-app/src/controlmap.rs"
+  - "crates/flowgo-app/src/map_controls.rs"
   - "app/src/ui/comp/**"
   - "app/src/state/comp.ts"
 ---
@@ -18,6 +19,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `comp-screen.md`: the screen
 - `gate-journal.md`: what happens to gates on a result the new matrix does not have
 - `unmix-plate.md`: grading and pooling controls, unmixing a plate in one step, control maps
+- `map-controls.md`: taking the control wells from the plate map's stain column
 - `suggest-controls.md`: finding the control wells from the cells when names say nothing
 - `show-math.md`: the math behind one event's compensated, unmixed or derived value
 - `dim-stain.md`: a live/dead dye or other dim stain every cell carries

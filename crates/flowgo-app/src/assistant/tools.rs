@@ -81,6 +81,14 @@ fn flag(description: &str) -> Value {
     json!({ "type": "boolean", "description": description })
 }
 
+fn plate_map_stains() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": { "type": "string" },
+        "description": "What the person said that texts of the plate map mean, by text: \"unstained\", \"not a control\", \"Live/Dead\" or the name of the one stain. It counts for every well with that text.",
+    })
+}
+
 fn confirmed() -> Value {
     json!({ "type": "boolean", "description": "True only after the person has said yes to this step." })
 }
@@ -623,13 +631,15 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "propose_controls",
             command: "comp.propose",
-            description: "Which of the picked samples (one plate) FlowGo would take as controls, and why: from a control map by well when map is given, else from what the samples' names say. When neither helps, look_at_cells finds samples whose cells share a color that others lack, and those without one. It takes some seconds. What it finds is a guess for the person to confirm: read the notes to them, above all those that say FlowGo is unsure. Stores nothing. The reply also lists the control maps that are kept. Show the proposal to the person before unmix_plate.",
+            description: "Which of the picked samples (one plate) FlowGo would take as controls, and why: from a control map by well when map is given, else from the plate map when it has a column for the stain (see apply_plate_map; wells of other plates count too), else from what the samples' names say. Texts of the plate map that FlowGo cannot read come back in ask: ask the person, and call again with their answers in stains. When none of these helps, look_at_cells finds samples whose cells share a color that others lack, and those without one. It takes some seconds. What it finds is a guess for the person to confirm: read the notes to them, above all those that say FlowGo is unsure. Stores nothing. The reply also lists the control maps that are kept. Show the proposal to the person before unmix_plate.",
             edits: false,
             confirm: Confirm::Never,
             schema: object(
                 picking(
                     json!({
                         "map": text("The name of a control map to go by."),
+                        "stains": plate_map_stains(),
+                        "from_names": flag("Go by the samples' names although there is a plate map."),
                         "look_at_cells": flag("Look for the controls in the cells instead of the names."),
                         "look_everywhere": flag("With look_at_cells: look among all samples of the workspace, for a plate whose controls are on another plate."),
                     }),
@@ -641,13 +651,16 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "unmix_plate",
             command: "comp.unmix",
-            description: "Unmixes (or compensates) a plate in one undo step: takes the controls, builds the matrix, stores it with its quality figures and gives it to the picked samples. The controls are those in controls, plus the wells of the control map in map; with neither, FlowGo's own proposal from the names (see propose_controls). Controls may be on another plate. save_map keeps the controls that are wells of the picked samples as a control map for the next plate. The reply grades every stain (good, weak, poor) with the reasons: tell the person plainly when a control is weak or poor. refused_for_wrong_color lists stains that got no result because their controls are brightest where that dye does not shine: say so first, name the brighter samples it gives, and use them as controls only when the person confirms that they carry that stain alone. It also says when many samples carry light that no row of the matrix explains (unexplained_light), such as a dye without a control: tell the person first, because every stain's results are off in those samples. detectors_below_zero lists samples in which part of the cells read below zero in the files themselves: name the samples and the stains that come out too low there. Nothing is stored when no matrix can be built. It is held back when gates of those samples are on parameters the new matrix does not give: tell the person which gates before asking.",
+            description: "Unmixes (or compensates) a plate in one undo step: takes the controls, builds the matrix, stores it with its quality figures and gives it to the picked samples. The controls are those in controls, plus the wells of the control map in map, or those of the plate map with from_plate_map; with none of these, FlowGo's own proposal (see propose_controls). Controls may be on another plate. save_map keeps the controls that are wells of the picked samples as a control map for the next plate. The reply grades every stain (good, weak, poor) with the reasons: tell the person plainly when a control is weak or poor. refused_for_wrong_color lists stains that got no result because their controls are brightest where that dye does not shine: say so first, name the brighter samples it gives, and use them as controls only when the person confirms that they carry that stain alone. It also says when many samples carry light that no row of the matrix explains (unexplained_light), such as a dye without a control: tell the person first, because every stain's results are off in those samples. detectors_below_zero lists samples in which part of the cells read below zero in the files themselves: name the samples and the stains that come out too low there. Nothing is stored when no matrix can be built. It is held back when gates of those samples are on parameters the new matrix does not give: tell the person which gates before asking.",
             edits: true,
             confirm: Confirm::IfGatesLost,
             schema: object(
                 picking(
                     building(json!({
                         "map": text("The name of a control map whose wells are looked up among the picked samples."),
+                        "from_plate_map": flag("Take the controls propose_controls gave from the plate map, once the person has confirmed them."),
+                        "stains": plate_map_stains(),
+                        "leave_out": { "type": "array", "items": { "type": "integer" }, "description": "Ids of samples not to take as controls although the map names them." },
                         "save_map": text("Keep the controls as a control map of this name."),
                         "confirmed": confirmed(),
                     })),

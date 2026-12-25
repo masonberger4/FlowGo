@@ -20,9 +20,9 @@ Call `workspace_state`. If the plate belongs in another workspace, call `open_wo
 
 1. Call `list_samples` with `limit: 5` and read the names, the plate and `total`. If the plate is not clear, look at more rows and ask the person which one. Pick it the same way in every later call: `plate: "<plate>"`, or `name_contains: "<text>"` when several plates carry the same plate name. Below, PICK stands for that argument.
    If the person gave a plate map (what each well holds), set it now as the skill `flowgo-plate-map` says. The table then has its columns.
-2. Call `propose_controls` with PICK. Show the person the proposed controls and any kept control maps, and ask: "Are these the controls?" Wait for the answer. If FlowGo proposes none, ask which wells are unstained, which carry one stain only and which carry only the live/dead dye. If the plate has no controls, or its files hold values that are unmixed already, skip step 4.
+2. Call `propose_controls` with PICK. If the reply has `ask`, ask the person what each text means, and call it again with the answers in `stains`. Show the person the proposed controls and any kept control maps, and ask: "Are these the controls?" Wait for the answer. If FlowGo proposes none, ask which wells are unstained, which carry one stain only and which carry only the live/dead dye. If the plate has no controls, or its files hold values that are unmixed already, skip step 4.
 3. Call `begin_job` with `label: "Unmix and gate <plate>"`.
-4. Call `unmix_plate` with PICK and either `controls` as the person confirmed them, or `map` with the name of a control map. If it says that nothing was stored, call `end_job`, tell the person why and stop.
+4. Call `unmix_plate` with PICK and either `controls` as the person confirmed them, `map` with the name of a control map, or `from_plate_map: true` with the same `stains` when they came from the plate map. If it says that nothing was stored, call `end_job`, tell the person why and stop.
 5. Call `auto_gate_samples` with PICK only. Leave out `like` and `steps`: FlowGo picks the parameters. If its `notes` say that no Live gate was placed, go on and put that in the report.
 6. Call `results_table` with PICK and `name: "<plate> results"`. Keep the number it gives as `table`.
 7. Call `end_job`. The whole job is now one step of undo.

@@ -448,6 +448,49 @@ test("unmixes the next plate with a control map of the first", async ({ page }) 
   await expect(page.getByRole("heading", { name: "FlowGo" })).toBeVisible();
 });
 
+test("takes the controls from the plate map and asks what it cannot read", async ({ page }) => {
+  const path = join(scratch, "Mapped plates.flowgo");
+  await newWorkspace(page, path, plates, 10);
+  const holds = ["Unstained", "CD3-FITC", "CD4-PE", "Tube three", "CD3 FITC + CD4 PE"];
+  const lines = ["P1", "P2"].flatMap((plate) => holds.map((stain, at) => `${plate} A0${at + 1}.fcs\t${stain}`));
+  await engine(page, "platemap.apply", { text: ["File name\tStain", ...lines].join("\n") });
+  await page.reload();
+  await expect(page.locator(".sample-row")).toHaveCount(10);
+  // Slow answers, so that a plate is picked while the first proposal is still on its way.
+  await page.route("**/api/call", async (route) => {
+    if (route.request().postData()?.includes("comp.propose")) await new Promise((done) => setTimeout(done, 400));
+    await route.continue();
+  });
+  await openScreen(page);
+
+  // The list fills by itself, for the plate that is picked, and what cannot be read is asked.
+  const controls = page.locator(".comp-control");
+  const map = page.locator(".comp-from-map");
+  await expect(page.getByLabel("Take controls from")).toHaveValue("plate-map");
+  await page.getByLabel("Samples to unmix").selectOption("plate:P1");
+  await expect(controls).toHaveCount(4);
+  await expect(map).toContainText("Unstained: 2 wells, 1 on other plates");
+  await expect(map).toContainText("FITC: 1 well");
+  await expect(page.getByLabel("Stain of P1 A03.fcs")).toHaveValue("PE");
+  await page.getByLabel("Meaning of Tube three").selectOption("stain");
+  await page.getByLabel("Stain of Tube three").fill("APC");
+  await page.getByRole("button", { name: "Set", exact: true }).click();
+  await expect(page.getByLabel("Stain of P1 A04.fcs")).toHaveValue("APC");
+  await expect(map).toContainText("Tube three: APC");
+
+  // A well that was taken out stays out when another answer is given.
+  await page.getByRole("button", { name: "Take P2 A01.fcs out of the controls" }).click();
+  await map.getByRole("button", { name: "Change" }).click();
+  await expect(controls).toHaveCount(3);
+  await page.getByLabel("Meaning of Tube three").selectOption("not a control");
+  await expect(map).toContainText("Tube three: not a control");
+  await expect(controls).toHaveCount(3);
+
+  await page.getByRole("button", { name: "Build and apply" }).click();
+  await expect(savedRows(page)).toHaveCount(1);
+  await expect(savedRows(page).first()).toContainText("2 stains · 5 samples");
+});
+
 test("finds the controls in the cells and leaves them to be confirmed", async ({ page }) => {
   await newWorkspace(page, join(scratch, "Unnamed controls.flowgo"), unnamed, 12);
   await openScreen(page);
