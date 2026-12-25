@@ -797,15 +797,15 @@ fn unstained_wells_called_a_dye_get_no_row_by_color() {
 /// dye alone, then eight said to carry the stain of the plate, of which only
 /// the first two do so brightly. `dead` is the share of dead cells, which
 /// take up much of the dye, in the wells with the dye alone and in the
-/// others.
-fn dyed_stain(name: &str, dead: (f64, f64)) -> (Plates, Vec<u64>, Vec<u64>) {
+/// others, and `bright` the amount of the stain in the two bright wells.
+fn dyed_stain(name: &str, dead: (f64, f64), bright: f64) -> (Plates, Vec<u64>, Vec<u64>) {
     let plates = plates(name);
     let folder = plates.dir.join("dyed");
     fs::create_dir_all(&folder).unwrap();
     let mut paths = Vec::new();
     for at in 0..14u64 {
         let stain = match at {
-            6 | 7 => Some((&GREEN, 15_000.0)),
+            6 | 7 => Some((&GREEN, bright)),
             _ => None,
         };
         let dead = if at < 6 { dead.0 } else { dead.1 };
@@ -841,7 +841,7 @@ fn dyed_stain(name: &str, dead: (f64, f64)) -> (Plates, Vec<u64>, Vec<u64>) {
 /// The stain's row comes from the wells that show it, although most wells
 /// given for it show only the dye that all of them carry.
 fn stain_is_told_from_the_dye(name: &str, dead: (f64, f64), by_color: bool) {
-    let (plates, dye, stained) = dyed_stain(name, dead);
+    let (plates, dye, stained) = dyed_stain(name, dead, 15_000.0);
     let mut controls = plates.controls(&plates.first, &[]);
     let list = controls.as_array_mut().unwrap();
     for sample in &dye {
@@ -905,6 +905,57 @@ fn a_stain_is_told_from_a_dye_its_wells_carry_when_the_dye_has_a_row() {
 fn a_stain_is_told_from_a_dye_its_wells_carry_when_the_dye_is_found_by_color() {
     // Dead cells in the stained wells only: the dye alone is too dim.
     stain_is_told_from_the_dye("dyed-dim", (0.0, 0.06), true);
+}
+
+/// Runs the controls of [`dyed_stain`]; the answer, and the stain's row.
+fn rows_of_dyed_stain(name: &str, dead: (f64, f64)) -> (Value, Vec<f64>) {
+    let (plates, dye, stained) = dyed_stain(name, dead, 40_000.0);
+    let mut controls = plates.controls(&plates.first, &[]);
+    let list = controls.as_array_mut().unwrap();
+    for (samples, stain) in [(&dye, "Viability"), (&stained[..2].to_vec(), "Green")] {
+        for sample in samples {
+            list.push(json!({ "sample": sample, "use": "stain", "stain": stain }));
+        }
+    }
+    let found = plates.call(
+        "comp.run",
+        json!({ "controls": controls, "method": "spectral", "autofluorescence": true }),
+    );
+    let outputs = found["matrix"]["outputs"].as_array().unwrap();
+    let at = outputs.iter().position(|o| o["label"] == "Green").unwrap();
+    let row = found["matrix"]["values"].as_array().unwrap()[at * DETECTORS..(at + 1) * DETECTORS]
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    (found, row)
+}
+
+fn says_light_was_taken_out(found: &Value) -> bool {
+    texts(&found["notes"])
+        .iter()
+        .any(|note| note.starts_with("The controls of Green also carry Viability"))
+}
+
+/// Where most cells of the stained wells are dead, the light of the dye they
+/// took up does not stay in the stain's row.
+#[test]
+fn the_dye_of_dead_cells_is_taken_out_of_a_stains_row() {
+    let (found, row) = rows_of_dyed_stain("dyed-dead", (0.3, 0.8));
+    assert!(says_light_was_taken_out(&found), "{row:?} {}", found["notes"]);
+    // B3, where the dye shines most: the dye of the dead cells would leave
+    // 0.2 there.
+    assert!((row[2] - GREEN[2]).abs() < 0.05, "{row:?}");
+    assert!((row[3] - GREEN[3]).abs() < 0.05, "{row:?}");
+    // And the stain's own light stays.
+    assert!((row[1] - GREEN[1]).abs() < 0.05, "{row:?}");
+}
+
+/// Where few are, the row is right as it is and is not touched.
+#[test]
+fn a_stains_row_without_a_dyes_light_is_left_alone() {
+    let (found, row) = rows_of_dyed_stain("dyed-live", (0.3, 0.02));
+    assert!(!says_light_was_taken_out(&found), "{found}");
+    assert!((row[2] - GREEN[2]).abs() < 0.05, "{row:?}");
 }
 
 /// A dye that shines where the cells hardly glow.

@@ -27,6 +27,7 @@ use flowgo_cache::{EventCache, SourceId};
 use flowgo_comp::auto::{self, Analysis, AutoOptions, Channels, Control, Detector, Outcome, Role};
 use flowgo_comp::autofluor::{AfModel, AfOptions, UnstainedEvents};
 use flowgo_comp::below_zero::{BelowZero, BelowZeroOptions, Low};
+use flowgo_comp::borrowed::{self, Borrowed};
 use flowgo_comp::carried::CarriedOptions;
 use flowgo_comp::controls::BuildOptions;
 use flowgo_comp::leftover::{Leftover, LeftoverOptions};
@@ -1281,6 +1282,28 @@ fn wrong_color_note(found: &WrongColor, samples: &[Picked], looked: bool) -> Str
     )
 }
 
+/// Says whose light was taken out of a stain's signature, and why.
+fn borrowed_note(found: &Borrowed, pooled: &Pooled) -> String {
+    let name = |at: usize| pooled.stains.get(at).map_or("", |stain| stain.label.as_str());
+    let most = found
+        .detectors
+        .iter()
+        .max_by(|a, b| (a.1 - a.2).total_cmp(&(b.1 - b.2)));
+    let example = most.map_or_else(String::new, |(detector, before, after)| {
+        format!(
+            ", most in {}: from {:.1}% to {:.1}% of its brightest detector",
+            pooled.detectors[*detector],
+            100.0 * before,
+            100.0 * after
+        )
+    });
+    format!(
+        "The controls of {stain} also carry {other}, whose light had gone into the signature of {stain}. FlowGo took it out, as the brightest cells of {stain} show too little light there{example}. Without that, {other} would read too low in very bright cells.",
+        stain = name(found.stain),
+        other = name(found.from),
+    )
+}
+
 /// What the person should know about the stains, as sentences: a control
 /// that is weak or poor, controls that were pooled or left out, and a stain
 /// whose row looks much like another.
@@ -1518,6 +1541,9 @@ impl Session {
                         )
                         .map_err(|e| comp_error(&e))?;
                         pooled = beyond;
+                        let borrowed = borrowed::give_back(&mut pooled, &analysis, &controls)
+                            .map_err(|e| comp_error(&e))?;
+                        notes.extend(borrowed.iter().map(|found| borrowed_note(found, &pooled)));
                         notes.extend(missing.iter().map(|(stain, why)| {
                             format!("{stain} could not be found by its color either: {why}.")
                         }));

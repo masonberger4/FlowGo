@@ -837,7 +837,7 @@ fn sorted_pick(values: &[f64], mask: &EventMask) -> Vec<f64> {
 
 /// The quantile `p` of values in ascending order, between the two nearest
 /// ranks. Not a number when there are no values.
-fn quantile(sorted: &[f64], p: f64) -> f64 {
+pub(crate) fn quantile(sorted: &[f64], p: f64) -> f64 {
     let Some(last) = sorted.len().checked_sub(1) else {
         return f64::NAN;
     };
