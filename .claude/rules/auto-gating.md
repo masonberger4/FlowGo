@@ -28,6 +28,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `auto-gating.md`: auto gating
 - `single-cells-gate.md`: the single cells gate and doublets
 - `doubtful-gates.md`: the marked gates in the order of what they change
+- `off-scale-cells.md`: saturated cells read a dye far below zero and end up in Live
 - `percent-positive.md`: the gate at a control's 99th percentile
 - `auto-gate-record.md`: the rule kept with each automatic gate, and where a copied one came from
 - `qfacs-bead-gates.md`: the gates on the peaks of a qFACS bead tube
