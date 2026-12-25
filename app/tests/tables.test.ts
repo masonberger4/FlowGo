@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PopulationRow, ScaleRow } from "../src/engine/types";
-import { controlFor, heldColumns, startConditions, startOverlays, toggleBy, toggleWithin, withinOf } from "../src/state/conditions";
+import { arrange, conditionsLine, controlFor, heldColumns, startConditions, startOverlays, toggleBy, toggleWithin, withinOf } from "../src/state/conditions";
 import { populationPaths, positiveOutcome, type PositiveReport, starterColumns, tableStat } from "../src/state/tables";
 
 function row(id: number, name: string, parent: number | null): PopulationRow {
@@ -87,6 +87,52 @@ describe("conditions", () => {
     const own = controlFor(start, "PE", null);
     expect(own.compare?.controls).toEqual({ PE: null });
     expect(controlFor(own, "PE", undefined).compare?.controls).toEqual({});
+  });
+});
+
+describe("a table by condition on screen", () => {
+  const median = (path: string[]) => ({ kind: "statistic" as const, path, stat: "median", parameter: "PE" });
+  const places = [
+    { part: "condition" as const, column: null },
+    ...[0, 1].flatMap((column) => (["mean", "sd", "n"] as const).map((part) => ({ part, column }))),
+  ];
+  const headers = ["Stain", ...["Cells/Live | Median (PE)", "Cells/Dead | Median (PE)"].flatMap((name) => ["Mean", "SD", "n"].map((part) => `${name} | ${part}`))];
+  const columns = [median(["Cells", "Live"]), median(["Cells", "Dead"])];
+  const row = (...cells: string[]) => ({ sample: null, label: "", cells });
+
+  it("says the wells once and leaves out an SD that no condition has", () => {
+    const rows = [row("IgG", "5", "", "1", "7", "", "1"), row("HER2", "9", "", "1", "8", "", "1")];
+    const { held, wells, blocks, withoutSd } = arrange({ headers, rows }, places, columns);
+    expect([held, wells, withoutSd]).toEqual([[0], 3, 2]);
+    expect(blocks.map((block) => [block.label, block.parts])).toEqual([
+      ["Live | Median (PE)", [{ name: "Mean", at: 1 }]],
+      ["Dead | Median (PE)", [{ name: "Mean", at: 4 }]],
+    ]);
+  });
+
+  it("keeps a number of wells that differs, and paths that tell two populations apart", () => {
+    const rows = [row("IgG", "5", "", "1", "7", "1", "2"), row("HER2", "9", "1", "2", "8", "1", "2")];
+    const two = [median(["A", "Live"]), median(["B", "Live"])];
+    const named = headers.map((header) => header.replace("Cells/Live", "A/Live").replace("Cells/Dead", "B/Live"));
+    const { wells, blocks } = arrange({ headers: named, rows }, places, two);
+    expect(wells).toBe(6);
+    expect(blocks.map((block) => block.label)).toEqual(["A/Live | Median (PE)", "B/Live | Median (PE)"]);
+    expect(blocks.map((block) => block.parts.map((part) => part.name))).toEqual([["Mean", "SD", "n"], ["Mean", "SD"]]);
+  });
+
+  it("names a control only where rows have different ones", () => {
+    const at = [{ part: "condition" as const, column: null }, { part: "control" as const, column: null }];
+    const held = (other: string) => arrange({ headers: ["Stain", "Control"], rows: [row("HER2", "IgG"), row("HER3", other)] }, at, []).held;
+    expect(held("IgG")).toEqual([0]);
+    expect(held("")).toEqual([0, 1]);
+  });
+
+  it("is told in one line", () => {
+    const by = ["Cells", "Stain", "Dose"];
+    expect(conditionsLine({ by: ["Stain"] })).toBe("One row per Stain.");
+    expect(conditionsLine({ by, compare: { column: "Stain", control: "IgG", as: "difference", controls: { HER3: null } } })).toBe(
+      "One row per Cells, Stain and Dose. Difference from IgG with the same Cells and Dose, 1 with a control of its own or none.",
+    );
   });
 });
 

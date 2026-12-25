@@ -19,7 +19,7 @@ Use this for counts, percentages and stain medians, one row per sample or one pe
 When the person wants replicates averaged, or stains set against a control, and a plate map is set (`list_samples` with `fields: ["plate_map"]` shows it):
 
 1. Ask which value marks the control, such as the isotype, and whether some stains have another one. Do not guess it from the names.
-2. Call `results_table` with PICK, a `name`, `by: ["Cell line", "Stain"]`, `control_column: "Stain"` and `control: "<value>"`. `controls: {"<stain>": "<its control>"}` gives a stain its own, null none. `compare_as: "difference"` subtracts instead of dividing. Leave the control out for mean, SD and n only.
+2. Call `results_table` with PICK, a `name`, `by: ["Cell line", "Stain"]`, `control_column: "Stain"` and `control: "<value>"`. `controls: {"<stain>": "<its control>"}` gives a stain its own, null none. `compare_as: "difference"` subtracts instead of dividing. Counts and percentages are compared only with `compare_counts: true`; use it when the person asks for that. Leave the control out for mean, SD and n only.
 3. Read it with `preview_table` and pass on its `problems`: they say which conditions have no control, and where a ratio is left empty because the control is not above zero.
 4. The mean, SD and n are of wells. With `n` 1 there is no SD. A ratio does not say whether a difference is significant.
 

@@ -860,7 +860,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "results_table",
             command: "tables.create",
-            description: "Makes the usual results table for gated samples in one call: what a plate map says each sample holds, the count and percent of parent of every population, and one statistic of every unmixed or compensated stain in the innermost populations. After gate_positive the percent positive stands beside each stain's statistic. With by, one row per condition of a plate map instead of per sample: mean, SD and n of its wells, and with a control the mean against the control's. Pick the samples with samples, plate, group or name_contains. Use create_table only when the person wants other columns.",
+            description: "Makes the usual results table for gated samples in one call: what a plate map says each sample holds, the count and percent of parent of every population, and one statistic of every unmixed or compensated stain in the innermost populations. After gate_positive the percent positive stands beside each stain's statistic. With by, one row per condition of a plate map instead of per sample: mean, SD and n of its wells, and with a control each stain's mean against the control's. Pick the samples with samples, plate, group or name_contains. Use create_table only when the person wants other columns.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(
@@ -873,7 +873,8 @@ pub fn tools() -> Vec<Tool> {
                         "control": text("The value in control_column that marks the control, such as an isotype. Ask the person; do not guess it."),
                         "controls": { "type": "object", "description": "Values with another control than the one above, {value: control}, or null for none." },
                         "within": { "type": "array", "items": { "type": "string" }, "description": "The columns a control must have in common with its row; all the others of by when left out." },
-                        "compare_as": { "type": "string", "enum": ["ratio", "difference"], "description": "Mean divided by the control's (the default), or less the control's." }
+                        "compare_as": { "type": "string", "enum": ["ratio", "difference"], "description": "Mean divided by the control's (the default), or less the control's." },
+                        "compare_counts": { "type": "boolean", "description": "True compares counts and percentages with the control too. Only when the person asks for it." }
                     }),
                     "The samples the table is for.",
                 ),

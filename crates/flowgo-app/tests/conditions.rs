@@ -296,7 +296,9 @@ fn exports_hold_full_numbers_the_wells_and_the_math() {
     let report = b.call("tables.export", json!({ "id": id, "path": path, "math": true }));
     assert_eq!(report["rows"], 6);
     let table = b.sheet(&path, "Sheet0");
-    assert_eq!(table[0].len(), 11);
+    // The count is not compared, unless that is asked for.
+    assert_eq!(table[0].len(), 10);
+    assert_eq!(table[0][9], "Count | n");
     let ratio: f64 = table[2][6].parse().unwrap();
     assert!((ratio - 3509.5 / 1509.5).abs() < 1e-12);
     assert_eq!(table[1][3], "1509.5");
@@ -325,7 +327,20 @@ fn exports_hold_full_numbers_the_wells_and_the_math() {
     );
     assert_eq!(
         lines.nth(1).unwrap(),
-        "HeLa,IgG1,IgG1,All events,,Count,,Count,20,0,2,1"
+        "HeLa,IgG1,IgG1,All events,,Count,,Count,20,0,2,"
+    );
+
+    let counts = json!({ "kind": "statistic", "path": [], "stat": "count" });
+    let by = |counts: bool| json!({ "by": ["Cells", "Stain"], "compare": { "column": "Stain", "control": "IgG1", "counts": counts } });
+    let preview = b.preview(b.table(json!([counts]), by(true)));
+    assert_eq!(preview["headers"][6], "Count | Ratio to control");
+    assert!(!preview["problems"].to_string().contains("only counts"));
+    let preview = b.preview(b.table(json!([counts]), by(false)));
+    assert_eq!(preview["headers"].as_array().unwrap().len(), 6);
+    assert!(
+        preview["problems"]
+            .to_string()
+            .contains("only counts and percentages")
     );
 }
 

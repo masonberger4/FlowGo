@@ -20,6 +20,7 @@ const NONE = "none";
 export function ConditionsForm({
   conditions,
   columns,
+  onlyCounts,
   idle,
   onChange,
   onPlateMap,
@@ -28,6 +29,8 @@ export function ConditionsForm({
   conditions: Conditions | undefined;
   /** The plate-map columns of the samples the table covers. */
   columns: readonly HeldColumn[];
+  /** The table has nothing but counts and percentages. */
+  onlyCounts: boolean;
   idle: boolean;
   onChange: (conditions: Conditions | undefined, label: string) => void;
   onPlateMap: () => void;
@@ -125,7 +128,7 @@ export function ConditionsForm({
                 onChange={(event) => {
                   const control = event.target.value;
                   if (compare !== undefined) change({ control });
-                  else onChange({ by, compare: { column: comparedBy, control } }, "Compare with a control");
+                  else onChange({ by, compare: { column: comparedBy, control, ...(onlyCounts && { counts: true }) } }, "Compare with a control");
                 }}
               >
                 {compare === undefined && <option value="">Choose…</option>}
@@ -151,6 +154,17 @@ export function ConditionsForm({
                   <option value="difference">Difference</option>
                 </select>
               </label>
+              <span className="tables-ticks">
+                <label title="How many cells there are, and their percentages, are set against the control's as well">
+                  <input
+                    type="checkbox"
+                    checked={compare.counts === true}
+                    disabled={!idle}
+                    onChange={(event) => change({ counts: event.target.checked })}
+                  />
+                  Counts and percentages too
+                </label>
+              </span>
               {by.length > 1 && (
                 <span className="tables-ticks" role="group" aria-label="Control with the same">
                   Control with the same
