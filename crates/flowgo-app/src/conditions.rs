@@ -224,11 +224,11 @@ pub(crate) fn checked(conditions: Option<Conditions>) -> Result<Option<Condition
 }
 
 /// One well: a sample that holds something.
-struct Well {
-    sample: u64,
+pub(crate) struct Well {
+    pub(crate) sample: u64,
     name: String,
     /// What it holds, one per keyword of the conditions.
-    holds: Vec<Option<String>>,
+    pub(crate) holds: Vec<Option<String>>,
     /// Its value for each column of the table. Empty until they are asked for.
     values: Vec<Value>,
 }
@@ -281,7 +281,7 @@ fn compared(value: f64, how: How, column: &ColumnDefinition, style: NumberStyle)
 type NoRatio = BTreeMap<usize, Vec<String>>;
 
 /// Some of these names, and how many more there are.
-fn some_of(names: &[String]) -> String {
+pub(crate) fn some_of(names: &[String]) -> String {
     let shown = names.iter().take(3).cloned().collect::<Vec<_>>().join("; ");
     match names.len().saturating_sub(3) {
         0 => shown,
@@ -300,7 +300,7 @@ struct Results<'t> {
 
 /// The order of the values of one keyword: numbers by size, and any others
 /// as the samples have them.
-fn levels(values: impl Iterator<Item = Option<String>>) -> Vec<Option<String>> {
+pub(crate) fn levels(values: impl Iterator<Item = Option<String>>) -> Vec<Option<String>> {
     let mut levels: Vec<Option<String>> = Vec::new();
     for value in values {
         if !levels.contains(&value) {
@@ -752,7 +752,12 @@ fn conditions_of(table: &TableRecord) -> Result<&Conditions, AppError> {
 
 impl Session {
     /// What each of the samples holds. Also counts those that hold none of it.
-    fn wells(&self, by: &[String], samples: &[u64], problems: &mut Problems) -> (Vec<Well>, usize) {
+    pub(crate) fn wells(
+        &self,
+        by: &[String],
+        samples: &[u64],
+        problems: &mut Problems,
+    ) -> (Vec<Well>, usize) {
         let columns: Vec<ColumnRecord> = by.iter().map(|name| ColumnRecord::keyword(name)).collect();
         let columns: Vec<&ColumnRecord> = columns.iter().collect();
         let mut wells = Vec::with_capacity(samples.len());

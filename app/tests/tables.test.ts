@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PopulationRow, ScaleRow } from "../src/engine/types";
-import { controlFor, heldColumns, startConditions, toggleBy, toggleWithin, withinOf } from "../src/state/conditions";
+import { controlFor, heldColumns, startConditions, startOverlays, toggleBy, toggleWithin, withinOf } from "../src/state/conditions";
 import { populationPaths, starterColumns, tableStat } from "../src/state/tables";
 
 function row(id: number, name: string, parent: number | null): PopulationRow {
@@ -75,5 +75,19 @@ describe("conditions", () => {
     const own = controlFor(start, "PE", null);
     expect(own.compare?.controls).toEqual({ PE: null });
     expect(controlFor(own, "PE", undefined).compare?.controls).toEqual({});
+  });
+});
+
+describe("overlays by condition", () => {
+  it("begin with curves that colors can tell apart, and a plot for each of the next column", () => {
+    const column = (name: string, count: number, samples = 96) => ({ name, samples, values: Array.from({ length: count }, (_, at) => `${at}`) });
+    expect(startOverlays([column("Cell line", 12), column("Donor", 1), column("Stain", 8), column("Well name", 96)])).toEqual({
+      curves: "Stain",
+      plots: "Cell line",
+    });
+    expect(startOverlays([column("Dose", 6), column("Drug", 4)])).toEqual({ curves: "Dose", plots: "Drug" });
+    expect(startOverlays([column("Compound", 40), column("Stain", 2)])).toEqual({ curves: "Stain", plots: "Compound" });
+    expect(startOverlays([column("Stain", 1)])).toEqual({ curves: "Stain", plots: "" });
+    expect(startOverlays([])).toEqual({ curves: "", plots: "" });
   });
 });

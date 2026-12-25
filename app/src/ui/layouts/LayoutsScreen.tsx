@@ -4,6 +4,7 @@ import { useAppState, useStore } from "../../state/store";
 import { CloseIcon, PlusIcon, WarningIcon } from "../icons";
 import { BackIcon, ExportIcon, PencilIcon } from "./icons";
 import { PlotInspector, TextInspector } from "./Inspector";
+import { Overlays } from "./Overlays";
 import { PageView } from "./PageView";
 import { useEscape } from "../keys";
 import "../../styles/layouts.css";
@@ -20,6 +21,7 @@ export function LayoutsScreen() {
   const state = useLayoutState(layouts);
   const { workspace, samples } = useAppState();
   const [zoom, setZoom] = useState(1);
+  const [overlays, setOverlays] = useState(false);
   const [renaming, setRenaming] = useState<number | null>(null);
 
   useEscape(true, layouts.hide);
@@ -52,6 +54,16 @@ export function LayoutsScreen() {
           <button type="button" className="button" disabled={!layout} onClick={() => void layouts.addText()}>
             <PlusIcon />
             <span>Add text</span>
+          </button>
+          <button
+            type="button"
+            className="button"
+            title="A page of overlays for a plate, by what its wells hold"
+            disabled={samples.length === 0}
+            onClick={() => setOverlays(true)}
+          >
+            <PlusIcon />
+            <span>Overlays by condition…</span>
           </button>
           <label className="layouts-pick">
             <span>Zoom</span>
@@ -266,6 +278,7 @@ export function LayoutsScreen() {
           )}
         </aside>
       </div>
+      {overlays && <Overlays layouts={layouts} onClose={() => setOverlays(false)} />}
     </main>
   );
 }

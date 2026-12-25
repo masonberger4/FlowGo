@@ -81,6 +81,21 @@ interface LayoutReport {
   state: WorkspaceState;
 }
 
+/** What `layouts.overlays` is asked for (crates/flowgo-app/src/overlays.rs). */
+export interface OverlayArgs {
+  samples: number[];
+  /** The plate-map column whose values are the curves. */
+  curves: string;
+  /** Up to two columns whose values are the plots. */
+  plots: string[];
+  /** The value of `curves` drawn in grey behind the others. */
+  control?: string;
+  path: string[];
+  x_param: string;
+  y_mode: YMode;
+  gates: boolean;
+}
+
 interface PictureHeader {
   kind: string;
   layout: number;
@@ -408,6 +423,19 @@ export class LayoutStore {
   };
 
   create = (): Promise<boolean> => this.change("layouts.create", {}, (report) => report.ids[0] ?? this.state.active);
+
+  /** Makes a page of overlays by condition and shows it. What was left out is told. */
+  async overlays(args: OverlayArgs): Promise<boolean> {
+    let notes: string[] = [];
+    // A page drawn for one sample of a group would hide the conditions.
+    this.set({ batchGroup: null, batchAt: 0 });
+    const done = await this.change("layouts.overlays", { ...args }, (report) => {
+      notes = (report as LayoutReport & { notes?: string[] }).notes ?? [];
+      return report.ids[0] ?? this.state.active;
+    });
+    if (done && notes.length > 0) this.main.toast("info", `Made the overlays, with ${notes.length === 1 ? "a note" : `${notes.length} notes`}.`, notes);
+    return done;
+  }
 
   remove = (id: number): Promise<boolean> => this.change("layouts.remove", { id });
 

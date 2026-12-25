@@ -12,11 +12,22 @@ Use this when the person wants plots on a page, histograms laid over each other,
 2. Choose the arrangement from what the person asked:
    - Compare a few samples in one plot: `arrange: "overlay"`. It holds up to 12 samples and only histograms, so give no `y`.
    - One plot for each sample, side by side: `arrange: "grid"`.
+   - Compare what the wells hold, for a whole plate: see the steps for overlays by condition.
    - The whole plate, each plot at the place of its well: `arrange: "plate"`.
 3. Call `make_layout` with PICK, `arrange`, `name`, and `x` as the parameter's name or label, such as `x: "PE"`. Add `y` for a dot plot. Add `population` as the whole path, such as `population: "Cells/Single Cells/Live"`, as `plate_gates` shows it. The plots show the gates drawn out of that population on the same parameters, with the percentages of the gating tree. So to show how a gate was drawn, give the population above it: `population: "Cells"` shows the Single Cells gate. Add `gates: false` only when the person wants plain plots. Keep the number it gives as `layout`.
 4. Read `without_the_population`: those samples are not on the page. Tell the person which.
 5. Call `show_layout` with `id: <layout>` and read `warnings` and `plots_with_gates`. If the person wanted gates and it is 0, the population has no gates on those parameters: check `plate_gates` for the population above the gate and its parameters. If you can see pictures, check that every plot has events in it.
 6. To save it, ask for the path unless the person gave one, and call `export_layout` with `id: <layout>` and `path`, a full path ending in `.pdf`, `.png`, `.svg`, `.jpg` or `.pptx`.
+
+## Steps for overlays by condition
+
+Use this when the person wants stains, doses or treatments compared for a whole plate, such as every stain laid over the others for each cell line.
+
+1. The wells need a plate map. Call `list_samples` with PICK and `fields: ["plate_map"]` to see its columns. If there is none, use the skill `flowgo-plate-map` first.
+2. Call `overlay_conditions` with PICK, `x`, `population`, `curves_by` as the column whose values are the curves, and `plots_by` as the column that gets a plot for each value, such as `curves_by: "Stain"`, `plots_by: ["Cell line"]`. Name a second column in `plots_by` for a table of plots.
+3. Give `control` only when the person said which value is the control, such as an isotype. It is drawn in grey behind the others.
+4. Read `notes` and tell the person each one: wells that were left out, curves of few events, and what else differs between curves of one color. If something else differs, offer to add that column to `plots_by`.
+5. Call `show_layout` and save it as in the steps above.
 
 ## Steps to change a layout
 
