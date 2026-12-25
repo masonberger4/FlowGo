@@ -599,7 +599,14 @@ fn the_whole_plate_skill_needs_no_choice_of_axes_or_columns() {
 
     let gated = p.tool("auto_gate_samples", pick.clone());
     assert_eq!(gated["gated"], 96, "{gated}");
-    assert_eq!(gated["notes"], json!([]));
+    // The plate has no map, so its cell lines cannot be told apart.
+    assert_eq!(gated["notes"].as_array().unwrap().len(), 1, "{gated}");
+    assert!(
+        gated["notes"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("No plate map says")
+    );
     assert_eq!(
         gated["steps_placed"],
         json!([

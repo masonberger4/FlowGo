@@ -60,7 +60,7 @@ describe("the gates a plate starts with", () => {
 });
 
 describe("what a gated plate comes to", () => {
-  const none = { gated: 96, shared: 0, lone: 0, borrowed: 0, off_scale: [], review: [], skipped: [] };
+  const none = { gated: 96, shared: 0, lone: 0, borrowed: 0, off_scale: [], live_lines: null, review: [], skipped: [] };
   const entry = (sample: number, gate = "Cells") => ({ sample, name: `Well ${sample}`, gate, reason: "Why." });
 
   it("says only that it is done when every gate fits", () => {
@@ -87,6 +87,23 @@ describe("what a gated plate comes to", () => {
     const off = { parameter: "Live/Dead, off-scale cells corrected", dye: "Comp-V5-A", samples: 4, cells: 1200, kept: 300, detectors: ["B5-A"], read_on: ["V4-A", "V5-A"] };
     expect(autoOutcome({ ...none, off_scale: [off] }).notes[0]).toContain("reads their dye on V4-A, V5-A instead and keeps 300 of them");
     expect(autoOutcome({ ...none, off_scale: [{ ...off, kept: 0, read_on: [] }] }).notes[0]).toContain("so the live gate leaves them out");
+  });
+
+  it("names the cell lines whose live gate follows the whole plate", () => {
+    const line = (value: string, own: boolean, kept_percent: number) => ({ value, own, kept_percent, samples: 8 });
+    const live_lines = {
+      column: "Cell line",
+      asked: false,
+      columns: [],
+      lines: [line("Line A", true, 90), line("Line B", false, 97), line("Line C", false, 2)],
+      unnamed: 1,
+    };
+    const { notes } = autoOutcome({ ...none, live_lines });
+    expect(notes[0]).toBe("The live gate has a line of its own for 1 of 3 cell lines (Cell line).");
+    expect(notes[1]).toMatch(/follow the whole plate: Line B\.$/);
+    expect(notes[2]).toMatch(/leaves most of them out: Line C\.$/);
+    expect(notes[3]).toBe("1 sample has no Cell line and follows the whole plate.");
+    expect(autoOutcome({ ...none, live_lines: { ...live_lines, column: null, lines: [], unnamed: 0 } }).notes).toEqual([]);
   });
 
   it("says when live gates follow the other samples", () => {

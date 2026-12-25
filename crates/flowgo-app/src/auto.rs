@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use flowgo_analysis::{AddChain, CacheSource, NamedRule, SetScale};
 use flowgo_gate::{
     AutoFit, AutoGate, AutoMethod, AutoSample, AutoStep, Check, EventSource, GateError, OWN_FIT_EVENTS,
-    ParameterId, Placement, PopulationId, Pulse, Scales, Tightness, auto_gate, auto_gate_each,
+    ParameterId, Placement, PopulationId, Pulse, Scales, Tightness, auto_gate, auto_gate_kinds,
 };
 use flowgo_journal::Command;
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,7 @@ use crate::analysis::{Sampled, execute};
 use crate::auto_record::{AddAuto, AutoRecord};
 use crate::error::AppError;
 use crate::gating::{GateReport, GateSpec};
+use crate::live_lines::{CellLines, LiveLines};
 use crate::off_scale::{OffScale, PutDerivedRecord, Ready};
 use crate::session::Session;
 
@@ -122,6 +123,11 @@ pub struct AutoPlateArgs {
     pub samples: Vec<u64>,
     /// The gates, outermost first. Each is placed inside the one before.
     pub steps: Vec<AutoStepSpec>,
+    /// The column of the plate map that says which cells a well holds, so
+    /// that each cell line gets a live gate of its own. Found by its name
+    /// when left out; empty for one line for all the samples.
+    #[serde(default)]
+    pub cell_lines: Option<String>,
 }
 
 /// A sample `gates.auto.plate` left as it was.
@@ -304,6 +310,9 @@ pub struct AutoPlateReport {
     /// The live gates that are on a corrected dye, because some samples
     /// hold cells too bright for the instrument.
     pub off_scale: Vec<OffScale>,
+    /// Which cell lines have a live line of their own. `None` when no live
+    /// gate was placed.
+    pub live_lines: Option<LiveLines>,
     /// The gates worth a look, sample by sample, and why.
     pub review: Vec<AutoReview>,
     /// Samples left as they were, and why.
@@ -425,6 +434,15 @@ impl Session {
             ));
         }
 
+        let has_live = named
+            .iter()
+            .any(|(_, _, _, (method, _))| matches!(method, AutoMethod::Live));
+        let mut lines = if has_live {
+            self.cell_lines(&arguments.samples, arguments.cell_lines.as_deref())?
+        } else {
+            CellLines::default()
+        };
+
         // The samples are copied out so that the workspace is not held
         // while events are read. Samples whose parameters sit at the same
         // positions are fitted together.
@@ -501,6 +519,7 @@ impl Session {
                     ..AutoStep::new(name, *x, *y, method.clone())
                 })
                 .collect();
+            let kinds: Vec<Option<usize>> = group.iter().map(|ready| lines.kind(ready.sample.id)).collect();
             let fitted: Result<Vec<Vec<AutoGate>>, GateError> = {
                 let mut samples: Vec<AutoSample<'_, CacheSource>> = group
                     .iter_mut()
@@ -510,7 +529,7 @@ impl Session {
                         parent: None,
                     })
                     .collect();
-                auto_gate_each(&steps, &mut samples, OWN_FIT_EVENTS)
+                auto_gate_kinds(&steps, &mut samples, &kinds, OWN_FIT_EVENTS)
             };
             let mut series = match fitted {
                 Ok(series) => series,
@@ -532,7 +551,7 @@ impl Session {
                 matches!(method, AutoMethod::Live) && scatter_area(y).is_some()
             });
             let corrected = match live {
-                Some(live) => self.correct_live(&steps, live, &mut group, &mut series)?,
+                Some(live) => self.correct_live(&steps, live, &mut group, &mut series, &kinds)?,
                 None => None,
             }
             .unwrap_or_default();
@@ -593,7 +612,15 @@ impl Session {
                         together,
                         reason,
                     );
-                    records.push(record.map(|record| record.with_off_scale(own.map(|own| &own.cells))));
+                    let line = match method {
+                        AutoMethod::Live => lines.placed(ready.sample.id, &found.fit),
+                        _ => None,
+                    };
+                    records.push(record.map(|record| {
+                        record
+                            .with_off_scale(own.map(|own| &own.cells))
+                            .with_cell_line(line)
+                    }));
                     populations.push((found.name, NamedRule::gate(found.gate, &names)?));
                 }
                 commands.push(Box::new(AddAuto {
@@ -628,6 +655,7 @@ impl Session {
             lone,
             borrowed,
             off_scale,
+            live_lines: (has_live && gated > 0).then(|| lines.report()),
             review,
             skipped,
         })

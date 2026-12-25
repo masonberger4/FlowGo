@@ -22,7 +22,7 @@ use flowgo_comp::SpilloverMatrix;
 use flowgo_comp::own_light::{self, Cells, KnownCells, Reading};
 use flowgo_gate::{
     AutoGate, AutoSample, AutoStep, CHUNK_EVENTS, EventMask, EventSource, GateError, OWN_FIT_EVENTS,
-    ParameterId, Scales, auto_gate_each, auto_members,
+    ParameterId, Scales, auto_gate_each, auto_gate_kinds, auto_members,
 };
 use flowgo_journal::{Command, CommandError, Edit};
 use serde::{Deserialize, Serialize};
@@ -186,13 +186,15 @@ struct Sharing {
 impl Session {
     /// Places the live gate `steps[live]` and those after it again, on a
     /// corrected dye, where a group has enough cells off scale. `series`
-    /// holds the gates of the whole group and is changed in place.
+    /// holds the gates of the whole group and is changed in place. `kinds` has
+    /// the cell line of each, as a number.
     pub(crate) fn correct_live(
         &self,
         steps: &[AutoStep],
         live: usize,
         group: &mut [Ready],
         series: &mut [Vec<AutoGate>],
+        kinds: &[Option<usize>],
     ) -> Result<Option<Placed>, AppError> {
         let (dye, size) = (steps[live].x, steps[live].y);
         let sharing = self.sharing(group, dye)?;
@@ -351,7 +353,7 @@ impl Session {
                 parent: parent.as_ref(),
             })
             .collect();
-        let gates = match auto_gate_each(&again, &mut samples, OWN_FIT_EVENTS) {
+        let gates = match auto_gate_kinds(&again, &mut samples, kinds, OWN_FIT_EVENTS) {
             Ok(gates) => gates,
             Err(GateError::AutoGate(_)) => return Ok(None),
             Err(other) => return Err(other.into()),

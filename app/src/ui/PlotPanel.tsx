@@ -4,6 +4,7 @@ import { decodePlot, type PlotFrame } from "../engine/frame";
 import {
   type AutoPreview,
   errorMessage,
+  type LineColumns,
   type SampleRow,
   type ScaleRow,
   type ScaleSpec,
@@ -18,6 +19,7 @@ import { PlotSurface, type Tool } from "../plot/PlotSurface";
 import { ScaleEditor } from "../plot/ScaleEditor";
 import { editsOf, freshName, type PlotAxes, type PlotGate, plotGates, type Shape, shapeOf, specOf } from "../plot/shapes";
 import { parameterSections, stainOf } from "../state/markers";
+import { plateMapStore } from "../state/platemap";
 import { type PlotMode, type TileSize, useAppState, useStore } from "../state/store";
 import { childrenOf, lineage, pathOf } from "../state/tree";
 import { CompareLegend, CompareSelect, useControl } from "./Compare";
@@ -387,6 +389,10 @@ function Plot({ sample }: { sample: SampleRow }) {
         .map((other) => other.id),
     [samples, sample.panel, sample.plate],
   );
+  const loadLines = useCallback(
+    () => store.host.call<LineColumns>("gates.auto.lines", { samples: plateSamples }),
+    [store, plateSamples],
+  );
   const plateWhere = sample.plate === null ? "the samples with these parameters" : `plate ${sample.plate}`;
   const kindName = KINDS.find((entry) => entry.kind === (header?.kind === "histogram" ? "histogram" : kind))?.name ?? "";
   // On the gating path each gate says whether it is on a histogram.
@@ -494,9 +500,14 @@ function Plot({ sample }: { sample: SampleRow }) {
                   count={plateSamples.length}
                   where={plateWhere}
                   onClose={closePlate}
-                  onRun={(steps) => {
+                  loadLines={loadLines}
+                  onPlateMap={() => {
                     setPlating(false);
-                    void store.autoGatePlate(plateSamples, steps);
+                    plateMapStore(store).show();
+                  }}
+                  onRun={(steps, cellLines) => {
+                    setPlating(false);
+                    void store.autoGatePlate(plateSamples, steps, cellLines);
                   }}
                 />
               )}

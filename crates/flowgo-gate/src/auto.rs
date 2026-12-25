@@ -61,6 +61,8 @@
 //! see `tests/private_autogate.rs`. A hand-drawn gate is a judgement, so an
 //! automatic one agrees with it closely, not exactly.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use crate::doublets::DoubletLimit;
 use crate::error::GateError;
 use crate::gate::{Gate, ParameterId, Scales};
@@ -69,7 +71,7 @@ use crate::scale::{Binner, FLOWJO_RESOLUTION, NO_BIN, Scale};
 use crate::scatter::{LogGrid, Plate, Summary, Survey};
 use crate::source::EventSource;
 use crate::tree::CHUNK_EVENTS;
-use crate::viability::{Common, LiveCut, Ratios, middle_width};
+use crate::viability::{Common, Histogram, LiveCut, Ratios, middle_width};
 
 /// The usual least number of events a sample's population needs for a gate
 /// of its own in [`auto_gate_each`].
@@ -475,6 +477,9 @@ pub struct LiveLine {
     /// Where the gap between live and dead cells usually lies in the samples
     /// fitted together, when they show one.
     pub usual: Option<f64>,
+    /// Whether that is the gap of the samples of the same kind of cells, and
+    /// not of all the samples. See [`auto_gate_kinds`].
+    pub of_kind: bool,
     /// False when the y axis is no scatter: `ratio` is then an amount of dye.
     pub per_scatter: bool,
 }
@@ -577,6 +582,29 @@ pub fn auto_gate_each<S: EventSource + ?Sized>(
     samples: &mut [AutoSample<'_, S>],
     min_events: u64,
 ) -> Result<Vec<Vec<AutoGate>>, GateError> {
+    auto_gate_kinds(steps, samples, &[], min_events)
+}
+
+/// [`auto_gate_each`] for samples that hold different kinds of cells, such
+/// as cell lines. `kinds` has a number for the kind of each sample, or `None`
+/// where it is not known, in the order of the samples. Missing ones are not
+/// known.
+///
+/// Kinds of cells take up different amounts of a viability dye, so a
+/// [`AutoMethod::Live`] gate is fitted within each kind that shows a gap
+/// between live and dead cells in at least three samples: a sample borrows
+/// from its own kind, not from the whole plate. A kind without a gap of its
+/// own is gated as [`auto_gate_each`] does, and so is one whose gap would
+/// turn a large group of cells live that the plate's gap leaves out: the dye
+/// alone cannot say what that group is. [`LiveLine::of_kind`] tells the two
+/// apart. The other gates do not use the kinds.
+pub fn auto_gate_kinds<S: EventSource + ?Sized>(
+    steps: &[AutoStep],
+    samples: &mut [AutoSample<'_, S>],
+    kinds: &[Option<usize>],
+    min_events: u64,
+) -> Result<Vec<Vec<AutoGate>>, GateError> {
+    let kind_of = |at: usize| kinds.get(at).copied().flatten();
     let mut members: Vec<Option<EventMask>> = samples.iter().map(|s| s.parent.cloned()).collect();
     let mut series: Vec<Vec<AutoGate>> = samples.iter().map(|_| Vec::with_capacity(steps.len())).collect();
     for step in steps {
@@ -584,16 +612,24 @@ pub fn auto_gate_each<S: EventSource + ?Sized>(
         let plot = Plot::of(step, samples)?;
         let together = plot.fit_pooled(samples, &parents)?;
         let plate = plot.plate(samples, &parents, min_events)?;
+        let mut of_kinds: BTreeMap<usize, Fitted> = BTreeMap::new();
+        if let Anchor::Live(common) = &together.anchor {
+            let named: BTreeSet<usize> = (0..samples.len()).filter_map(kind_of).collect();
+            for kind in named {
+                let members: Vec<usize> = (0..samples.len())
+                    .filter(|&at| kind_of(at) == Some(kind))
+                    .collect();
+                let fitted = plot.fit_live_kind(samples, &parents, &members, common)?;
+                of_kinds.extend(fitted.map(|fitted| (kind, fitted)));
+            }
+        }
         let mut inside = Vec::with_capacity(samples.len());
         for at in 0..samples.len() {
             let parent_events = parents[at].map_or(samples[at].source.event_count(), EventMask::count);
+            let own_kind = kind_of(at).and_then(|kind| of_kinds.get(&kind));
+            let together = own_kind.unwrap_or(&together);
             let own = if parent_events >= min_events {
-                match plot.fit_own(
-                    &mut samples[at..=at],
-                    &parents[at..=at],
-                    &together,
-                    plate.as_ref(),
-                ) {
+                match plot.fit_own(&mut samples[at..=at], &parents[at..=at], together, plate.as_ref()) {
                     Ok(own) => Some(own),
                     Err(GateError::AutoGate(_)) => None,
                     Err(other) => return Err(other),
@@ -602,7 +638,7 @@ pub fn auto_gate_each<S: EventSource + ?Sized>(
                 None
             };
             let pooled = own.is_none();
-            let fitted = own.as_ref().unwrap_or(&together);
+            let fitted = own.as_ref().unwrap_or(together);
             let gate = plot.gate(fitted);
             let selected = members_of(&gate, &mut samples[at], parents[at])?;
             // What marks all the samples together says nothing of this one.
@@ -619,7 +655,10 @@ pub fn auto_gate_each<S: EventSource + ?Sized>(
                     pooled,
                     clusters: fitted.clusters,
                     placement: fitted.placement,
-                    line: fitted.line,
+                    line: fitted.line.map(|line| LiveLine {
+                        of_kind: own_kind.is_some(),
+                        ..line
+                    }),
                     doublets: fitted.doublets,
                     check,
                 },
@@ -942,29 +981,64 @@ impl<'a> Plot<'a> {
         let counts = self.counts(samples, parents)?;
         enough_events(&counts)?;
         // The samples large enough to show clusters of their own, or all.
-        let events: Vec<u64> = samples
-            .iter()
-            .zip(parents)
-            .map(|(sample, parent)| parent.map_or(sample.source.event_count(), EventMask::count))
-            .collect();
-        let least = if events.iter().any(|&count| count >= OWN_FIT_EVENTS) {
-            OWN_FIT_EVENTS
-        } else {
-            1
-        };
-        let large = |at: &usize| events[*at] >= least;
-        let mut widths = Vec::new();
-        for at in (0..samples.len()).filter(large) {
-            widths.extend(self.ratios(&mut samples[at], parents[at])?.width());
+        let mut large = large_samples(samples, parents);
+        if large.is_empty() {
+            large = (0..samples.len()).collect();
         }
-        let unit = middle_width(widths);
-        let mut histograms = Vec::new();
-        for at in (0..samples.len()).filter(large) {
-            histograms.push(self.ratios(&mut samples[at], parents[at])?.histogram(unit));
-        }
+        let (unit, histograms) = self.histograms(samples, parents, &large)?;
         let common = Common::of(unit, &histograms);
         let cut = common.cut(&histograms).ok_or_else(no_cluster)?;
         self.live_outline(&counts, cut, common)
+    }
+
+    /// Places the live gate for the samples of one kind of cells together,
+    /// when they show a gap of their own.
+    fn fit_live_kind<S: EventSource + ?Sized>(
+        &self,
+        samples: &mut [AutoSample<'_, S>],
+        parents: &[Option<&EventMask>],
+        members: &[usize],
+        plate: &Common,
+    ) -> Result<Option<Fitted>, GateError> {
+        let mut large = large_samples(samples, parents);
+        large.retain(|at| members.contains(at));
+        let (unit, histograms) = self.histograms(samples, parents, &large)?;
+        let Some(common) = Common::of_kind(unit, &histograms, plate) else {
+            return Ok(None);
+        };
+        let Some(cut) = common.cut(&histograms) else {
+            return Ok(None);
+        };
+        let mut counts = vec![0.0; N * N];
+        for &at in members {
+            let own = self.counts(&mut samples[at..=at], &parents[at..=at])?;
+            counts.iter_mut().zip(own).for_each(|(sum, count)| *sum += count);
+        }
+        match self.live_outline(&counts, cut, common) {
+            Ok(fitted) => Ok(Some(fitted)),
+            Err(GateError::AutoGate(_)) => Ok(None),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// The dye per unit of scatter of some of the samples, on the axis that
+    /// fits the middle one of them, and where that axis turns logarithmic.
+    fn histograms<S: EventSource + ?Sized>(
+        &self,
+        samples: &mut [AutoSample<'_, S>],
+        parents: &[Option<&EventMask>],
+        of: &[usize],
+    ) -> Result<(f64, Vec<Histogram>), GateError> {
+        let mut widths = Vec::new();
+        for &at in of {
+            widths.extend(self.ratios(&mut samples[at], parents[at])?.width());
+        }
+        let unit = middle_width(widths);
+        let mut histograms = Vec::with_capacity(of.len());
+        for &at in of {
+            histograms.push(self.ratios(&mut samples[at], parents[at])?.histogram(unit));
+        }
+        Ok((unit, histograms))
     }
 
     /// Everything on the low side of a line of one amount of dye per scatter.
@@ -1010,6 +1084,7 @@ impl<'a> Plot<'a> {
             line: Some(LiveLine {
                 ratio: cut.ratio,
                 usual: common.gap(),
+                of_kind: false,
                 per_scatter: self.scatter,
             }),
             doublets: None,
@@ -1222,6 +1297,17 @@ pub(crate) fn for_each_event<S: EventSource + ?Sized>(
         first += len;
     }
     Ok(visited)
+}
+
+/// The samples with enough events for clusters of their own.
+fn large_samples<S: EventSource + ?Sized>(
+    samples: &[AutoSample<'_, S>],
+    parents: &[Option<&EventMask>],
+) -> Vec<usize> {
+    let events = |at: usize| parents[at].map_or(samples[at].source.event_count(), EventMask::count);
+    (0..samples.len())
+        .filter(|&at| events(at) >= OWN_FIT_EVENTS)
+        .collect()
 }
 
 /// An outline on the grid and how it was found.
@@ -2501,6 +2587,127 @@ mod tests {
         assert!(fits[7].inside_events < 30, "{:?}", fits[7]);
         assert_eq!(fits[8].check, Some(Check::MostlyDyed));
         assert!(fits[8].inside_events.abs_diff(600) < 20, "{:?}", fits[8]);
+    }
+
+    /// The live gates of wells that hold these kinds of cells.
+    fn live_by_kind(wells: &[[Vec<f64>; 2]], kinds: &[Option<usize>]) -> Vec<AutoFit> {
+        let mut sources: Vec<Columns> = wells
+            .iter()
+            .map(|well| Columns::new(well.to_vec()).unwrap())
+            .collect();
+        let scales = dye_axes();
+        let mut samples: Vec<AutoSample<'_, Columns>> = sources
+            .iter_mut()
+            .map(|source| AutoSample {
+                scales: &scales,
+                source,
+                parent: None,
+            })
+            .collect();
+        let series = auto_gate_kinds(&[AutoStep::live(0, 1)], &mut samples, kinds, OWN_FIT_EVENTS).unwrap();
+        series.iter().map(|gates| gates[0].fit).collect()
+    }
+
+    /// Cells with these amounts of dye per scatter, each with its spread.
+    fn mixed(random: &mut Random, groups: &[(usize, f64, f64)]) -> [Vec<f64>; 2] {
+        let mut well = [Vec::new(), Vec::new()];
+        for &(cells, dye, spread) in groups {
+            for (all, more) in well.iter_mut().zip(dyed(random, cells, dye, spread)) {
+                all.extend(more);
+            }
+        }
+        well
+    }
+
+    #[test]
+    fn each_kind_of_cells_has_a_line_of_its_own() {
+        // The dead cells of the second kind take up less dye than the live
+        // ones of the first, so no one line parts both.
+        let mut random = Random(0x11E5);
+        let mut wells: Vec<[Vec<f64>; 2]> = Vec::new();
+        for _ in 0..6 {
+            wells.push(mixed(&mut random, &[(2_000, 0.02, 0.003), (1_000, 0.2, 0.03)]));
+        }
+        for _ in 0..4 {
+            wells.push(mixed(
+                &mut random,
+                &[(1_800, 0.0005, 0.0003), (1_200, 0.01, 0.0015)],
+            ));
+        }
+        // One of them has too few dead cells to show a gap, one too few events.
+        wells.push(mixed(&mut random, &[(3_000, 0.0005, 0.0003)]));
+        wells.push(mixed(&mut random, &[(200, 0.0005, 0.0003), (200, 0.01, 0.0015)]));
+        wells.push(mixed(&mut random, &[(3_000, 0.0035, 0.001)]));
+        let kinds: Vec<Option<usize>> = (0..13).map(|at| Some(usize::from(at >= 6))).collect();
+
+        let one_line = live_by_kind(&wells, &[]);
+        assert!(one_line.iter().all(|fit| !fit.line.unwrap().of_kind));
+        // A small well borrows a line that keeps its dead cells.
+        assert!(one_line[11].inside_events > 390, "{:?}", one_line[11]);
+        assert_eq!(one_line[6].check, Some(Check::Unlike));
+
+        let fits = live_by_kind(&wells, &kinds);
+        assert!(fits.iter().all(|fit| fit.line.unwrap().of_kind));
+        assert!(fits[..12].iter().all(|fit| fit.check.is_none()));
+        for fit in &fits[..6] {
+            assert!(fit.inside_events.abs_diff(2_000) < 30, "{fit:?}");
+        }
+        for fit in &fits[6..10] {
+            assert!(fit.inside_events.abs_diff(1_800) < 30, "{fit:?}");
+        }
+        assert!(fits[10].inside_events > 2_950, "{:?}", fits[10]);
+        // Where its live and dead cells run together, a well takes the line
+        // of its kind too, and is marked.
+        assert_eq!(fits[12].check, Some(Check::Between));
+        let line = fits[12].line.unwrap();
+        assert_eq!(Some(line.ratio), line.usual);
+        assert!(
+            fits[11].pooled && fits[11].inside_events.abs_diff(200) < 10,
+            "{:?}",
+            fits[11]
+        );
+        // The usual gap of a well is that of its kind.
+        assert!(fits[0].line.unwrap().usual > fits[6].line.unwrap().usual);
+        assert_eq!(fits[6].line.unwrap().usual, fits[11].line.unwrap().usual);
+    }
+
+    #[test]
+    fn a_kind_in_one_dyed_group_does_not_turn_live() {
+        let mut random = Random(0x0D1E);
+        let mut wells: Vec<[Vec<f64>; 2]> = (0..6).map(|_| dyed_well(&mut random, 3_000, 800)).collect();
+        // One dyed group, alone and with some brighter cells that make a gap.
+        for _ in 0..4 {
+            wells.push(mixed(&mut random, &[(3_000, 0.03, 0.005)]));
+        }
+        for _ in 0..4 {
+            wells.push(mixed(&mut random, &[(2_700, 0.03, 0.005), (300, 0.4, 0.05)]));
+        }
+        // The same with a few cells without dye: in some wells enough for a
+        // gap, in the kind as a whole too few for a group of live cells.
+        for live in [100, 100, 100, 0, 0, 0] {
+            wells.push(mixed(&mut random, &[(3_000, 0.03, 0.005), (live, 0.0002, 0.001)]));
+        }
+        let kinds: Vec<Option<usize>> = (0..20)
+            .map(|at| match at {
+                0..6 => None,
+                6..10 => Some(7),
+                10..14 => Some(3),
+                _ => Some(1),
+            })
+            .collect();
+        let as_before = live_by_kind(&wells, &[]);
+        let fits = live_by_kind(&wells, &kinds);
+        assert_eq!(fits, as_before);
+        for fit in &fits[6..10] {
+            assert!(fit.inside_events < 30, "{fit:?}");
+            assert_eq!(fit.check, Some(Check::MostlyDyed));
+        }
+        // A well follows a clear gap of its own, and is marked for it.
+        assert!(fits[10..14].iter().all(|fit| fit.check == Some(Check::Unlike)));
+        for fit in &fits[14..] {
+            assert!(fit.inside_events < 130, "{fit:?}");
+            assert_eq!(fit.check, Some(Check::MostlyDyed));
+        }
     }
 
     #[test]

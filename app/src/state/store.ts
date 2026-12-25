@@ -618,14 +618,16 @@ export class Store {
   /**
    * Places automatic gates on the samples named, each sample's gates fitted
    * to its own events, as one step of undo. The steps name parameters by
-   * their positions in the sample in focus.
+   * their positions in the sample in focus. `cellLines` is the plate-map
+   * column that tells cell lines apart for the live gate: empty for one line
+   * for all, left out for the one the engine finds by name.
    */
-  async autoGatePlate(samples: readonly number[], steps: readonly AutoStepSpec[]): Promise<AutoPlateReport | null> {
+  async autoGatePlate(samples: readonly number[], steps: readonly AutoStepSpec[], cellLines?: string): Promise<AutoPlateReport | null> {
     const { focus } = this.state;
     if (focus === null || samples.length === 0 || steps.length === 0) return null;
     let report: AutoPlateReport | null = null;
     const done = await this.run("Auto gating…", async () => {
-      report = await this.host.call<AutoPlateReport>("gates.auto.plate", { like: focus, samples, steps });
+      report = await this.host.call<AutoPlateReport>("gates.auto.plate", { like: focus, samples, steps, cell_lines: cellLines });
       await this.follow(report.state);
     }).then(() => report);
     if (done === null) return null;

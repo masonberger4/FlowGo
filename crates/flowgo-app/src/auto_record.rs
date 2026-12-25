@@ -30,6 +30,7 @@ use crate::auto::AutoTightness;
 use crate::doubtful::GateEffect;
 use crate::error::AppError;
 use crate::gate_copies::{CopyRecord, stored_copy};
+use crate::live_lines::LineOf;
 use crate::math::{Math, MathInput, Open, input, num, place};
 use crate::off_scale::OffScaleCells;
 use crate::session::Session;
@@ -70,6 +71,9 @@ pub(crate) enum AutoRule {
         /// for them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         off_scale: Option<OffScaleCells>,
+        /// The cell line, when the plate map names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cells: Option<LineOf>,
     },
     /// The outline through a point, drawn with the Auto gate tool.
     Contour { point: [f64; 2] },
@@ -249,12 +253,14 @@ impl AutoRecord {
                     ratio,
                     usual,
                     per_scatter,
+                    ..
                 }),
             ) => AutoRule::Live {
                 ratio,
                 usual,
                 per_scatter,
                 off_scale: None,
+                cells: None,
             },
             _ => return None,
         };
@@ -389,6 +395,24 @@ impl AutoRecord {
             *off_scale = cells.cloned();
         }
         self
+    }
+
+    /// The record of a live gate of a sample whose cell line is known.
+    pub(crate) fn with_cell_line(mut self, line: Option<LineOf>) -> AutoRecord {
+        if let AutoRule::Live { cells, .. } = &mut self.rule {
+            *cells = line;
+        }
+        self
+    }
+
+    /// The cell line whose own samples placed the gate.
+    fn own_line(&self) -> Option<&str> {
+        match &self.rule {
+            AutoRule::Live {
+                cells: Some(line), ..
+            } if line.own => Some(&line.value),
+            _ => None,
+        }
     }
 
     /// What the live gate does with cells off scale, in words.
@@ -532,6 +556,7 @@ impl AutoRecord {
                 usual,
                 per_scatter,
                 off_scale,
+                cells,
             } => {
                 let what = if *per_scatter {
                     format!("{} per unit of {}", self.x, self.y)
@@ -540,10 +565,16 @@ impl AutoRecord {
                 };
                 inputs.push(input(format!("The line: {what}"), num(*ratio)));
                 inputs.push(MathInput {
-                    name: "The usual gap of the samples gated together".into(),
+                    name: match self.own_line() {
+                        Some(line) => format!("The usual gap of the samples of {line}"),
+                        None => "The usual gap of the samples gated together".into(),
+                    },
                     value: Some(usual.map_or_else(|| "none found".to_owned(), num)),
                     open: None,
                 });
+                if let Some(line) = cells {
+                    inputs.push(input(line.column.clone(), line.value.clone()));
+                }
                 if let Some(off) = off_scale {
                     inputs.push(input("Cells off scale", off.cells.to_string()));
                     inputs.push(input("Of these, kept as live", off.kept.to_string()));
@@ -650,12 +681,17 @@ impl AutoRecord {
             } else {
                 "no cluster of its own where the others have theirs".to_owned()
             };
+            if let Some(line) = self.own_line() {
+                return Some(format!(
+                    "With {few}, {sample} was given the gate fitted to all the samples of {line} together."
+                ));
+            }
             return Some(format!(
                 "With {few}, {sample} was given the gate fitted to all {} samples together.",
                 fit.samples
             ));
         }
-        Some(match fit.placed {
+        let how = match fit.placed {
             Placed::Outline if fit.samples > 1 => format!(
                 "The outline was fitted to the events of {sample} itself. The {} samples gated together settled which cluster to outline.",
                 fit.samples
@@ -665,8 +701,21 @@ impl AutoRecord {
                 format!("The line lies in the gap between live and dead cells of {sample} itself.")
             }
             Placed::Valley => "The line lies in the gap between two clusters.".to_owned(),
+            Placed::Shared if self.own_line().is_some() => format!(
+                "The cells of {sample} form one group with no gap of their own, so the gap of the other samples of {} and the width of the group placed the line.",
+                self.own_line().unwrap_or_default()
+            ),
             Placed::Shared => format!("The cells of {sample} form one group with no gap of their own, so the gap of the other samples and the width of the group placed the line."),
             Placed::Spread => "No gap between live and dead cells was found, so the line lies 3 standard deviations beside the live cells.".to_owned(),
+        };
+        Some(match &self.rule {
+            AutoRule::Live {
+                cells: Some(line), ..
+            } if !line.own => format!(
+                "{how} {} shows no clear gap of its own between live and dead cells, so the usual gap is that of all the samples gated together.",
+                line.value
+            ),
+            _ => how,
         })
     }
 }

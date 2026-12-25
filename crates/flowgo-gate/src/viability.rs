@@ -46,6 +46,12 @@ const OVERDRAWN: f64 = -3.0;
 /// and one in so many.
 const FEW_GAPS: usize = 3;
 const GAPS_ONE_IN: usize = 10;
+/// The least place on its axis of a gap that one kind of cells has for
+/// itself. A gap nearer to zero lies among cells without dye.
+const KIND_LEAST: f64 = 0.5;
+/// A gap of one kind that would keep this share more of its cells than the
+/// plate's gap does turns a whole group of cells from dead to live.
+const TURNS: f64 = 0.2;
 /// Standard deviations between the peak of a lone live cluster and the line.
 const BESIDE_LIVE: f64 = 3.0;
 /// Standard deviations between the line and the peak of a lone dead cluster.
@@ -76,6 +82,8 @@ pub(crate) struct Common {
     unit: f64,
     /// Where the gap between live and dead cells usually lies, as a ratio.
     gap: Option<f64>,
+    /// Whether the samples are all of one kind of cells.
+    of_kind: bool,
 }
 
 /// Where live cells end in one sample.
@@ -284,17 +292,22 @@ impl Common {
         self.gap
     }
 
-    /// What samples with enough events of their own have in common.
-    pub(crate) fn of(unit: f64, samples: &[Histogram]) -> Common {
-        let ratio = |found: &Clusters, gap: usize| unit * found.bottom(gap).sinh();
+    /// The gaps of the samples that show one, low to high.
+    fn gaps(unit: f64, samples: &[Histogram]) -> Vec<f64> {
         let mut gaps: Vec<f64> = samples
             .iter()
             .filter_map(|sample| {
                 let found = sample.clusters(1.0, GAP);
-                found.deepest().map(|gap| ratio(&found, gap))
+                found.deepest().map(|gap| unit * found.bottom(gap).sinh())
             })
             .collect();
         gaps.sort_unstable_by(f64::total_cmp);
+        gaps
+    }
+
+    /// What samples with enough events of their own have in common.
+    pub(crate) fn of(unit: f64, samples: &[Histogram]) -> Common {
+        let gaps = Common::gaps(unit, samples);
         let enough = FEW_GAPS
             .min(samples.len())
             .max(samples.len().div_ceil(GAPS_ONE_IN));
@@ -303,9 +316,46 @@ impl Common {
         } else {
             // A gap too shallow to trust in one sample shows in all of them.
             let found = Histogram::pooled(samples).clusters(1.0, EXPECTED_GAP);
-            found.deepest().map(|gap| ratio(&found, gap))
+            found.deepest().map(|gap| unit * found.bottom(gap).sinh())
         };
-        Common { unit, gap }
+        Common {
+            unit,
+            gap,
+            of_kind: false,
+        }
+    }
+
+    /// What the samples of one kind of cells have in common, when they show
+    /// a gap of their own. `plate` is what all the samples have in common.
+    ///
+    /// Nothing when too few of them show a gap, when hardly any of their
+    /// cells lie below it, or when it would turn a group of cells live that the plate's leaves out: with nearly all the
+    /// cells of a kind in one dyed group, a few brighter ones make a gap that
+    /// says nothing of whether the group is alive.
+    pub(crate) fn of_kind(unit: f64, samples: &[Histogram], plate: &Common) -> Option<Common> {
+        let gaps = Common::gaps(unit, samples);
+        if gaps.len() < FEW_GAPS.max(samples.len().div_ceil(GAPS_ONE_IN)) {
+            return None;
+        }
+        let gap = gaps[gaps.len() / 2];
+        let place = |ratio: f64| (ratio / unit).asinh();
+        if place(gap) < KIND_LEAST {
+            return None;
+        }
+        let pooled = Histogram::pooled(samples);
+        let share = |from: usize, to: usize| {
+            pooled.counts[from..to.max(from)].iter().sum::<f64>() / pooled.events.max(1.0)
+        };
+        let line = bin_of(place(gap));
+        let turned = plate.gap.map_or(0.0, |usual| share(bin_of(place(usual)), line));
+        if turned > TURNS || share(0, line) < LEAST_SHARE {
+            return None;
+        }
+        Some(Common {
+            unit,
+            gap: Some(gap),
+            of_kind: true,
+        })
     }
 
     /// The line for all the samples together, from their pooled events.
@@ -359,7 +409,12 @@ impl Common {
                 check: self.check(sample, beside, None),
             });
         };
-        let ratio = if middle <= gap {
+        let near = (middle - gap).abs() < BESIDE_DEAD * deviation;
+        let ratio = if near && self.of_kind {
+            // The same cells as the others: their live and dead ones run
+            // together here, and end where they do there.
+            gap
+        } else if middle <= gap {
             // Live cells, up to where the other samples part them from dead
             // ones, unless these reach further.
             let further = (beside / unit).asinh() >= (gap / unit).asinh() + 1.0;
@@ -369,7 +424,6 @@ impl Common {
         } else {
             gap.min(middle - BESIDE_DEAD * deviation).max(0.0)
         };
-        let near = (middle - gap).abs() < BESIDE_DEAD * deviation;
         Some(LiveCut {
             ratio,
             clusters,

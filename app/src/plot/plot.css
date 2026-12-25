@@ -688,6 +688,10 @@ button.axis-heading {
   margin-bottom: 10px;
 }
 
+.auto-plate .auto-tightness:has(#auto-lines) {
+  grid-template-columns: 116px 140px 1fr;
+}
+
 .auto-plate .auto-tightness span {
   color: var(--text-soft);
   font-size: 12px;

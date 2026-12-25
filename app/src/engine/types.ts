@@ -288,6 +288,26 @@ export interface OffScale {
   read_on: string[];
 }
 
+/** The reply of `gates.auto.lines`: the plate-map columns that can tell cell lines apart for the live gate. */
+export interface LineColumns {
+  /** The one FlowGo takes by itself: it is called Cell line or the like. */
+  usual: string | null;
+  /** `values`: how many different ones the samples have. */
+  columns: { name: string; values: number; samples: number }[];
+}
+
+/** Which cell lines have a live line of their own. */
+export interface LiveLines {
+  /** The plate-map column that told them apart. Null: one line for all samples. */
+  column: string | null;
+  asked: boolean;
+  columns: string[];
+  /** `own` is false for one without a clear gap of its own, which follows all the samples together. */
+  lines: { value: string; samples: number; own: boolean; kept_percent: number }[];
+  /** Samples without a value in the column. */
+  unnamed: number;
+}
+
 /** The reply of `gates.auto.plate`. */
 export interface AutoPlateReport extends GateReport {
   gated: number;
@@ -299,6 +319,8 @@ export interface AutoPlateReport extends GateReport {
   borrowed: number;
   /** Live gates on a corrected dye, because some cells are too bright for the instrument. One entry per matrix. */
   off_scale: OffScale[];
+  /** Null when no live gate was placed. */
+  live_lines: LiveLines | null;
   /** The gates worth a look, sample by sample, and why. */
   review: { sample: number; name: string; gate: string; reason: string }[];
   skipped: { sample: number; name: string; reason: string }[];

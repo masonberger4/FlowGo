@@ -1,7 +1,7 @@
 // What "Auto gate plate" starts with: the usual first gates of a plate and
 // the parameters each is usually placed on, guessed from their names.
 
-import type { AutoKind, AutoPlateReport, AutoStepSpec, AutoTightness } from "../engine/types";
+import type { AutoKind, AutoPlateReport, AutoStepSpec, AutoTightness, LiveLines } from "../engine/types";
 import { plural } from "../ui/gateTree";
 
 /** One gate the plate can be given, as the dialog shows it. */
@@ -91,10 +91,32 @@ export const TIGHTNESS: readonly { value: AutoTightness; name: string; hint: str
   { value: "tight", name: "Tight", hint: "Keeps only the dense middle of each cluster." },
 ];
 
-type Outcome = Pick<AutoPlateReport, "gated" | "shared" | "lone" | "borrowed" | "off_scale" | "review" | "skipped">;
+type Outcome = Pick<AutoPlateReport, "gated" | "shared" | "lone" | "borrowed" | "off_scale" | "live_lines" | "review" | "skipped">;
+
+/** What the live gates of a plate's cell lines follow, in words. */
+function lineNotes(found: LiveLines | null): string[] {
+  if (found === null || found.column === null) return [];
+  const { lines, unnamed } = found;
+  const own = lines.filter((line) => line.own).length;
+  const few = lines.filter((line) => !line.own && line.kept_percent < 50).map((line) => line.value);
+  const others = lines.filter((line) => !line.own && line.kept_percent >= 50).map((line) => line.value);
+  const notes = [`The live gate has a line of its own for ${own} of ${plural(lines.length, "cell line", "cell lines")} (${found.column}).`];
+  if (others.length > 0) {
+    notes.push(`No clear gap between live and dead cells, so these follow the whole plate: ${others.join(", ")}.`);
+  }
+  if (few.length > 0) {
+    notes.push(
+      `Nearly all cells took up some dye, and the dye does not say whether they are alive. The live gate follows the whole plate and leaves most of them out: ${few.join(", ")}.`,
+    );
+  }
+  if (unnamed > 0) {
+    notes.push(`${plural(unnamed, "sample has", "samples have")} no ${found.column} and ${unnamed === 1 ? "follows" : "follow"} the whole plate.`);
+  }
+  return notes;
+}
 
 /** What a gated plate comes to: one line, and the lines behind "Details". */
-export function autoOutcome({ gated, shared, lone, borrowed, off_scale, review, skipped }: Outcome): { text: string; notes: string[] } {
+export function autoOutcome({ gated, shared, lone, borrowed, off_scale, live_lines, review, skipped }: Outcome): { text: string; notes: string[] } {
   const looked = new Set(review.map((entry) => entry.sample)).size;
   const notes: string[] = [];
   if (looked > 0) {
@@ -109,6 +131,7 @@ export function autoOutcome({ gated, shared, lone, borrowed, off_scale, review, 
   if (borrowed > 0) {
     notes.push(`${plural(borrowed, "sample shows", "samples show")} no live and dead groups apart, so the live gate goes where the other samples have their gap.`);
   }
+  notes.push(...lineNotes(live_lines));
   for (const off of off_scale) {
     const cells = `${plural(off.cells, "cell is", "cells are")} too bright for the instrument in ${off.detectors.join(", ")}, and unmixing gets the viability dye of such cells wrong.`;
     notes.push(

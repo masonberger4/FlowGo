@@ -2,7 +2,7 @@
 // on which samples. Every sample's gates are fitted to its own events.
 
 import { useEffect, useRef, useState } from "react";
-import type { AutoStepSpec, AutoTightness, ScaleRow } from "../engine/types";
+import type { AutoStepSpec, AutoTightness, LineColumns, ScaleRow } from "../engine/types";
 import { type AutoRow, rowsProblem, stepsOf, TIGHTNESS, usualRows } from "./plateGates";
 import { useEscape } from "../ui/keys";
 
@@ -11,7 +11,11 @@ export interface AutoPlateProps {
   /** How many samples will be gated, and what they are: "plate Plate_001", "the workspace". */
   count: number;
   where: string;
-  onRun: (steps: AutoStepSpec[]) => void;
+  /** What the plate map has to tell the samples' cell lines apart. */
+  loadLines: () => Promise<LineColumns>;
+  /** `cellLines` is left out unless the person chose: the engine finds the column then. */
+  onRun: (steps: AutoStepSpec[], cellLines?: string) => void;
+  onPlateMap: () => void;
   onClose: () => void;
 }
 
@@ -19,9 +23,11 @@ function title(parameter: ScaleRow): string {
   return parameter.label && parameter.label !== parameter.name ? `${parameter.name} · ${parameter.label}` : parameter.name;
 }
 
-export function AutoPlate({ parameters, count, where, onRun, onClose }: AutoPlateProps) {
+export function AutoPlate({ parameters, count, where, loadLines, onRun, onPlateMap, onClose }: AutoPlateProps) {
   const [rows, setRows] = useState<AutoRow[]>(() => usualRows(parameters));
   const [tightness, setTightness] = useState<AutoTightness>("usual");
+  const [lines, setLines] = useState<LineColumns | null>(null);
+  const [cellLines, setCellLines] = useState<string>();
   const root = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
@@ -34,9 +40,20 @@ export function AutoPlate({ parameters, count, where, onRun, onClose }: AutoPlat
   }, [onClose]);
   useEscape(true, onClose, true);
 
+  useEffect(() => {
+    let current = true;
+    // Without an answer the row stays away, and the engine finds the column.
+    loadLines().then((found) => current && setLines(found), () => undefined);
+    return () => {
+      current = false;
+    };
+  }, [loadLines]);
+
   const change = (at: number, patch: Partial<AutoRow>) =>
     setRows((current) => current.map((row, index) => (index === at ? { ...row, ...patch } : row)));
   const problem = rowsProblem(rows);
+  const live = rows.some((row) => row.on && row.kind === "live");
+  const byLine = cellLines ?? lines?.usual ?? "";
   const outlined = rows.some((row) => row.on && row.kind !== "live");
 
   return (
@@ -46,7 +63,7 @@ export function AutoPlate({ parameters, count, where, onRun, onClose }: AutoPlat
       aria-label="Auto gate plate"
       onSubmit={(event) => {
         event.preventDefault();
-        if (problem === null) onRun(stepsOf(rows, tightness));
+        if (problem === null) onRun(stepsOf(rows, tightness), live ? cellLines : undefined);
       }}
     >
       <h3>Auto gate plate</h3>
@@ -97,6 +114,32 @@ export function AutoPlate({ parameters, count, where, onRun, onClose }: AutoPlat
         </select>
         <span>{TIGHTNESS.find(({ value }) => value === tightness)?.hint} The live gate has no such setting.</span>
       </div>
+      {live && lines !== null && (
+        <div className="auto-row auto-tightness">
+          <label htmlFor="auto-lines">Live line</label>
+          {lines.columns.length === 0 ? (
+            <button type="button" className="button" onClick={onPlateMap}>
+              Plate map…
+            </button>
+          ) : (
+            <select id="auto-lines" value={byLine} onChange={(event) => setCellLines(event.target.value)}>
+              <option value="">The same for all</option>
+              {lines.columns.map(({ name, values }) => (
+                <option key={name} value={name}>
+                  By {name} ({values.toLocaleString("en-US")})
+                </option>
+              ))}
+            </select>
+          )}
+          <span>
+            {byLine !== ""
+              ? "Those with a gap between live and dead cells get a line of their own. The others follow the whole plate."
+              : lines.columns.length === 0
+                ? "One line for all samples. If they hold more than one cell line it can be far off, so say first which well holds which."
+                : "If the samples hold more than one cell line, choose the column that names them. One line can be far off for some."}
+          </span>
+        </div>
+      )}
       <p className="auto-note" role="status">
         {problem ?? `Gates ${count.toLocaleString("en-US")} ${count === 1 ? "sample" : "samples"} of ${where}.`}
       </p>
