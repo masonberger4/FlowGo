@@ -36,6 +36,7 @@ use flowgo_fcs::FcsFile;
 use flowgo_journal::{Command, CommandError, Edit, Step};
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::Sampled;
 use crate::error::AppError;
 use crate::lost_gates::{LostGates, lost};
 use crate::sample::SampleRecord;
@@ -623,6 +624,16 @@ fn text(value: Option<&String>) -> Option<String> {
     value
         .map(|text| text.trim().to_owned())
         .filter(|text| !text.is_empty())
+}
+
+/// Whether the parameter at `at` is a detector of a file that is still to be
+/// unmixed: one of so many that the instrument is a spectral one. A file
+/// that was unmixed before it was exported has one parameter a stain.
+pub(crate) fn is_raw_spectral(sample: &Sampled, at: usize) -> bool {
+    let parameters =
+        (0..sample.file_parameters()).map(|at| (sample.names[at].as_str(), sample.described(at).0));
+    let detectors = Channels::from_names(parameters).detectors;
+    detectors.len() >= SPECTRAL_DETECTORS && detectors.contains(&at)
 }
 
 /// True when the instrument's name says it is a spectral one.

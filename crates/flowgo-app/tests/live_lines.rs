@@ -40,6 +40,8 @@ struct Well {
     volts: u32,
     /// Its scatter against that of the usual cell.
     size: f64,
+    /// Detectors besides the dye's, as a spectral instrument has them.
+    more: usize,
 }
 
 /// 4,000 cells with these amounts of dye, this share of them dead.
@@ -50,6 +52,7 @@ fn cells(dead: f64, dye: [f64; 2]) -> Well {
         dye,
         volts: 400,
         size: 1.0,
+        more: 0,
     }
 }
 
@@ -61,9 +64,17 @@ fn write_well(path: &Path, well: &str, seed: u64, holds: Well) {
         dye,
         volts,
         size: times,
+        more,
     } = holds;
+    let named = NAMES
+        .iter()
+        .zip(LABELS)
+        .map(|(name, label)| ((*name).to_owned(), label));
+    let named: Vec<(String, &str)> = named
+        .chain((0..more).map(|at| (format!("D{at}-A"), "")))
+        .collect();
     let mut rng = Rng(seed);
-    let mut data = Vec::with_capacity(events * NAMES.len() * 4);
+    let mut data = Vec::with_capacity(events * named.len() * 4);
     for _ in 0..events {
         let dead = rng.unit() < share;
         let size = times * (60_000.0 + 6_000.0 * rng.normal());
@@ -72,6 +83,9 @@ fn write_well(path: &Path, well: &str, seed: u64, holds: Well) {
         for value in [size, size * (0.8 + 0.01 * rng.normal()), grain, dye] {
             data.extend_from_slice(&(value as f32).to_le_bytes());
         }
+        for _ in 0..more {
+            data.extend_from_slice(&100_f32.to_le_bytes());
+        }
     }
     let text = |start: usize| {
         let mut text = format!(
@@ -79,14 +93,14 @@ fn write_well(path: &Path, well: &str, seed: u64, holds: Well) {
              $BYTEORD|1,2,3,4|$DATATYPE|F|$MODE|L|$NEXTDATA|0|$PAR|{}|$TOT|{events}|$CYT|Test cytometer|\
              $PLATEID|P1|$WELLID|{well}|$P4V|{volts}|",
             start + data.len() - 1,
-            NAMES.len(),
+            named.len(),
         );
-        for (at, name) in NAMES.iter().enumerate() {
+        for (at, (name, label)) in named.iter().enumerate() {
             let n = at + 1;
-            text.push_str(&format!(
-                "$P{n}B|32|$P{n}E|0,0|$P{n}N|{name}|$P{n}R|262144|$P{n}S|{}|",
-                LABELS[at]
-            ));
+            text.push_str(&format!("$P{n}B|32|$P{n}E|0,0|$P{n}N|{name}|$P{n}R|262144|"));
+            if !label.is_empty() {
+                text.push_str(&format!("$P{n}S|{label}|"));
+            }
         }
         text
     };
@@ -223,6 +237,47 @@ fn each_cell_line_of_the_plate_map_gets_its_own_live_line() {
     call(&s, "workspace.close", json!({}));
     call(&s, "workspace.open", json!({ "path": dir.join("w.flowgo") }));
     assert_eq!(why(ids[0]), own);
+    drop(s);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn unmixing_first_is_advised_once_for_several_cell_lines() {
+    let advice = |report: &Value| -> usize {
+        let notes = report["live_lines"]["notes"].as_array().unwrap();
+        let advises = |note: &&Value| note.as_str().unwrap().contains("unmix these samples");
+        notes.iter().filter(advises).count()
+    };
+    let spectral = |name: &str, more: usize| {
+        let mut wells = [cells(0.4, [3_000.0, 60_000.0]); 10];
+        wells[5..].fill(cells(0.4, [40.0, 1_000.0]));
+        for well in &mut wells {
+            well.more = more;
+        }
+        workspace(name, &wells)
+    };
+    let (s, dir, ids) = spectral("raw", 31);
+    // Without a map there may be one cell line only.
+    assert_eq!(advice(&gate(&s, &ids, Value::Null)), 0);
+    call(&s, "history.undo", json!({}));
+    map(&s, "Cell line");
+    let report = gate(&s, &ids, Value::Null);
+    assert_eq!(advice(&report), 1, "{}", report["live_lines"]["notes"]);
+    assert!(
+        report["live_lines"]["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("on V450-A")
+    );
+    call(&s, "history.undo", json!({}));
+    assert_eq!(advice(&gate(&s, &ids[..5], Value::Null)), 0);
+    drop(s);
+    let _ = fs::remove_dir_all(dir);
+
+    // An instrument with few detectors has nothing to unmix.
+    let (s, dir, ids) = spectral("few", 0);
+    map(&s, "Cell line");
+    assert_eq!(advice(&gate(&s, &ids, Value::Null)), 0);
     drop(s);
     let _ = fs::remove_dir_all(dir);
 }
