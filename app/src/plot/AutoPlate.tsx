@@ -133,7 +133,7 @@ export function AutoPlate({ parameters, count, where, loadLines, onRun, onPlateM
           )}
           <span>
             {byLine !== ""
-              ? "Those with a gap between live and dead cells get a line of their own. The others follow the whole plate."
+              ? "Those with a gap between live and dead cells get a line of their own. The others follow the whole plate. Samples with few cells take their Single Cells gate from their own line too."
               : lines.columns.length === 0
                 ? "One line for all samples. If they hold more than one cell line it can be far off, so say first which well holds which."
                 : "If the samples hold more than one cell line, choose the column that names them. One line can be far off for some."}

@@ -589,14 +589,14 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "auto_gate_samples",
             command: "gates.auto.plate",
-            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x against a scatter area on y). Each step is placed inside the one before. to_check in the reply has the gates that do not fit the rest of the plate, grouped by gate and reason, and in open_first those that change the results most: look at those with show_plot. Pick the samples with samples, plate, group or name_contains. Leave like and steps out and FlowGo places its usual gates (Cells, Single Cells, and Live where a viability dye is found by name) on the parameters it picks itself; the reply says which. The Live gate is fitted within each cell line of the plate map; live_lines in the reply says which lines show a gap of their own.",
+            description: "Gates many samples automatically, step by step: kind cells (scatter area against scatter area), single_cells (area against width or height) or live (a viability dye on x against a scatter area on y). Each step is placed inside the one before. to_check in the reply has the gates that do not fit the rest of the plate, grouped by gate and reason, and in open_first those that change the results most: look at those with show_plot. Pick the samples with samples, plate, group or name_contains. Leave like and steps out and FlowGo places its usual gates (Cells, Single Cells, and Live where a viability dye is found by name) on the parameters it picks itself; the reply says which. The Live gate is fitted within each cell line of the plate map; live_lines in the reply says which lines show a gap of their own. A sample with few events also takes the Single Cells gate of its cell line.",
             edits: true,
             confirm: Confirm::Never,
             schema: object(
                 picking(
                     json!({
                         "tightness": { "type": "string", "enum": ["loose", "usual", "tight"], "description": "How tight the usual gates' outlines are, when steps is left out; usual when this is left out too." },
-                        "cell_line_column": text("The plate-map column that says which cells a well holds, for the Live gate. Left out, FlowGo takes the one named Cell line or the like. Empty: one line for all samples."),
+                        "cell_line_column": text("The plate-map column that says which cells a well holds, for the Live gate and the Single Cells gate of samples with few events. Left out, FlowGo takes the one named Cell line or the like. Empty: one line for all samples."),
                         "like": id("The sample whose parameter positions the steps use. Only with steps."),
                         "steps": {
                             "type": "array",

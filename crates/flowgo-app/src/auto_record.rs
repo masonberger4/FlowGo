@@ -59,6 +59,9 @@ pub(crate) enum AutoRule {
         /// What was taken for a doublet, when the y axis is a width or a height.
         #[serde(default)]
         doublets: Option<Doublets>,
+        /// The cell line whose samples lent the sample their gate.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cells: Option<LineOf>,
     },
     /// The line between live and dead cells.
     Live {
@@ -188,6 +191,10 @@ pub(crate) struct Fit {
     inside_events: u64,
     /// Whether the sample has the gate of all the samples together.
     pooled: bool,
+    /// Whether single cells were outlined around the sample's own main
+    /// cluster, away from those of the other samples.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    apart: bool,
     clusters: usize,
     placed: Placed,
     /// Why the gate is worth a look, in words, when it is.
@@ -253,6 +260,7 @@ impl AutoRecord {
                     length: limit.length,
                     height: limit.pulse == Pulse::Height,
                 }),
+                cells: None,
             },
             (
                 AutoMethod::Live,
@@ -288,6 +296,7 @@ impl AutoRecord {
                 parent_events: fit.parent_events,
                 inside_events: fit.inside_events,
                 pooled: fit.pooled,
+                apart: fit.apart,
                 clusters: fit.clusters,
                 placed,
                 review,
@@ -328,6 +337,7 @@ impl AutoRecord {
                 parent_events: fit.parent_events,
                 inside_events: fit.inside_events,
                 pooled: false,
+                apart: false,
                 clusters: fit.clusters,
                 placed: Placed::Outline,
                 review,
@@ -360,6 +370,7 @@ impl AutoRecord {
                 parent_events: events,
                 inside_events: peak.events,
                 pooled: false,
+                apart: false,
                 clusters: of,
                 placed: Placed::Valley,
                 review,
@@ -392,6 +403,7 @@ impl AutoRecord {
                 parent_events,
                 inside_events,
                 pooled: false,
+                apart: false,
                 clusters: 1,
                 placed: Placed::Outline,
                 review: caution.filter(|_| marked),
@@ -409,9 +421,10 @@ impl AutoRecord {
         self
     }
 
-    /// The record of a live gate of a sample whose cell line is known.
+    /// The record of a live or single cells gate of a sample whose cell line
+    /// is known.
     pub(crate) fn with_cell_line(mut self, line: Option<LineOf>) -> AutoRecord {
-        if let AutoRule::Live { cells, .. } = &mut self.rule {
+        if let AutoRule::Live { cells, .. } | AutoRule::SingleCells { cells, .. } = &mut self.rule {
             *cells = line;
         }
         self
@@ -437,10 +450,13 @@ impl AutoRecord {
         }
     }
 
-    /// The cell line whose own samples placed the gate.
+    /// The cell line whose own samples placed the gate, or lent it.
     fn own_line(&self) -> Option<&str> {
         match &self.rule {
             AutoRule::Live {
+                cells: Some(line), ..
+            }
+            | AutoRule::SingleCells {
                 cells: Some(line), ..
             } if line.own => Some(&line.value),
             _ => None,
@@ -729,6 +745,10 @@ impl AutoRecord {
             ));
         }
         let how = match fit.placed {
+            Placed::Outline if fit.apart => format!(
+                "The outline was fitted to the events of {sample} itself, around the cluster that holds most of them. That lies away from the single cells of the {} samples gated together, as it does where the cells are of another size.",
+                fit.samples
+            ),
             Placed::Outline if fit.samples > 1 => format!(
                 "The outline was fitted to the events of {sample} itself. The {} samples gated together settled which cluster to outline.",
                 fit.samples

@@ -38,6 +38,8 @@ struct Well {
     dead: f64,
     dye: [f64; 2],
     volts: u32,
+    /// Its scatter against that of the usual cell.
+    size: f64,
 }
 
 /// 4,000 cells with these amounts of dye, this share of them dead.
@@ -47,6 +49,7 @@ fn cells(dead: f64, dye: [f64; 2]) -> Well {
         dead,
         dye,
         volts: 400,
+        size: 1.0,
     }
 }
 
@@ -57,12 +60,13 @@ fn write_well(path: &Path, well: &str, seed: u64, holds: Well) {
         dead: share,
         dye,
         volts,
+        size: times,
     } = holds;
     let mut rng = Rng(seed);
     let mut data = Vec::with_capacity(events * NAMES.len() * 4);
     for _ in 0..events {
         let dead = rng.unit() < share;
-        let size = 60_000.0 + 6_000.0 * rng.normal();
+        let size = times * (60_000.0 + 6_000.0 * rng.normal());
         let grain = 30_000.0 + 3_500.0 * rng.normal();
         let dye = dye[usize::from(dead)] * grain / 30_000.0 * (0.2 * rng.normal()).exp();
         for value in [size, size * (0.8 + 0.01 * rng.normal()), grain, dye] {
@@ -434,4 +438,53 @@ fn unstained_samples_tell_dyed_cells_from_live_ones() {
     assert!(live(&s, ids[5]).0 > 97.0);
     drop(s);
     let _ = fs::remove_dir_all(dir);
+}
+
+/// A plate of large cells in row A and small ones in row B, whose last well
+/// has few of them, gated on size against height.
+#[test]
+fn a_well_with_few_cells_borrows_the_single_cells_of_its_cell_line() {
+    let mut wells = [cells(0.0, [40.0, 40.0]); 10];
+    wells[5..].iter_mut().for_each(|well| {
+        well.size = 0.6;
+        well.events = 1_000;
+    });
+    wells[9].events = 300;
+    let (s, dir, ids) = workspace("singles", &wells);
+    map(&s, "Cell line");
+    let steps = json!([{ "kind": "single_cells", "x": 0, "y": 1 }]);
+    let singles = |lines: &str| {
+        let report = call(
+            &s,
+            "gates.auto.plate",
+            json!({ "like": ids[0], "samples": ids, "steps": steps, "cell_lines": lines }),
+        );
+        let gate = |id: u64| call(&s, "gates.tree", json!({ "sample": id }))["populations"][0].clone();
+        let why = |id: u64| {
+            let population = gate(id)["id"].clone();
+            call(&s, "math.gate", json!({ "sample": id, "population": population })).to_string()
+        };
+        let kept = gate(ids[9])["count"].as_u64().unwrap();
+        (report, kept, why(ids[9]), why(ids[5]))
+    };
+    let (report, kept, why, _) = singles("");
+    assert_eq!(report["live_lines"], Value::Null);
+    assert!(kept < 100, "{kept}");
+    assert!(why.contains("fitted to all 10 samples"), "{why}");
+    call(&s, "history.undo", json!({}));
+
+    let (report, kept, why, own) = singles("Cell line");
+    assert_eq!(report["live_lines"], Value::Null);
+    assert_eq!(report["review"], json!([]));
+    assert!(kept > 270, "{kept}");
+    assert!(
+        why.contains("fitted to all the samples of Line B together"),
+        "{why}"
+    );
+    assert!(
+        own.contains("around the cluster that holds most of them"),
+        "{own}"
+    );
+    drop(s);
+    fs::remove_dir_all(dir).unwrap();
 }

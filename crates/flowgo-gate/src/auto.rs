@@ -61,7 +61,7 @@
 //! see `tests/private_autogate.rs`. A hand-drawn gate is a judgement, so an
 //! automatic one agrees with it closely, not exactly.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use crate::doublets::DoubletLimit;
 use crate::error::GateError;
@@ -457,6 +457,10 @@ pub enum Check {
     /// as of live cells that glow by themselves, so the dye cannot tell which
     /// they are. The gate keeps them.
     OneGroup,
+    /// The sample has events enough for a gate of its own, but no cluster
+    /// where the other samples have theirs, nor one that holds most of its
+    /// events. It has the gate of the samples together.
+    NoneOfItsOwn,
     /// The line of a live gate lies far from those of the other samples.
     Unlike,
     /// A live gate keeps less than half of the cells. The others took up the
@@ -505,6 +509,13 @@ pub struct AutoFit {
     /// From [`auto_gate_each`] it marks a sample that had too few events
     /// for a gate of its own and was given the gate of all the samples.
     pub pooled: bool,
+    /// Whether the gate it was given is that of the samples of the same kind
+    /// of cells, and not of all the samples. See [`auto_gate_kinds`].
+    pub of_kind: bool,
+    /// Whether a gate of single cells was fitted around the sample's own
+    /// main cluster because that lies away from the single cells of all the
+    /// samples together, as small cells do on a plate of larger ones.
+    pub apart: bool,
     /// Clusters found on the plot that hold a real share of the events.
     pub clusters: usize,
     /// How the gate was placed.
@@ -608,7 +619,12 @@ pub fn auto_gate_each<S: EventSource + ?Sized>(
 /// own is gated as [`auto_gate_each`] does, and so is one whose gap would
 /// turn a large group of cells live that the plate's gap leaves out: the dye
 /// alone cannot say what that group is. [`LiveLine::of_kind`] tells the two
-/// apart. The other gates do not use the kinds.
+/// apart.
+///
+/// Kinds of cells also differ in size, so a sample with too few events for a
+/// [`AutoMethod::SingleCells`] gate of its own is given that of its kind, when
+/// the kind has `min_events` in all ([`AutoFit::of_kind`]). The other gates do
+/// not use the kinds.
 pub fn auto_gate_kinds<S: EventSource + ?Sized>(
     steps: &[AutoStep],
     samples: &mut [AutoSample<'_, S>],
@@ -634,6 +650,8 @@ pub fn auto_gate_kinds<S: EventSource + ?Sized>(
                 of_kinds.extend(fitted.map(|fitted| (kind, fitted)));
             }
         }
+        // What a sample without a gate of its own borrows from its kind.
+        let mut lent: BTreeMap<usize, Option<Fitted>> = BTreeMap::new();
         let mut inside = Vec::with_capacity(samples.len());
         for at in 0..samples.len() {
             let parent_events = parents[at].map_or(samples[at].source.event_count(), EventMask::count);
@@ -649,11 +667,29 @@ pub fn auto_gate_kinds<S: EventSource + ?Sized>(
                 None
             };
             let pooled = own.is_none();
-            let fitted = own.as_ref().unwrap_or(together);
+            let borrowed = match (&step.method, kind_of(at)) {
+                (AutoMethod::SingleCells { level, pulse }, Some(kind)) if pooled => {
+                    if let Entry::Vacant(entry) = lent.entry(kind) {
+                        let members: Vec<usize> = (0..samples.len())
+                            .filter(|&at| kind_of(at) == Some(kind))
+                            .collect();
+                        let (rule, around) = ((*level, *pulse), &together.anchor);
+                        entry.insert(
+                            plot.fit_singles_kind(samples, &parents, &members, rule, around, min_events)?,
+                        );
+                    }
+                    lent.get(&kind).and_then(Option::as_ref)
+                }
+                _ => None,
+            };
+            let fitted = own.as_ref().or(borrowed).unwrap_or(together);
             let gate = plot.gate(fitted);
             let selected = members_of(&gate, &mut samples[at], parents[at])?;
             // What marks all the samples together says nothing of this one.
             let mut check = own.as_ref().and_then(|own| own.check);
+            if pooled && parent_events >= min_events && fitted.placement == Placement::Outline {
+                check = Some(Check::NoneOfItsOwn);
+            }
             if let (Some(Check::MostlyDyed), Some(size)) = (check, step.size) {
                 check = check_size(size, &mut samples[at], parents[at], &selected)?.or(check);
             }
@@ -664,6 +700,8 @@ pub fn auto_gate_kinds<S: EventSource + ?Sized>(
                     parent_events,
                     inside_events: selected.count(),
                     pooled,
+                    of_kind: pooled && (own_kind.is_some() || borrowed.is_some()),
+                    apart: own.as_ref().is_some_and(|own| own.apart),
                     clusters: fitted.clusters,
                     placement: fitted.placement,
                     line: fitted.line.map(|line| LiveLine {
@@ -792,6 +830,8 @@ pub(crate) fn place<S: EventSource + ?Sized>(
         parent_events,
         inside_events,
         pooled: samples.len() > 1,
+        of_kind: false,
+        apart: false,
         clusters: fitted.clusters,
         placement: fitted.placement,
         line: fitted.line,
@@ -1074,6 +1114,7 @@ impl<'a> Plot<'a> {
                 per_scatter: self.scatter,
             }),
             doublets: None,
+            apart: false,
             anchor: Anchor::Live(common),
         })
     }
@@ -1118,26 +1159,45 @@ impl<'a> Plot<'a> {
         &self,
         samples: &mut [AutoSample<'_, S>],
         parents: &[Option<&EventMask>],
+        rule: (f64, Option<Pulse>),
+        around: Option<&Anchor>,
+    ) -> Result<Fitted, GateError> {
+        let all: Vec<usize> = (0..samples.len()).collect();
+        self.fit_singles_of(samples, parents, &all, rule, around)
+    }
+
+    /// Outlines the single cells of some of the samples together.
+    fn fit_singles_of<S: EventSource + ?Sized>(
+        &self,
+        samples: &mut [AutoSample<'_, S>],
+        parents: &[Option<&EventMask>],
+        members: &[usize],
         (level, pulse): (f64, Option<Pulse>),
         around: Option<&Anchor>,
     ) -> Result<Fitted, GateError> {
-        let limit = match pulse {
-            Some(pulse) => {
-                let mut events = Vec::new();
-                for (sample, parent) in samples.iter_mut().zip(parents) {
-                    let (x, y) = (self.step.x, self.step.y);
-                    for_each_event(&mut *sample.source, x, y, *parent, |_, x, y| events.push((x, y)))?;
-                }
-                DoubletLimit::of(pulse, &events)
+        let (mut events, mut counts) = (Vec::new(), vec![0.0; N * N]);
+        for &at in members {
+            let own = self.counts(&mut samples[at..=at], &parents[at..=at])?;
+            counts.iter_mut().zip(own).for_each(|(sum, count)| *sum += count);
+            if pulse.is_some() {
+                let (x, y) = (self.step.x, self.step.y);
+                for_each_event(&mut *samples[at].source, x, y, parents[at], |_, x, y| {
+                    events.push((x, y));
+                })?;
             }
-            None => None,
+        }
+        let limit = pulse.and_then(|pulse| DoubletLimit::of(pulse, &events));
+        let (mode, within, apart) = match around {
+            Some(Anchor::Cluster { mode, outline, .. }) => match main_outside(&counts, outline)? {
+                Some(main) => (Some(main), None, true),
+                None => (Some(*mode), Some(outline.as_slice()), false),
+            },
+            _ => (None, None, false),
         };
-        let (mode, within) = match around {
-            Some(Anchor::Cluster { mode, outline, .. }) => (Some(*mode), Some(outline.as_slice())),
-            _ => (None, None),
+        let whole = Fitted {
+            apart,
+            ..fit_cluster(&counts, Some(level), mode, within, |_| true)?
         };
-        let counts = self.counts(samples, parents)?;
-        let whole = fit_cluster(&counts, Some(level), mode, within, |_| true)?;
         let Some(limit) = limit else {
             return Ok(whole);
         };
@@ -1150,9 +1210,32 @@ impl<'a> Plot<'a> {
         // the doublets.
         Ok(Fitted {
             doublets: Some(limit),
+            apart,
             anchor: whole.anchor,
             ..singles
         })
+    }
+
+    /// The outline a sample with few events borrows from the samples of its
+    /// kind of cells, when they have enough together.
+    fn fit_singles_kind<S: EventSource + ?Sized>(
+        &self,
+        samples: &mut [AutoSample<'_, S>],
+        parents: &[Option<&EventMask>],
+        members: &[usize],
+        rule: (f64, Option<Pulse>),
+        around: &Anchor,
+        min_events: u64,
+    ) -> Result<Option<Fitted>, GateError> {
+        let events = |at: usize| parents[at].map_or(samples[at].source.event_count(), EventMask::count);
+        if members.iter().map(|&at| events(at)).sum::<u64>() < min_events {
+            return Ok(None);
+        }
+        match self.fit_singles_of(samples, parents, members, rule, Some(around)) {
+            Ok(fitted) => Ok(Some(fitted)),
+            Err(GateError::AutoGate(_)) => Ok(None),
+            Err(other) => Err(other),
+        }
     }
 
     /// Outlines the cells of the samples, without their debris.
@@ -1339,6 +1422,8 @@ pub(crate) struct Fitted {
     check: Option<Check>,
     line: Option<LiveLine>,
     doublets: Option<DoubletLimit>,
+    /// Fitted around the sample's own main cluster, away from the others'.
+    apart: bool,
     anchor: Anchor,
 }
 
@@ -1724,6 +1809,22 @@ fn fit_cluster(
     Ok(outline_of(&density, &basins, &own, mode, level, through, reached))
 }
 
+/// The peak of the cluster that is both the densest and more than half of the
+/// events, when it lies outside this outline.
+///
+/// Small cells on a plate of larger ones lie outside the outline of the
+/// plate's single cells, and their doublets inside it.
+fn main_outside(counts: &[f64], outline: &[(i64, i64)]) -> Result<Option<usize>, GateError> {
+    let inner = interior(counts);
+    let total = enough_events(&inner)?;
+    let basins = watershed(&blur(&inner, sigma_for(total)), &inner).basins;
+    let main = basins.iter().max_by(|a, b| a.peak.total_cmp(&b.peak));
+    Ok(main
+        .filter(|main| main.mass > 0.5 * total)
+        .map(|main| main.peak_cell)
+        .filter(|&peak| !encloses(outline, ((peak % N) as i64, (peak / N) as i64))))
+}
+
 /// Outlines the cluster made up of every part of the density whose events
 /// are mostly among those `held`, or the one with the most events when none's are.
 /// The outline takes in no cell that `reached` refuses.
@@ -1827,6 +1928,7 @@ pub(crate) fn outline_of(
     Fitted {
         line: None,
         doublets: None,
+        apart: false,
         anchor: Anchor::Cluster {
             mode,
             level,
@@ -2098,6 +2200,7 @@ fn fit_low(counts: &[f64], spread: f64, around: Option<&Cut>) -> Result<Fitted, 
         check,
         line: None,
         doublets: None,
+        apart: false,
         anchor: Anchor::Split(Cut { line, ..cut }),
     })
 }
@@ -2237,6 +2340,15 @@ mod tests {
     }
 
     fn each_of(wells: &[[Vec<f64>; 2]], steps: &[AutoStep], scales: &Scales) -> Vec<Vec<AutoGate>> {
+        each_by_kind(wells, steps, scales, &[])
+    }
+
+    fn each_by_kind(
+        wells: &[[Vec<f64>; 2]],
+        steps: &[AutoStep],
+        scales: &Scales,
+        kinds: &[Option<usize>],
+    ) -> Vec<Vec<AutoGate>> {
         let mut sources: Vec<Columns> = wells.iter().map(|w| Columns::new(w.to_vec()).unwrap()).collect();
         let mut samples: Vec<AutoSample<'_, Columns>> = sources
             .iter_mut()
@@ -2246,7 +2358,7 @@ mod tests {
                 parent: None,
             })
             .collect();
-        auto_gate_each(steps, &mut samples, OWN_FIT_EVENTS).unwrap()
+        auto_gate_kinds(steps, &mut samples, kinds, OWN_FIT_EVENTS).unwrap()
     }
 
     #[test]
@@ -2383,6 +2495,99 @@ mod tests {
         let fit = &each[5][0].fit;
         assert!(!fit.pooled);
         assert!(fit.inside_events > 560, "{}", fit.inside_events);
+    }
+
+    /// Small cells in a tight group, with doublets in one of their own where
+    /// the single cells of larger ones lie.
+    fn small_cells(random: &mut Random, singles: usize, doublets: usize) -> [Vec<f64>; 2] {
+        let mut well = [Vec::new(), Vec::new()];
+        blob(
+            random,
+            &mut well,
+            singles,
+            [22_000.0, 40_000.0],
+            [3_000.0, 4_000.0],
+            0.0,
+        );
+        blob(
+            random,
+            &mut well,
+            doublets,
+            [44_000.0, 76_000.0],
+            [4_000.0, 5_000.0],
+            0.0,
+        );
+        well
+    }
+
+    #[test]
+    fn small_cells_on_a_plate_of_large_ones_keep_their_singles_not_their_doublets() {
+        let mut random = Random(0xD0B3);
+        let scales = linear();
+        let mut wells: Vec<_> = (0..8)
+            .map(|_| with_doublets(&mut random, 4_000, 50_000.0))
+            .collect();
+        wells.push(small_cells(&mut random, 1_600, 400));
+        // Too few for a gate of its own.
+        wells.push(small_cells(&mut random, 160, 40));
+        let steps = [AutoStep::single_cells(0, 1, Pulse::Width)];
+        let gates = |kinds: &[Option<usize>]| -> Vec<AutoGate> {
+            let each = each_by_kind(&wells, &steps, &scales, kinds);
+            each.into_iter().map(|mut gates| gates.remove(0)).collect()
+        };
+        let share = |gates: &[AutoGate], well: usize, from: usize, to: usize| {
+            100 * inside(&gates[well].gate, &scales, &wells[well], from, to) / (to - from)
+        };
+        let plate = gates(&[]);
+        assert!(plate[..8].iter().all(|gate| !gate.fit.apart && !gate.fit.pooled));
+        let fit = &plate[8].fit;
+        assert!(fit.apart && !fit.pooled && fit.check.is_none(), "{fit:?}");
+        assert!(share(&plate, 8, 0, 1_600) > 90, "{}", share(&plate, 8, 0, 1_600));
+        assert!(
+            share(&plate, 8, 1_600, 2_000) < 10,
+            "{}",
+            share(&plate, 8, 1_600, 2_000)
+        );
+        // With nothing to say which cells it holds, the small well gets the
+        // gate of the plate, which is marked for how little it keeps.
+        let fit = &plate[9].fit;
+        assert!(fit.pooled && !fit.of_kind, "{fit:?}");
+        assert!(matches!(fit.check, Some(Check::KeepsLess { .. })), "{fit:?}");
+
+        let kinds: Vec<Option<usize>> = (0..10).map(|well| Some(usize::from(well >= 8))).collect();
+        let by_kind = gates(&kinds);
+        assert_eq!(by_kind[..9], plate[..9]);
+        let fit = &by_kind[9].fit;
+        assert!(fit.pooled && fit.of_kind && fit.check.is_none(), "{fit:?}");
+        assert!(share(&by_kind, 9, 0, 160) > 90, "{}", share(&by_kind, 9, 0, 160));
+        assert!(
+            share(&by_kind, 9, 160, 200) < 10,
+            "{}",
+            share(&by_kind, 9, 160, 200)
+        );
+    }
+
+    #[test]
+    fn a_well_with_no_clear_cluster_is_marked_for_the_gate_it_borrows() {
+        let mut random = Random(0xD0B4);
+        let mut wells: Vec<_> = (0..5)
+            .map(|_| with_doublets(&mut random, 4_000, 50_000.0))
+            .collect();
+        // Three like groups, none where the others have their cells.
+        let mut odd = [Vec::new(), Vec::new()];
+        for middle in [
+            [160_000.0, 60_000.0],
+            [200_000.0, 180_000.0],
+            [30_000.0, 200_000.0],
+        ] {
+            blob(&mut random, &mut odd, 300, middle, [6_000.0, 6_000.0], 0.0);
+        }
+        wells.push(odd);
+        let steps = [AutoStep::single_cells(0, 1, Pulse::Width)];
+        let each = each_of(&wells, &steps, &linear());
+        assert!(each[5][0].fit.pooled);
+        assert_eq!(each[5][0].fit.check, Some(Check::NoneOfItsOwn));
+        assert!(each[..5].iter().all(|gates| gates[0].fit.check.is_none()));
     }
 
     #[test]
@@ -2698,20 +2903,7 @@ mod tests {
 
     /// The live gates of wells that hold these kinds of cells.
     fn live_by_kind(wells: &[[Vec<f64>; 2]], kinds: &[Option<usize>]) -> Vec<AutoFit> {
-        let mut sources: Vec<Columns> = wells
-            .iter()
-            .map(|well| Columns::new(well.to_vec()).unwrap())
-            .collect();
-        let scales = dye_axes();
-        let mut samples: Vec<AutoSample<'_, Columns>> = sources
-            .iter_mut()
-            .map(|source| AutoSample {
-                scales: &scales,
-                source,
-                parent: None,
-            })
-            .collect();
-        let series = auto_gate_kinds(&[AutoStep::live(0, 1)], &mut samples, kinds, OWN_FIT_EVENTS).unwrap();
+        let series = each_by_kind(wells, &[AutoStep::live(0, 1)], &dye_axes(), kinds);
         series.iter().map(|gates| gates[0].fit).collect()
     }
 
