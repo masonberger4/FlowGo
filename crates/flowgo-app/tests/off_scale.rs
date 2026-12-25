@@ -20,6 +20,10 @@ const GLOW: [f64; DETECTORS] = [1.0, 0.7, 0.4, 0.3, 0.2, 0.1];
 const STAIN: [f64; DETECTORS] = [0.0, 0.0, 0.0, 0.25, 1.0, 0.005];
 /// The matrix's row of the stain, off by as little as a real one.
 const STAIN_ROW: [f64; DETECTORS] = [0.01, 0.02, 0.02, 0.25, 1.0, 0.005];
+/// The usual light of a bright cell and how it spreads: far more than the
+/// instrument can measure, and just what it still can.
+const TOO_BRIGHT: (f64, f64) = (3.0e7, 0.8);
+const ON_SCALE: (f64, f64) = (2.5e6, 0.02);
 /// Area per height, and the height at which the instrument clips.
 const LENGTH: f64 = 50.0;
 const CLIP: f64 = 62_000.0;
@@ -53,9 +57,8 @@ fn names() -> Vec<String> {
 }
 
 /// Cells of which half are dead. In a stained well `bright` of the cells
-/// carry far more of the stain than the instrument can measure, live and
-/// dead ones alike.
-fn cells(seed: u64, bright: f64) -> Vec<Vec<f32>> {
+/// carry `light` of the stain, live and dead ones alike.
+fn cells(seed: u64, bright: f64, (light, spread): (f64, f64)) -> Vec<Vec<f32>> {
     let mut rng = Rng(seed);
     let mut columns = vec![Vec::with_capacity(EVENTS); names().len()];
     for event in 0..EVENTS {
@@ -64,7 +67,7 @@ fn cells(seed: u64, bright: f64) -> Vec<Vec<f32>> {
         let dye = size * if alive { 0.0005 } else { 0.05 } * (0.3 * rng.normal()).exp();
         let glow = size * 0.01 * (0.2 * rng.normal()).exp();
         let stain = if rng.unit() < bright {
-            3.0e7 * (0.8 * rng.normal()).exp()
+            light * (spread * rng.normal()).exp()
         } else {
             1.0e4 * (0.5 * rng.normal()).exp()
         };
@@ -211,6 +214,12 @@ fn call(session: &Session, command: &str, arguments: Value) -> Value {
 /// Six wells of one plate, unmixed. `bright` is the share of cells too
 /// bright for the instrument in each well.
 fn plate(name: &str, bright: [f64; 6]) -> Plate {
+    plate_of(name, bright, TOO_BRIGHT, STAIN_ROW)
+}
+
+/// The same with bright cells of that light, and that row of the stain in
+/// the matrix.
+fn plate_of(name: &str, bright: [f64; 6], light: (f64, f64), row: [f64; DETECTORS]) -> Plate {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
         "flowgo-off-scale-{name}-{}-{}",
@@ -223,7 +232,7 @@ fn plate(name: &str, bright: [f64; 6]) -> Plate {
     for (at, share) in bright.into_iter().enumerate() {
         let well = format!("A{:02}", at + 1);
         let path = dir.join(format!("{well}.fcs"));
-        write_fcs(&path, &well, &cells(at as u64 + 1, share));
+        write_fcs(&path, &well, &cells(at as u64 + 1, share, light));
         paths.push(path);
     }
     let session = Session::new(SessionConfig::under(dir.join("app")));
@@ -235,7 +244,7 @@ fn plate(name: &str, bright: [f64; 6]) -> Plate {
     let report = call(&session, "samples.add", json!({ "paths": paths }));
     let samples: Vec<u64> = serde_json::from_value(report["added"].clone()).unwrap();
     let detectors: Vec<String> = (1..=DETECTORS).map(|d| format!("D{d}-A")).collect();
-    let values: Vec<f64> = [STAIN_ROW, DYE, GLOW].concat();
+    let values: Vec<f64> = [row, DYE, GLOW].concat();
     call(
         &session,
         "comp.apply",
@@ -497,6 +506,39 @@ fn wells_with_many_cells_off_scale_are_worth_a_look() {
         resting["list"][0]["median"].as_str().unwrap().starts_with("≥ "),
         "{resting}"
     );
+}
+
+#[test]
+fn a_median_that_hangs_on_the_unmixing_is_worth_a_look() {
+    let p = plate_of("unsteady", [0.0, 0.6, 0.0, 0.1, 0.55, 0.0], ON_SCALE, STAIN);
+    let report = p.gate(&p.samples);
+    assert_eq!(report["off_scale"], json!([]), "{report}");
+    // With 1% of the stain in the dye, live cells this bright would read as
+    // dead. In the wells where few are bright, the median does not move.
+    let marked = p.call("gates.doubtful", json!({}));
+    let marked: Vec<(u64, &str)> = marked
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|gate| (gate["sample"].as_u64().unwrap(), gate["reason"].as_str().unwrap()))
+        .filter(|(_, reason)| reason.contains("depends on the unmixing"))
+        .collect();
+    let samples: Vec<u64> = marked.iter().map(|(sample, _)| *sample).collect();
+    assert_eq!(samples.len(), 2, "{marked:?}");
+    assert!(samples.contains(&p.samples[1]) && samples.contains(&p.samples[4]));
+    assert!(
+        marked[0].1.contains("1% of PE more or less in the dye"),
+        "{marked:?}"
+    );
+    // The two are one group for the assistant, whatever their numbers.
+    let checked = call_tool(&p.session, "mcp", "check_plate", json!({ "samples": p.samples }));
+    let checked: Value = serde_json::from_str(&checked.text).unwrap();
+    let groups = checked["gates_to_look_at"]["groups"].as_array().unwrap();
+    let group = groups
+        .iter()
+        .find(|group| group["reason"].to_string().contains("depends on the unmixing"))
+        .unwrap();
+    assert_eq!(group["count"], 2, "{checked}");
 }
 
 #[test]

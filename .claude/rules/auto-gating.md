@@ -11,6 +11,7 @@ paths:
   - "crates/flowgo-app/src/live_lines.rs"
   - "crates/flowgo-app/src/live_elsewhere.rs"
   - "crates/flowgo-app/src/off_scale.rs"
+  - "crates/flowgo-app/src/unsteady.rs"
   - "crates/flowgo-gate/src/positive.rs"
   - "crates/flowgo-app/src/positive.rs"
   - "crates/flowgo-app/src/doubtful.rs"
@@ -34,6 +35,7 @@ Notes in `memory/`. Read the ones that bear on your task:
 - `doubtful-gates.md`: the marked gates in the order of what they change
 - `off-scale-cells.md`: saturated cells, whose unmixed dye is wrong, and how the live gate reads it instead
 - `bright-cells-dye.md`: why that reading is held back to be steady, and how the dye's light is taken out of the stain's row so that dead bright cells on scale are not kept
+- `unsteady-medians.md`: live gates marked because 1% of a stain in the dye would move its median
 - `off-scale-results.md`: when a median rests on such cells, and how that is said
 - `percent-positive.md`: the gate at a control's 99th percentile
 - `auto-gate-record.md`: the rule kept with each automatic gate, and where a copied one came from

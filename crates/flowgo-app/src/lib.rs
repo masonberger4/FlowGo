@@ -102,6 +102,7 @@ mod session;
 pub mod tables;
 mod template_layouts;
 pub mod templates;
+mod unsteady;
 pub mod versions;
 
 pub use api::{Reply, dispatch};
