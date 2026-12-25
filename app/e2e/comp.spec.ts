@@ -456,6 +456,11 @@ test("takes the controls from the plate map and asks what it cannot read", async
   await engine(page, "platemap.apply", { text: ["File name\tStain", ...lines].join("\n") });
   await page.reload();
   await expect(page.locator(".sample-row")).toHaveCount(10);
+  // Slow answers, so that a plate is picked while the first proposal is still on its way.
+  await page.route("**/api/call", async (route) => {
+    if (route.request().postData()?.includes("comp.propose")) await new Promise((done) => setTimeout(done, 400));
+    await route.continue();
+  });
   await openScreen(page);
 
   // The list fills by itself, for the plate that is picked, and what cannot be read is asked.

@@ -339,7 +339,10 @@ export class CompStore {
     if (controls.length > 0 || working !== null || (source !== "" && source !== PLATE_MAP)) return;
     const labelled = this.main.get().samples.some((row) => Object.keys(row.labels ?? {}).length > 0);
     if (!labelled) return;
+    const asked = this.proposing + 1;
     await this.takeControls(PLATE_MAP);
+    // The person has picked another plate or source since: its own answer counts.
+    if (asked !== this.proposing) return;
     const now = this.state;
     // A map about other things is no reason to say anything before the person asks.
     if (now.source === PLATE_MAP && now.controls.length === 0 && now.unread.length === 0) {
